@@ -168,10 +168,11 @@ pub fn resolve_pdfium_library_path_with_policy(
 
     #[cfg(any(test, debug_assertions))]
     {
-        exe.parent()
-            .and_then(|d| d.parent())
+        exe.ancestors()
+            .skip(1)
+            .take(6)
             .map(|directory| directory.join(dll_name))
-            .filter(|path| path.exists())
+            .find(|path| path.exists())
             .or_else(|| {
                 let target_release = PathBuf::from("target/release").join(dll_name);
                 target_release.exists().then_some(target_release)
@@ -267,6 +268,28 @@ mod tests {
         assert_eq!(
             resolve_pdfium_library_path_with_policy(&fake_exe, dll_name, true),
             Some(sibling)
+        );
+    }
+
+    #[test]
+    fn resolve_pdfium_library_path_with_policy_finds_target_debug_from_cargo_build_out() {
+        let temp = tempdir().expect("create temp dir");
+        let target_debug = temp.path().join("target/debug");
+        let out_dir = target_debug.join("build/barepdf/hash/out");
+        fs::create_dir_all(&out_dir).expect("create out dir");
+        let fake_exe = out_dir.join("barepdf-test");
+        fs::write(&fake_exe, b"").expect("write fake exe");
+        let dll_name = "pdfium.dll";
+        let dll_path = target_debug.join(dll_name);
+        fs::write(&dll_path, b"test-lib").expect("write target debug dll");
+
+        assert_eq!(
+            resolve_pdfium_library_path_with_policy(&fake_exe, dll_name, false),
+            None
+        );
+        assert_eq!(
+            resolve_pdfium_library_path_with_policy(&fake_exe, dll_name, true),
+            Some(dll_path)
         );
     }
 

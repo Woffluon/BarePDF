@@ -38,7 +38,7 @@ pub(crate) fn add_active_object() {
 }
 
 pub(crate) fn remove_active_object() {
-    let _ = ACTIVE_OBJECTS.fetch_update(Ordering::AcqRel, Ordering::Acquire, |count| {
+    let _ = ACTIVE_OBJECTS.try_update(Ordering::AcqRel, Ordering::Acquire, |count| {
         count.checked_sub(1)
     });
 }
@@ -50,7 +50,7 @@ fn update_server_lock_count(lock: bool) -> Result<()> {
     }
 
     SERVER_LOCKS
-        .fetch_update(Ordering::AcqRel, Ordering::Acquire, |count| {
+        .try_update(Ordering::AcqRel, Ordering::Acquire, |count| {
             count.checked_sub(1)
         })
         .map_err(|_| Error::from(E_UNEXPECTED))?;

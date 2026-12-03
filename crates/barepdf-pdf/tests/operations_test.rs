@@ -1279,7 +1279,8 @@ fn create_hybrid_vector_and_image_pdf(path: &Path, img_w: i32, img_h: i32) {
 
     // Z=1: high-DPI opaque raster image (placed in 240x180 pt box => ~360 DPI at 1200x900)
     let mut bgr = Vec::with_capacity((img_w * img_h * 3) as usize);
-    for px in make_gradient_photo_bgra(img_w, img_h, 255).chunks_exact(4) {
+    let bgra = make_gradient_photo_bgra(img_w, img_h, 255);
+    for px in bgra.as_chunks::<4>().0 {
         bgr.extend_from_slice(&px[..3]);
     }
     let bitmap =

@@ -177,7 +177,7 @@ pub fn encode_print_page_to_png(page: PrintPage<'_>) -> Result<Vec<u8>, PrintErr
         let row_start = row * row_bytes;
         let row_end = row_start + row_bytes;
         let row_bgra = &bgra[row_start..row_end];
-        for pixel in row_bgra.chunks_exact(4) {
+        for pixel in row_bgra.as_chunks::<4>().0 {
             raw_filtered.push(pixel[2]);
             raw_filtered.push(pixel[1]);
             raw_filtered.push(pixel[0]);

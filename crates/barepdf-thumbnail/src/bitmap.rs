@@ -115,8 +115,13 @@ pub fn create_32bit_dib_section(width: u32, height: u32, rgba_pixels: &[u8]) -> 
     // SAFETY: `CreateDIBSection` succeeded and returned a non-null `bits_ptr` pointing to a
     // writable buffer of at least `expected_len` bytes owned exclusively by `hbitmap`.
     let dest = unsafe { std::slice::from_raw_parts_mut(bits_ptr.cast::<u8>(), expected_len) };
-    for (rgba, bgra) in rgba_pixels.chunks_exact(4).zip(dest.chunks_exact_mut(4)) {
-        bgra.copy_from_slice(&[rgba[2], rgba[1], rgba[0], rgba[3]]);
+    for (rgba, bgra) in rgba_pixels
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .zip(dest.as_chunks_mut::<4>().0.iter_mut())
+    {
+        *bgra = [rgba[2], rgba[1], rgba[0], rgba[3]];
     }
 
     Some(hbitmap.into_raw())

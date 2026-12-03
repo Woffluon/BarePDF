@@ -32,9 +32,7 @@ pub(super) fn parse_print_preview_pages(
         if segment.is_empty() {
             return Err("invalid");
         }
-        let (first_str, last_str) = segment
-            .split_once('-')
-            .map_or((segment, segment), |parts| parts);
+        let (first_str, last_str) = segment.split_once('-').unwrap_or((segment, segment));
         if first_str.contains('-') || last_str.contains('-') {
             return Err("invalid");
         }

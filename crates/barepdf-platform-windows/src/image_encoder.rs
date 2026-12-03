@@ -213,10 +213,12 @@ fn write_png_rows(
     let mut output_row = vec![0_u8; stride_len];
     for source_row in bitmap.pixels().chunks_exact(stride_len) {
         for (rgba, bgra) in source_row
-            .chunks_exact(4)
-            .zip(output_row.chunks_exact_mut(4))
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .zip(output_row.as_chunks_mut::<4>().0.iter_mut())
         {
-            bgra.copy_from_slice(&[rgba[2], rgba[1], rgba[0], rgba[3]]);
+            *bgra = [rgba[2], rgba[1], rgba[0], rgba[3]];
         }
         unsafe {
             // SAFETY: `output_row` contains exactly one tightly packed BGRA row and WIC consumes
@@ -258,10 +260,12 @@ fn write_jpeg_rows(
 
     for source_row in bitmap.pixels().chunks_exact(source_stride) {
         for (rgba, bgr) in source_row
-            .chunks_exact(4)
-            .zip(output_row.chunks_exact_mut(3))
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .zip(output_row.as_chunks_mut::<3>().0.iter_mut())
         {
-            bgr.copy_from_slice(&[rgba[2], rgba[1], rgba[0]]);
+            *bgr = [rgba[2], rgba[1], rgba[0]];
         }
         unsafe {
             // SAFETY: `output_row` contains exactly one tightly packed BGR row with the stride

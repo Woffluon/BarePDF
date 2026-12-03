@@ -95,8 +95,8 @@ impl PdfDocument for FakeDocument {
             .and_then(|pixels| pixels.checked_mul(4))
             .ok_or(PdfError::OutOfMemoryBudget(usize::MAX))?;
         let mut pixels = vec![0; byte_len];
-        for pixel in pixels.chunks_exact_mut(4) {
-            pixel.copy_from_slice(&[page_index.get() as u8, 2, 3, 255]);
+        for pixel in pixels.as_chunks_mut::<4>().0 {
+            *pixel = [page_index.get() as u8, 2, 3, 255];
         }
         RawBitmap::new(target_width, target_height, pixels)
             .map_err(|error| PdfError::InvalidPdfReason(error.to_string()))

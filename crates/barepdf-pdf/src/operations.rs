@@ -785,10 +785,8 @@ impl PdfOperations {
                     } => {
                         let (w_i32, h_i32) = validate_signature_image(*width, *height, rgba)?;
                         let mut bgra = Vec::with_capacity(rgba.len());
-                        for px in rgba.chunks_exact(4) {
-                            if let &[r, g, b, a] = px {
-                                bgra.extend_from_slice(&[b, g, r, a]);
-                            }
+                        for &[r, g, b, a] in rgba.as_chunks::<4>().0 {
+                            bgra.extend_from_slice(&[b, g, r, a]);
                         }
                         let bitmap =
                             PdfBitmap::from_bytes(w_i32, h_i32, PdfBitmapFormat::BGRA, &mut bgra)
@@ -1121,7 +1119,7 @@ fn bitmap_has_non_opaque_alpha(bitmap: &PdfBitmap<'_>) -> Option<bool> {
     }
     for y in 0..h {
         let row = &raw[y * stride..y * stride + row_bytes];
-        if row.chunks_exact(4).any(|px| px[3] != 255) {
+        if row.as_chunks::<4>().0.iter().any(|px| px[3] != 255) {
             return Some(true);
         }
     }
@@ -1159,7 +1157,7 @@ fn extract_opaque_pixels(
             let mut out = Vec::with_capacity(row_bytes.checked_mul(h)?);
             for y in 0..h {
                 let row = &raw[y * stride..y * stride + row_bytes];
-                for px in row.chunks_exact(3) {
+                for px in row.as_chunks::<3>().0 {
                     out.push(px[2]);
                     out.push(px[1]);
                     out.push(px[0]);
@@ -1175,7 +1173,7 @@ fn extract_opaque_pixels(
             let mut out = Vec::with_capacity(w.checked_mul(3)?.checked_mul(h)?);
             for y in 0..h {
                 let row = &raw[y * stride..y * stride + row_bytes];
-                for px in row.chunks_exact(4) {
+                for px in row.as_chunks::<4>().0 {
                     out.push(px[2]);
                     out.push(px[1]);
                     out.push(px[0]);
@@ -1191,7 +1189,7 @@ fn extract_opaque_pixels(
             let mut out = Vec::with_capacity(w.checked_mul(3)?.checked_mul(h)?);
             for y in 0..h {
                 let row = &raw[y * stride..y * stride + row_bytes];
-                for px in row.chunks_exact(4) {
+                for px in row.as_chunks::<4>().0 {
                     if px[3] != 255 {
                         return None;
                     }

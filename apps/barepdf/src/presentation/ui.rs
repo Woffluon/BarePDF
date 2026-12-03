@@ -413,14 +413,13 @@ pub(crate) fn process_view_changes(
 
 pub(crate) fn invert_rgba_pixels(pixels: &mut [u8]) {
     const MASK: u64 = u64::from_ne_bytes([0xFF, 0xFF, 0xFF, 0x00, 0xFF, 0xFF, 0xFF, 0x00]);
-    let mut chunks = pixels.chunks_exact_mut(8);
-    for chunk in &mut chunks {
-        let mut bytes = [0u8; 8];
-        bytes.copy_from_slice(chunk);
-        let val = u64::from_ne_bytes(bytes);
-        chunk.copy_from_slice(&(val ^ MASK).to_ne_bytes());
+    let (chunks, remainder) = pixels.as_chunks_mut::<8>();
+    for chunk in chunks {
+        let val = u64::from_ne_bytes(*chunk);
+        *chunk = (val ^ MASK).to_ne_bytes();
     }
-    for pixel in chunks.into_remainder().chunks_exact_mut(4) {
+    let (tail_pixels, _) = remainder.as_chunks_mut::<4>();
+    for pixel in tail_pixels {
         pixel[0] ^= 0xFF;
         pixel[1] ^= 0xFF;
         pixel[2] ^= 0xFF;
