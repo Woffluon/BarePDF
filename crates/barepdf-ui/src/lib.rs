@@ -1,3 +1,5 @@
+// Preserve Slint 1.18 edition semantics for existing `.slint` layouts until 1.19 binding-loop migration.
+#[allow(deprecated)]
 mod generated {
     slint::slint! {
         import {
