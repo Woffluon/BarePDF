@@ -1,3 +1,4 @@
+use barepdf_i18n::{t, ResolvedLanguage};
 use barepdf_render::{RenderCommand, RenderScheduler};
 use barepdf_ui::AppWindow;
 use slint::{ComponentHandle, SharedString};
@@ -11,6 +12,42 @@ use super::super::ui::{
     invalidate_layout_and_render, navigate_to_page, persist_preferences, refresh_outline_model,
     request_visible_thumbnails, send_render_command, show_banner,
 };
+use super::window_language;
+
+const ONBOARDING_TOTAL_STEPS: i32 = 7;
+
+fn onboarding_step_keys(step: i32) -> (&'static str, &'static str) {
+    match step {
+        0 => ("tour.step.1.title", "tour.step.1.desc"),
+        1 => ("tour.step.2.title", "tour.step.2.desc"),
+        2 => ("tour.step.3.title", "tour.step.3.desc"),
+        3 => ("tour.step.4.title", "tour.step.4.desc"),
+        4 => ("tour.step.5.title", "tour.step.5.desc"),
+        5 => ("tour.step.6.title", "tour.step.6.desc"),
+        _ => ("tour.step.7.title", "tour.step.7.desc"),
+    }
+}
+
+fn apply_onboarding_step(window: &AppWindow, language: ResolvedLanguage, step: i32) {
+    let clamped = step.clamp(0, ONBOARDING_TOTAL_STEPS - 1);
+    let (title_key, desc_key) = onboarding_step_keys(clamped);
+    window.set_onboarding_step(clamped);
+    window.set_text_tour_title(SharedString::from(t(language, title_key)));
+    window.set_text_tour_body(SharedString::from(t(language, desc_key)));
+    window.set_text_tour_step_counter(SharedString::from(format!(
+        "{} / {ONBOARDING_TOTAL_STEPS}",
+        clamped + 1
+    )));
+}
+
+pub(super) fn sync_onboarding_i18n(window: &AppWindow, language: ResolvedLanguage) {
+    window.set_text_tour_prev(SharedString::from(t(language, "tour.btn.prev")));
+    window.set_text_tour_next(SharedString::from(t(language, "tour.btn.next")));
+    window.set_text_tour_skip(SharedString::from(t(language, "tour.btn.skip")));
+    window.set_text_tour_done(SharedString::from(t(language, "tour.btn.done")));
+    window.set_text_tour_replay(SharedString::from(t(language, "tour.btn.replay")));
+    apply_onboarding_step(window, language, window.get_onboarding_step());
+}
 
 pub(super) fn connect_niche_feature_callbacks(
     window: &AppWindow,
@@ -358,4 +395,185 @@ pub(super) fn connect_niche_feature_callbacks(
         window.set_invert_page_colors(app.preferences.invert_colors);
         invalidate_layout_and_render(&mut app, &scheduler_invert, &window, true);
     });
+
+    {
+        let app = state.borrow();
+        let lang = app.preferences.language.resolve();
+        sync_onboarding_i18n(window, lang);
+        if !app.preferences.onboarding_tour_seen
+            && !crate::smoke_test::has_smoke_test_flag(std::env::args_os().skip(1))
+        {
+            apply_onboarding_step(window, lang, 0);
+            window.set_onboarding_open(true);
+        } else {
+            window.set_onboarding_open(false);
+        }
+    }
+
+    let weak = window.as_weak();
+    window.on_request_start_onboarding(move || {
+        let Some(window) = weak.upgrade() else {
+            return;
+        };
+        let lang = window_language(&window);
+        sync_onboarding_i18n(&window, lang);
+        apply_onboarding_step(&window, lang, 0);
+        window.set_onboarding_open(true);
+    });
+
+    let weak = window.as_weak();
+    window.on_request_onboarding_step(move |step| {
+        let Some(window) = weak.upgrade() else {
+            return;
+        };
+        if step >= ONBOARDING_TOTAL_STEPS {
+            window.invoke_request_finish_onboarding();
+            return;
+        }
+        let lang = window_language(&window);
+        apply_onboarding_step(&window, lang, step);
+    });
+
+    let weak = window.as_weak();
+    let state_tour_finish = state.clone();
+    let preferences_path_tour = preferences_path.to_path_buf();
+    window.on_request_finish_onboarding(move || {
+        let Some(window) = weak.upgrade() else {
+            return;
+        };
+        window.set_onboarding_open(false);
+        {
+            let mut app = state_tour_finish.borrow_mut();
+            if !app.preferences.onboarding_tour_seen {
+                app.preferences.onboarding_tour_seen = true;
+                persist_preferences(&app.preferences, &preferences_path_tour, Some(&window));
+            }
+        }
+        window.invoke_focus_main();
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{connect_niche_feature_callbacks, ONBOARDING_TOTAL_STEPS};
+    use crate::infrastructure::try_load_from_file;
+    use crate::presentation::state::AppState;
+    use barepdf_core::{
+        PageCount, PageIndex, PageTextGeometry, PdfError, RawBitmap, Rotation, UserPreferences,
+    };
+    use barepdf_pdf::{OutlineNode, PdfBackend, PdfDocument, TextSpan};
+    use barepdf_render::RenderScheduler;
+    use barepdf_ui::AppWindow;
+    use std::cell::RefCell;
+    use std::path::Path;
+    use std::rc::Rc;
+
+    struct MockPdfDoc;
+    impl PdfDocument for MockPdfDoc {
+        fn page_count(&self) -> Result<PageCount, PdfError> {
+            Ok(PageCount::ONE)
+        }
+        fn page_dimensions(&self, _page_index: PageIndex) -> Result<(f32, f32), PdfError> {
+            Ok((612.0, 792.0))
+        }
+        fn render_page(
+            &self,
+            _page_index: PageIndex,
+            _target_width: u32,
+            _target_height: u32,
+            _rotation: Rotation,
+        ) -> Result<RawBitmap, PdfError> {
+            RawBitmap::new(1, 1, vec![0, 0, 0, 255])
+                .map_err(|e| PdfError::InvalidPdfReason(e.to_string()))
+        }
+        fn extract_text(&self, _page_index: PageIndex) -> Result<String, PdfError> {
+            Ok(String::new())
+        }
+        fn extract_text_spans(&self, _page_index: PageIndex) -> Result<Vec<TextSpan>, PdfError> {
+            Ok(Vec::new())
+        }
+        fn get_page_text_geometry(
+            &self,
+            page_index: PageIndex,
+        ) -> Result<PageTextGeometry, PdfError> {
+            Ok(PageTextGeometry {
+                page_index,
+                glyphs: Vec::new(),
+                links: Vec::new(),
+            })
+        }
+        fn get_outline(&self) -> Result<Vec<OutlineNode>, PdfError> {
+            Ok(Vec::new())
+        }
+    }
+
+    struct MockBackend;
+    impl PdfBackend for MockBackend {
+        fn open_path(
+            &self,
+            _path: &Path,
+            _password: Option<&str>,
+        ) -> Result<Box<dyn PdfDocument>, PdfError> {
+            Ok(Box::new(MockPdfDoc))
+        }
+        fn open_bytes(
+            &self,
+            _bytes: Vec<u8>,
+            _password: Option<&str>,
+        ) -> Result<Box<dyn PdfDocument>, PdfError> {
+            Ok(Box::new(MockPdfDoc))
+        }
+    }
+
+    #[test]
+    fn onboarding_tour_auto_opens_steps_all_seven_and_persists_seen_flag() {
+        crate::presentation::test_support::run_on_ui_thread(|| {
+            let dir = tempfile::tempdir().expect("temp dir");
+            let prefs_path = dir.path().join("prefs.json");
+            let state = Rc::new(RefCell::new(AppState::new(UserPreferences::default())));
+            let window = AppWindow::new().expect("headless AppWindow constructs");
+            let scheduler = Rc::new(RenderScheduler::spawn(
+                MockBackend,
+                barepdf_core::MemoryBudget::new(1024 * 1024),
+            ));
+
+            connect_niche_feature_callbacks(&window, &state, &scheduler, &prefs_path);
+
+            assert!(window.get_onboarding_open());
+            assert_eq!(window.get_onboarding_step(), 0);
+            assert_eq!(window.get_text_tour_step_counter().as_str(), "1 / 7");
+
+            for step in 0..ONBOARDING_TOTAL_STEPS {
+                window.invoke_request_onboarding_step(step);
+                assert_eq!(window.get_onboarding_step(), step);
+                assert!(!window.get_text_tour_title().is_empty());
+                assert!(!window.get_text_tour_body().is_empty());
+                assert_eq!(
+                    window.get_text_tour_step_counter().as_str(),
+                    format!("{} / 7", step + 1)
+                );
+            }
+
+            window.invoke_request_onboarding_step(ONBOARDING_TOTAL_STEPS);
+            assert!(!window.get_onboarding_open());
+            assert!(state.borrow().preferences.onboarding_tour_seen);
+
+            let mut loaded = None;
+            for _ in 0..100 {
+                if let Ok(prefs) = try_load_from_file(&prefs_path) {
+                    loaded = Some(prefs);
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            let loaded = loaded.expect("async prefs save completed and reloads");
+            assert!(loaded.onboarding_tour_seen);
+
+            window.invoke_request_start_onboarding();
+            assert!(window.get_onboarding_open());
+            assert_eq!(window.get_onboarding_step(), 0);
+
+            let _ = scheduler.shutdown();
+        });
+    }
 }

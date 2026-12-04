@@ -16,6 +16,11 @@ pub use crate::protocol::{
 };
 
 const SHUTDOWN_JOIN_TIMEOUT: Duration = Duration::from_millis(250);
+const CONTROL_CMD_QUEUE_CAPACITY: usize = 8;
+const VISIBLE_CMD_QUEUE_CAPACITY: usize = 32;
+const LOW_CMD_QUEUE_CAPACITY: usize = 512;
+const CRITICAL_EVENT_QUEUE_CAPACITY: usize = 32;
+const EVENT_QUEUE_CAPACITY: usize = 512;
 
 pub struct RenderScheduler {
     worker: Mutex<Option<JoinHandle<()>>>,
@@ -35,13 +40,14 @@ pub struct RenderScheduler {
 impl RenderScheduler {
     pub fn spawn<B: PdfBackend + 'static>(backend: B, budget: MemoryBudget) -> Self {
         // Control and visible work must never block the UI thread.
-        let (control_tx, control_rx) = bounded::<RenderCommand>(8);
-        let (visible_tx, visible_rx) = bounded::<RenderCommand>(32);
-        let (low_tx, low_rx) = bounded::<RenderCommand>(128);
+        let (control_tx, control_rx) = bounded::<RenderCommand>(CONTROL_CMD_QUEUE_CAPACITY);
+        let (visible_tx, visible_rx) = bounded::<RenderCommand>(VISIBLE_CMD_QUEUE_CAPACITY);
+        let (low_tx, low_rx) = bounded::<RenderCommand>(LOW_CMD_QUEUE_CAPACITY);
         let (shutdown_tx, shutdown_rx) = bounded::<()>(1);
         let (done_tx, done_rx) = bounded::<()>(1);
-        let (critical_event_tx, critical_event_rx) = bounded::<RenderEvent>(32);
-        let (event_tx, event_rx) = bounded::<RenderEvent>(128);
+        let (critical_event_tx, critical_event_rx) =
+            bounded::<RenderEvent>(CRITICAL_EVENT_QUEUE_CAPACITY);
+        let (event_tx, event_rx) = bounded::<RenderEvent>(EVENT_QUEUE_CAPACITY);
         let current_generation = Arc::new(AtomicU64::new(1));
         let pending_renders = Arc::new(Mutex::new(HashSet::new()));
         let invert_colors = Arc::new(AtomicBool::new(false));
@@ -684,18 +690,26 @@ mod tests {
             .expect("render started before saturating low-priority queue");
 
         let start = Instant::now();
+        let mut accepted = 0;
         let mut rejected = 0;
-        for index in 0..512 {
-            if !scheduler.send_command(RenderCommand::FetchTextGeometry {
+        let total = u32::try_from(LOW_CMD_QUEUE_CAPACITY + 128).expect("queue probe fits u32");
+        for index in 0..total {
+            if scheduler.send_command(RenderCommand::FetchTextGeometry {
                 document_id: DocumentId::new(7),
                 generation: scheduler.current_generation(),
                 page_index: PageIndex::from_raw(index % 4),
             }) {
+                accepted += 1;
+            } else {
                 rejected += 1;
             }
         }
-        assert!(rejected > 0);
+        assert_eq!(accepted, LOW_CMD_QUEUE_CAPACITY);
+        assert_eq!(rejected, 128);
         assert!(start.elapsed() < Duration::from_millis(100));
+        let mut visible_job = job(scheduler.current_generation(), RenderKind::Page);
+        visible_job.page_index = PageIndex::from_raw(3);
+        assert!(scheduler.send_command(RenderCommand::RenderPage(visible_job)));
         assert!(scheduler.send_command(RenderCommand::CloseDocument(DocumentId::new(7))));
         let _ = release_tx.try_send(());
     }
@@ -770,5 +784,216 @@ mod tests {
             keep_end: 4,
             evict_inactive_documents: true,
         }));
+    }
+
+    #[test]
+    fn thumbnail_burst_beyond_128_pages_delivers_all_pages_without_dropping() {
+        let scheduler = scheduler();
+        let document_id = DocumentId::new(7);
+        open_document(&scheduler, document_id);
+        let generation = scheduler.current_generation();
+
+        let page_total = 200u32;
+        for page in 0..page_total {
+            assert!(
+                scheduler.send_command(RenderCommand::RenderPage(RenderJob {
+                    request_id: RequestId::new(u64::from(page) + 1),
+                    generation,
+                    document_id,
+                    page_index: PageIndex::from_raw(page),
+                    target_width: 140,
+                    target_height: 200,
+                    rotation: Rotation::Degrees0,
+                    priority: Priority::Thumbnail,
+                    kind: RenderKind::Thumbnail,
+                })),
+                "thumbnail command for page {page} must not be rejected by low queue"
+            );
+        }
+
+        // FetchOutline rides the same FIFO low queue and replies on critical_event_receiver,
+        // proving all 200 thumbnail events were emitted into event_receiver before draining starts.
+        assert!(scheduler.send_command(RenderCommand::FetchOutline { document_id }));
+        let sentinel = scheduler
+            .critical_event_receiver
+            .recv_timeout(Duration::from_secs(2))
+            .expect("outline sentinel arrives after all 200 thumbnails");
+        assert!(matches!(
+            sentinel,
+            RenderEvent::OutlineFetched { document_id: id, .. } if id == document_id
+        ));
+
+        let mut received_pages = HashSet::new();
+        while let Ok(Some(event)) = scheduler.try_recv_event() {
+            if let RenderEvent::PageRendered {
+                document_id: id,
+                page_index,
+                kind: RenderKind::Thumbnail,
+                ..
+            } = event
+            {
+                assert_eq!(id, document_id);
+                received_pages.insert(page_index.get());
+            }
+        }
+
+        assert_eq!(received_pages.len(), page_total as usize);
+        for page in 139..=156 {
+            assert!(
+                received_pages.contains(&page),
+                "scrolled thumbnail page {page} must arrive without silent drop"
+            );
+        }
+    }
+
+    #[test]
+    fn visible_page_is_prioritized_ahead_of_queued_thumbnail_burst() {
+        struct GateOnceBackend {
+            gate: Arc<AtomicBool>,
+            render_started: Sender<()>,
+            render_release: Receiver<()>,
+        }
+        struct GateOnceDocument {
+            gate: Arc<AtomicBool>,
+            render_started: Sender<()>,
+            render_release: Receiver<()>,
+        }
+        impl PdfBackend for GateOnceBackend {
+            fn open_path(
+                &self,
+                _path: &Path,
+                _password: Option<&str>,
+            ) -> Result<Box<dyn PdfDocument>, PdfError> {
+                Ok(Box::new(GateOnceDocument {
+                    gate: Arc::clone(&self.gate),
+                    render_started: self.render_started.clone(),
+                    render_release: self.render_release.clone(),
+                }))
+            }
+            fn open_bytes(
+                &self,
+                _bytes: Vec<u8>,
+                _password: Option<&str>,
+            ) -> Result<Box<dyn PdfDocument>, PdfError> {
+                self.open_path(Path::new("gate.pdf"), None)
+            }
+        }
+        impl PdfDocument for GateOnceDocument {
+            fn page_count(&self) -> Result<PageCount, PdfError> {
+                Ok(PageCount::new(256).expect("non-zero"))
+            }
+            fn page_dimensions(&self, _page_index: PageIndex) -> Result<(f32, f32), PdfError> {
+                Ok((600.0, 800.0))
+            }
+            fn render_page(
+                &self,
+                _page_index: PageIndex,
+                _target_width: u32,
+                _target_height: u32,
+                _rotation: Rotation,
+            ) -> Result<RawBitmap, PdfError> {
+                if self.gate.swap(false, Ordering::AcqRel) {
+                    let _ = self.render_started.try_send(());
+                    let _ = self.render_release.recv_timeout(Duration::from_secs(5));
+                }
+                RawBitmap::new(1, 1, vec![0; 4]).map_err(|_| PdfError::RenderingFailed {
+                    page_index: 0,
+                    reason: "mock bitmap layout is invalid".into(),
+                })
+            }
+            fn extract_text(&self, _page_index: PageIndex) -> Result<String, PdfError> {
+                Ok(String::new())
+            }
+            fn extract_text_spans(
+                &self,
+                _page_index: PageIndex,
+            ) -> Result<Vec<TextSpan>, PdfError> {
+                Ok(Vec::new())
+            }
+            fn get_page_text_geometry(
+                &self,
+                page_index: PageIndex,
+            ) -> Result<PageTextGeometry, PdfError> {
+                Ok(PageTextGeometry {
+                    page_index,
+                    glyphs: Vec::new(),
+                    links: Vec::new(),
+                })
+            }
+            fn get_outline(&self) -> Result<Vec<OutlineNode>, PdfError> {
+                Ok(Vec::new())
+            }
+            fn annotations(
+                &self,
+                _page: PageIndex,
+            ) -> Result<Vec<barepdf_pdf::AnnotationRecord>, PdfError> {
+                Ok(Vec::new())
+            }
+        }
+
+        let (started_tx, started_rx) = bounded(1);
+        let (release_tx, release_rx) = bounded(1);
+        let scheduler = RenderScheduler::spawn(
+            GateOnceBackend {
+                gate: Arc::new(AtomicBool::new(true)),
+                render_started: started_tx,
+                render_release: release_rx,
+            },
+            MemoryBudget::new(1024 * 1024),
+        );
+        let document_id = DocumentId::new(7);
+        open_document(&scheduler, document_id);
+        let generation = scheduler.current_generation();
+
+        // Block the worker inside an initial render while queuing both thumbnails and a visible page.
+        assert!(scheduler
+            .send_command(RenderCommand::RenderPage(
+                job(generation, RenderKind::Page,)
+            )));
+        started_rx
+            .recv_timeout(Duration::from_secs(1))
+            .expect("initial render started");
+
+        for page in 0..256u32 {
+            assert!(scheduler.send_command(RenderCommand::RenderPage(RenderJob {
+                request_id: RequestId::new(u64::from(page) + 10),
+                generation,
+                document_id,
+                page_index: PageIndex::from_raw(page),
+                target_width: 140,
+                target_height: 200,
+                rotation: Rotation::Degrees0,
+                priority: Priority::Thumbnail,
+                kind: RenderKind::Thumbnail,
+            })));
+        }
+
+        let mut visible_job = job(generation, RenderKind::Page);
+        visible_job.request_id = RequestId::new(999);
+        visible_job.page_index = PageIndex::from_raw(3);
+        assert!(scheduler.send_command(RenderCommand::RenderPage(visible_job)));
+
+        release_tx.send(()).expect("release initial render");
+
+        let first = recv_event_timeout(&scheduler, Duration::from_secs(1))
+            .expect("initial render event arrives");
+        assert!(matches!(
+            first,
+            RenderEvent::PageRendered { request_id, .. } if request_id == RequestId::new(1)
+        ));
+
+        let second = recv_event_timeout(&scheduler, Duration::from_secs(1))
+            .expect("visible page event arrives immediately after initial render");
+        assert!(
+            matches!(
+                second,
+                RenderEvent::PageRendered {
+                    request_id,
+                    kind: RenderKind::Page,
+                    ..
+                } if request_id == RequestId::new(999)
+            ),
+            "expected prioritized visible page ahead of queued thumbnails, got {second:?}"
+        );
     }
 }

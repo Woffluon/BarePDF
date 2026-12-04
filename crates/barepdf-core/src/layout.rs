@@ -211,10 +211,23 @@ impl ContinuousLayout {
     #[must_use]
     #[allow(clippy::cast_precision_loss)] // Layout coordinates use f32 throughout.
     pub fn visible_pages(&self, viewport_top: f32, viewport_height: f32) -> Vec<PageIndex> {
-        let viewport_bottom = viewport_top + viewport_height;
+        if self.pages.is_empty() {
+            return Vec::new();
+        }
+        let safe_top = if viewport_top.is_finite() {
+            viewport_top
+        } else {
+            0.0
+        };
+        let safe_height = if viewport_height.is_finite() {
+            viewport_height.max(0.0)
+        } else {
+            0.0
+        };
+        let viewport_bottom = safe_top + safe_height;
         let first = self
             .pages
-            .partition_point(|page| page.y_offset + page.height as f32 <= viewport_top);
+            .partition_point(|page| page.y_offset + page.height as f32 <= safe_top);
         self.pages[first..]
             .iter()
             .take_while(|page| page.y_offset <= viewport_bottom)
@@ -225,38 +238,81 @@ impl ContinuousLayout {
     #[must_use]
     #[allow(clippy::cast_precision_loss)] // Layout coordinates use f32 throughout.
     pub fn primary_page(&self, viewport_top: f32, viewport_height: f32) -> PageIndex {
-        let viewport_center = viewport_top + viewport_height * 0.5;
-        let mut best_page = PageIndex::zero();
+        if self.pages.is_empty() {
+            return PageIndex::zero();
+        }
+        let safe_top = if viewport_top.is_finite() {
+            viewport_top
+        } else {
+            0.0
+        };
+        let safe_height = if viewport_height.is_finite() {
+            viewport_height.max(0.0)
+        } else {
+            0.0
+        };
+        let viewport_bottom = safe_top + safe_height;
+        let viewport_center = safe_top + safe_height * 0.5;
+        let mut best_page: Option<PageIndex> = None;
         let mut best_dist = f32::MAX;
 
         let first = self
             .pages
-            .partition_point(|page| page.y_offset + page.height as f32 <= viewport_top);
+            .partition_point(|page| page.y_offset + page.height as f32 <= safe_top);
         for page in self.pages[first..]
             .iter()
-            .take_while(|page| page.y_offset <= viewport_top + viewport_height)
+            .take_while(|page| page.y_offset <= viewport_bottom)
         {
             let page_center = page.y_offset + page.height as f32 * 0.5;
             let dist = (page_center - viewport_center).abs();
             if dist < best_dist {
                 best_dist = dist;
-                best_page = page.page_index;
+                best_page = Some(page.page_index);
             }
         }
 
-        best_page
+        if let Some(page) = best_page {
+            return page;
+        }
+
+        // When `safe_height` is zero inside a gap or `safe_top` lies past the last page, pick
+        // the nearest neighboring page instead of resetting to page 0.
+        let mut fallback = self.pages[0].page_index;
+        let mut fallback_dist = f32::MAX;
+        for candidate in first
+            .checked_sub(1)
+            .and_then(|idx| self.pages.get(idx))
+            .into_iter()
+            .chain(self.pages.get(first))
+        {
+            let top = candidate.y_offset;
+            let bottom = candidate.y_offset + candidate.height as f32;
+            let edge_dist = (top - viewport_center)
+                .max(viewport_center - bottom)
+                .max(0.0);
+            if edge_dist < fallback_dist {
+                fallback_dist = edge_dist;
+                fallback = candidate.page_index;
+            }
+        }
+        fallback
     }
 
     #[must_use]
     #[allow(clippy::cast_precision_loss)] // Layout coordinates use f32 throughout.
     pub fn compute_anchor(&self, viewport_top: f32, viewport_height: f32) -> ScrollAnchor {
-        let primary = self.primary_page(viewport_top, viewport_height);
+        let safe_top = if viewport_top.is_finite() {
+            viewport_top
+        } else {
+            0.0
+        };
+        let primary = self.primary_page(safe_top, viewport_height);
         if let Some(page) = self.pages.iter().find(|p| p.page_index == primary) {
             let page_h = (page.height as f32).max(1.0);
-            let rel_y = (viewport_top - page.y_offset).clamp(0.0, page_h);
+            let rel_y = (safe_top - page.y_offset).clamp(0.0, page_h);
             ScrollAnchor {
                 page_index: primary,
-                relative_y_ratio: rel_y / page_h,
+                relative_y_ratio: (rel_y / page_h).clamp(0.0, 1.0),
             }
         } else {
             ScrollAnchor {
@@ -274,7 +330,12 @@ impl ContinuousLayout {
             .iter()
             .find(|p| p.page_index == anchor.page_index)
         {
-            page.y_offset + page.height as f32 * anchor.relative_y_ratio.clamp(0.0, 1.0)
+            let ratio = if anchor.relative_y_ratio.is_finite() {
+                anchor.relative_y_ratio.clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            page.y_offset + page.height as f32 * ratio
         } else {
             0.0
         }
@@ -443,5 +504,83 @@ mod tests {
                 "Aspect ratio distorted at zoom {zoom}x: got {actual_ratio}, expected {expected_ratio}"
             );
         }
+    }
+
+    #[test]
+    #[allow(clippy::cast_precision_loss, clippy::float_cmp)]
+    fn compute_anchor_and_restore_anchor_handle_zero_negative_and_non_finite_viewports() {
+        let empty = ContinuousLayout::default();
+        let empty_anchor = empty.compute_anchor(120.0, 0.0);
+        assert_eq!(empty_anchor.page_index, PageIndex::zero());
+        assert_eq!(empty_anchor.relative_y_ratio, 0.0);
+        assert_eq!(empty.restore_anchor(empty_anchor), 0.0);
+        assert!(empty.visible_pages(0.0, -10.0).is_empty());
+
+        let dims = vec![(600.0, 800.0); 5];
+        let layout = ContinuousLayout::compute(&dims, 800, 1000, ZoomMode::FitWidth, 1.0, 14.0);
+        let page2 = &layout.pages[2];
+        let mid_page2 = page2.y_offset + (page2.height as f32) * 0.5;
+
+        // Zero, negative, and NaN viewport heights must not jump back to page 0.
+        for vh in [0.0_f32, -120.0, f32::NAN, f32::INFINITY] {
+            let anchor = layout.compute_anchor(mid_page2, vh);
+            assert_eq!(anchor.page_index, PageIndex::from_raw(2));
+            assert!(anchor.relative_y_ratio.is_finite());
+            assert!((0.0..=1.0).contains(&anchor.relative_y_ratio));
+            let restored = layout.restore_anchor(anchor);
+            assert!((restored - mid_page2).abs() < 1.0);
+        }
+
+        // Zero viewport height inside an inter-page gap picks nearest page instead of page 0.
+        let gap_between_2_and_3 = layout.pages[2].y_offset + layout.pages[2].height as f32 + 4.0;
+        let gap_anchor = layout.compute_anchor(gap_between_2_and_3, 0.0);
+        assert_eq!(gap_anchor.page_index, PageIndex::from_raw(2));
+
+        // Scroll past the final page with zero/negative viewport picks the last page.
+        let past_end_anchor = layout.compute_anchor(layout.total_height + 500.0, -50.0);
+        assert_eq!(past_end_anchor.page_index, PageIndex::from_raw(4));
+
+        // Non-finite top or anchor ratios are safely clamped without NaN propagation.
+        let nan_top_anchor = layout.compute_anchor(f32::NAN, 600.0);
+        assert_eq!(nan_top_anchor.page_index, PageIndex::zero());
+        assert_eq!(
+            layout.restore_anchor(ScrollAnchor {
+                page_index: PageIndex::from_raw(1),
+                relative_y_ratio: f32::NAN,
+            }),
+            layout.pages[1].y_offset
+        );
+    }
+
+    #[test]
+    #[allow(clippy::cast_precision_loss)]
+    fn compute_anchor_preserves_page_when_viewport_height_matches_layout() {
+        let dims = vec![(612.0, 792.0); 10];
+        let small_layout = ContinuousLayout::compute(&dims, 240, 240, ZoomMode::FitPage, 1.0, 14.0);
+        let normal_layout =
+            ContinuousLayout::compute(&dims, 1280, 900, ZoomMode::FitPage, 1.0, 14.0);
+
+        // Using `old_viewport_height` (240) matching `small_layout` anchors page 0 accurately,
+        // whereas passing a mismatched larger `new_viewport_height` (900) shifts the center
+        // across multiple minimized pages and causes page drift.
+        let matching_anchor = small_layout.compute_anchor(0.0, 240.0);
+        assert_eq!(matching_anchor.page_index, PageIndex::zero());
+        let restored_y = normal_layout.restore_anchor(matching_anchor);
+        assert_eq!(
+            normal_layout.primary_page(restored_y, 900.0),
+            PageIndex::zero()
+        );
+
+        let mismatched_anchor = small_layout.compute_anchor(0.0, 900.0);
+        assert!(mismatched_anchor.page_index.get() > 0);
+
+        // Mid-document anchor round-trips cleanly across normal -> compact -> normal resize.
+        let page4_mid =
+            normal_layout.pages[4].y_offset + normal_layout.pages[4].height as f32 * 0.4;
+        let anchor_before = normal_layout.compute_anchor(page4_mid, 900.0);
+        assert_eq!(anchor_before.page_index, PageIndex::from_raw(4));
+        let restored_compact = small_layout.restore_anchor(anchor_before);
+        let anchor_compact = small_layout.compute_anchor(restored_compact, 240.0);
+        assert_eq!(anchor_compact.page_index, PageIndex::from_raw(4));
     }
 }

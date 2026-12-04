@@ -12,6 +12,7 @@ export component FloatingCapsule inherits Rectangle {
     in property <string> zoom-in-label: "Zoom In";
     in property <string> zoom-out-label: "Zoom Out";
     in property <string> undo-label: "Undo";
+    in property <string> dock-align-label: "Konumu Değiştir";
     in property <bool> can-undo: true;
     in-out property <int> dock-alignment: 1; // 0: Sol, 1: Merkez, 2: Sağ
     callback prev();
@@ -57,21 +58,29 @@ export component FloatingCapsule inherits Rectangle {
             }
 
             exit-pill-layout := HorizontalLayout {
+                height: parent.height;
                 padding-left: 10px;
                 padding-right: 10px;
                 spacing: 6px;
                 alignment: center;
 
-                Image {
-                    source: @image-url("../../../../assets/icons/dismiss_20_regular.svg");
+                Rectangle {
                     width: 14px;
-                    height: 14px;
-                    colorize: ThemeTokens.text;
-                    image-fit: contain;
-                    vertical-alignment: center;
+                    height: parent.height;
+                    Image {
+                        source: @image-url("../../../../assets/icons/dismiss_20_regular.svg");
+                        width: 14px;
+                        height: 14px;
+                        x: (parent.width - self.width) / 2;
+                        y: (parent.height - self.height) / 2;
+                        colorize: ThemeTokens.text;
+                        image-fit: contain;
+                        accessible-role: none;
+                    }
                 }
 
                 Text {
+                    height: parent.height;
                     text: root.exit-label;
                     color: ThemeTokens.text;
                     font-size: 12px;
@@ -108,8 +117,11 @@ export component FloatingCapsule inherits Rectangle {
             TouchArea {}
 
             capsule-layout := HorizontalLayout {
+                height: parent.height;
                 padding-left: 10px;
                 padding-right: 10px;
+                padding-top: 6px;
+                padding-bottom: 6px;
                 spacing: 6px;
                 alignment: center;
 
@@ -122,6 +134,8 @@ export component FloatingCapsule inherits Rectangle {
 
                 // Page number text with touch area for numpad popover
                 page-info-box := Rectangle {
+                    height: ThemeTokens.control-height;
+                    width: page-info-layout.preferred-width;
                     border-radius: ThemeTokens.control-radius;
                     background: page-touch.pressed ? ThemeTokens.accent-pressed
                         : (page-touch.has-hover ? ThemeTokens.control-hover : #00000000);
@@ -133,12 +147,14 @@ export component FloatingCapsule inherits Rectangle {
                         clicked => { root.open-numpad(); }
                     }
 
-                    HorizontalLayout {
-                        padding-left: 6px;
-                        padding-right: 6px;
+                    page-info-layout := HorizontalLayout {
+                        height: parent.height;
+                        padding-left: 8px;
+                        padding-right: 8px;
                         alignment: center;
 
                         Text {
+                            height: parent.height;
                             text: root.page-info;
                             color: page-touch.pressed ? #ffffff : ThemeTokens.text;
                             font-size: 12px;
@@ -198,8 +214,8 @@ export component FloatingCapsule inherits Rectangle {
 
                 // Dock alignment toggle button (Sol / Merkez / Sağ)
                 IconButton {
-                    icon: @image-url("../../../../assets/icons/chevron_right_20_regular.svg");
-                    tooltip: "Hizalama Değiştir (Sol / Merkez / Sağ)";
+                    icon: @image-url("../../../../assets/icons/dock_align_20_regular.svg");
+                    tooltip: root.dock-align-label;
                     clicked => {
                         root.dock-alignment = Math.mod(root.dock-alignment + 1, 3);
                     }

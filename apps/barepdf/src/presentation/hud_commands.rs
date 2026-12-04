@@ -3,7 +3,6 @@ use crate::presentation::state::AppState;
 use crate::presentation::ui::{invalidate_layout_and_render, zoom_mode_index};
 use barepdf_render::RenderScheduler;
 use barepdf_ui::AppWindow;
-use slint::ComponentHandle;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HudCommandItem {
@@ -191,8 +190,7 @@ pub fn execute_hud_action(
             let new_mode = app.request_toggle_fullscreen();
             let enabled = new_mode == barepdf_core::WindowMode::FullScreen;
             window.set_window_mode(if enabled { 1 } else { 0 });
-            window.window().set_fullscreen(enabled);
-            super::window_chrome::sync_window_maximized(window);
+            super::window_chrome::apply_fullscreen_state(window, app, enabled);
         }
         HudAction::ToggleInvertColors => {
             app.preferences.invert_colors = !app.preferences.invert_colors;

@@ -75,6 +75,13 @@ export component TextAnnotationDialog inherits Rectangle {
                         placeholder-text: root.placeholder;
                         accessible-label: root.placeholder;
                         accepted => { root.handle-submit(); }
+                        key-pressed(event) => {
+                            if (event.modifiers.control && (event.text == "V" || event.text == "\u{0016}")) {
+                                self.paste();
+                                return accept;
+                            }
+                            return reject;
+                        }
                     }
                 }
 

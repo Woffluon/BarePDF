@@ -9,11 +9,13 @@ export component PreferencesDialog inherits Rectangle {
     in property <int> current-paper-tint: 0;
     in property <bool> current-invert-colors: false;
     in property <string> text-settings-invert-colors: "Invert page colors";
+    in property <string> text-tour-replay: "Start Guided Tour";
     callback close();
     callback change-language(int);
     callback change-theme(int);
     callback change-paper-tint(int);
     callback toggle-invert-colors(bool);
+    callback replay-onboarding();
 
     visible: root.is-open;
     width: 100%;
@@ -23,7 +25,7 @@ export component PreferencesDialog inherits Rectangle {
         title: "Preferences";
         close-label: "Close";
         dialog-width: Math.min(parent.width - 32px, 480px);
-        dialog-height: 360px;
+        dialog-height: Math.min(parent.height - 32px, 416px);
         close => { root.close(); }
 
         // Theme selector
@@ -71,6 +73,18 @@ export component PreferencesDialog inherits Rectangle {
                 TextButton { text: "System"; active: root.current-language == 0; clicked => { root.change-language(0); } }
                 TextButton { text: "English"; active: root.current-language == 1; clicked => { root.change-language(1); } }
                 TextButton { text: "Türkçe"; active: root.current-language == 2; clicked => { root.change-language(2); } }
+            }
+        }
+
+        // Guided Tour replay
+        HorizontalLayout {
+            alignment: start;
+            TextButton {
+                text: root.text-tour-replay;
+                clicked => {
+                    root.close();
+                    root.replay-onboarding();
+                }
             }
         }
     }

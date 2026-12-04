@@ -1,0 +1,313 @@
+import { ThemeTokens } from "../tokens.slint";
+import { TextButton } from "./button.slint";
+
+export component OnboardingTour inherits Rectangle {
+    in property <bool> is-open: false;
+    in property <int> step-index: 0;
+    in property <int> total-steps: 7;
+    in property <length> spotlight-x: 0px;
+    in property <length> spotlight-y: 0px;
+    in property <length> spotlight-w: 120px;
+    in property <length> spotlight-h: 40px;
+    in property <string> title: "";
+    in property <string> body: "";
+    in property <string> text-prev: "Geri";
+    in property <string> text-next: "İleri";
+    in property <string> text-skip: "Atla";
+    in property <string> text-done: "Bitir";
+    in property <string> text-step-counter: "";
+
+    callback next();
+    callback prev();
+    callback skip();
+    callback finish();
+
+    property <length> pad: 4px;
+    property <length> hole-x: Math.clamp(root.spotlight-x - root.pad, 0px, Math.max(0px, root.width - 8px));
+    property <length> hole-y: Math.clamp(root.spotlight-y - root.pad, 0px, Math.max(0px, root.height - 8px));
+    property <length> hole-r: Math.clamp(root.spotlight-x + root.spotlight-w + root.pad, root.hole-x + 8px, root.width);
+    property <length> hole-b: Math.clamp(root.spotlight-y + root.spotlight-h + root.pad, root.hole-y + 8px, root.height);
+    property <length> hole-w: Math.max(0px, root.hole-r - root.hole-x);
+    property <length> hole-h: Math.max(0px, root.hole-b - root.hole-y);
+    property <duration> spotlight-duration: ThemeTokens.motion-active ? 180ms : 0ms;
+
+    width: 100%;
+    height: 100%;
+    visible: root.is-open;
+    background: transparent;
+    forward-focus: tour-focus;
+
+    changed is-open => {
+        if (root.is-open) {
+            tour-focus.focus();
+        }
+    }
+
+    init => {
+        if (root.is-open) {
+            tour-focus.focus();
+        }
+    }
+
+    tour-focus := FocusScope {
+        width: 100%;
+        height: 100%;
+
+        key-pressed(event) => {
+            if (!root.is-open) {
+                return reject;
+            }
+            if (event.text == "\u{001b}" || event.text == Key.Escape) {
+                root.skip();
+                return accept;
+            }
+            if (event.text == Key.RightArrow || event.text == "\n" || event.text == " ") {
+                if (root.step-index + 1 >= root.total-steps) {
+                    root.finish();
+                } else {
+                    root.next();
+                }
+                return accept;
+            }
+            if (event.text == Key.LeftArrow) {
+                if (root.step-index > 0) {
+                    root.prev();
+                }
+                return accept;
+            }
+            if (event.text == Key.UpArrow || event.text == Key.DownArrow || event.text == Key.PageUp || event.text == Key.PageDown) {
+                return accept;
+            }
+            return reject;
+        }
+
+        // Strict click-blocker inside the spotlight hole as well
+        TouchArea {
+            width: 100%;
+            height: 100%;
+        }
+
+        // 4-rectangle dimmed mask around spotlight cutout (#00000099)
+        // Top mask
+        Rectangle {
+            x: 0px;
+            y: 0px;
+            width: root.width;
+            height: root.hole-y;
+            background: #00000099;
+            animate height { duration: root.spotlight-duration; easing: ease-out; }
+            TouchArea {}
+        }
+
+        // Bottom mask
+        Rectangle {
+            x: 0px;
+            y: root.hole-b;
+            width: root.width;
+            height: Math.max(0px, root.height - root.hole-b);
+            background: #00000099;
+            animate y { duration: root.spotlight-duration; easing: ease-out; }
+            animate height { duration: root.spotlight-duration; easing: ease-out; }
+            TouchArea {}
+        }
+
+        // Left mask
+        Rectangle {
+            x: 0px;
+            y: root.hole-y;
+            width: root.hole-x;
+            height: root.hole-h;
+            background: #00000099;
+            animate y { duration: root.spotlight-duration; easing: ease-out; }
+            animate width { duration: root.spotlight-duration; easing: ease-out; }
+            animate height { duration: root.spotlight-duration; easing: ease-out; }
+            TouchArea {}
+        }
+
+        // Right mask
+        Rectangle {
+            x: root.hole-r;
+            y: root.hole-y;
+            width: Math.max(0px, root.width - root.hole-r);
+            height: root.hole-h;
+            background: #00000099;
+            animate x { duration: root.spotlight-duration; easing: ease-out; }
+            animate y { duration: root.spotlight-duration; easing: ease-out; }
+            animate width { duration: root.spotlight-duration; easing: ease-out; }
+            animate height { duration: root.spotlight-duration; easing: ease-out; }
+            TouchArea {}
+        }
+
+        // Spotlight target highlight frame
+        Rectangle {
+            x: root.hole-x;
+            y: root.hole-y;
+            width: root.hole-w;
+            height: root.hole-h;
+            border-radius: 6px;
+            background: transparent;
+            border-width: 2px;
+            border-color: ThemeTokens.accent;
+            animate x { duration: root.spotlight-duration; easing: ease-out; }
+            animate y { duration: root.spotlight-duration; easing: ease-out; }
+            animate width { duration: root.spotlight-duration; easing: ease-out; }
+            animate height { duration: root.spotlight-duration; easing: ease-out; }
+        }
+
+        // Clamped Coachmark Popover Card
+        coachmark := Rectangle {
+            property <length> margin: 12px;
+            property <length> gap: 12px;
+            property <length> card-w: Math.min(340px, Math.max(240px, root.width - self.margin * 2));
+            property <length> card-h: coachmark-layout.preferred-height;
+            property <bool> place-above: (root.hole-b + self.gap + self.card-h) > (root.height - self.margin)
+                && (root.hole-y - self.gap - self.card-h) >= self.margin;
+            property <length> raw-x: root.hole-x + (root.hole-w - self.card-w) / 2;
+            property <length> raw-y: self.place-above ? (root.hole-y - self.gap - self.card-h) : (root.hole-b + self.gap);
+
+            x: Math.clamp(self.raw-x, self.margin, Math.max(self.margin, root.width - self.card-w - self.margin));
+            y: Math.clamp(self.raw-y, self.margin, Math.max(self.margin, root.height - self.card-h - self.margin));
+            width: self.card-w;
+            height: self.card-h;
+            background: ThemeTokens.layer-elevated;
+            border-radius: ThemeTokens.overlay-radius;
+            border-width: 1px;
+            border-color: ThemeTokens.stroke;
+            drop-shadow-blur: ThemeTokens.overlay-shadow-blur;
+            drop-shadow-offset-y: ThemeTokens.overlay-shadow-offset-y;
+            drop-shadow-color: ThemeTokens.overlay-shadow;
+            accessible-role: groupbox;
+            accessible-label: root.title;
+            animate x { duration: root.spotlight-duration; easing: ease-out; }
+            animate y { duration: root.spotlight-duration; easing: ease-out; }
+
+            // Absorb clicks inside coachmark card
+            TouchArea {}
+
+            coachmark-layout := VerticalLayout {
+                padding: 16px;
+                spacing: 10px;
+
+                // Top Row: Step Counter Pill + Dismiss/Skip Icon
+                HorizontalLayout {
+                    alignment: space-between;
+                    spacing: 8px;
+
+                    Rectangle {
+                        height: 22px;
+                        width: step-badge-text.preferred-width + 16px;
+                        border-radius: 11px;
+                        background: ThemeTokens.accent.with-alpha(0.14);
+                        border-width: 1px;
+                        border-color: ThemeTokens.accent.with-alpha(0.35);
+
+                        step-badge-text := Text {
+                            text: root.text-step-counter != "" ? root.text-step-counter : ((root.step-index + 1) + " / " + root.total-steps);
+                            color: ThemeTokens.accent;
+                            font-size: 11px;
+                            font-weight: 700;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+                    }
+
+                    Rectangle {
+                        width: 24px;
+                        height: 24px;
+                        border-radius: ThemeTokens.control-radius;
+                        background: skip-x-touch.pressed ? ThemeTokens.control-pressed
+                            : (skip-x-touch.has-hover ? ThemeTokens.control-hover : transparent);
+                        animate background { duration: ThemeTokens.motion-fast; }
+                        accessible-role: button;
+                        accessible-label: root.text-skip;
+
+                        skip-x-touch := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.skip(); }
+                        }
+
+                        Image {
+                            source: @image-url("../../../../assets/icons/dismiss_20_regular.svg");
+                            width: 14px;
+                            height: 14px;
+                            x: (parent.width - self.width) / 2;
+                            y: (parent.height - self.height) / 2;
+                            colorize: ThemeTokens.text-muted;
+                            image-fit: contain;
+                        }
+                    }
+                }
+
+                // Step Title
+                Text {
+                    text: root.title;
+                    color: ThemeTokens.text;
+                    font-size: 14px;
+                    font-weight: 700;
+                    wrap: word-wrap;
+                }
+
+                // Step Description
+                Text {
+                    text: root.body;
+                    color: ThemeTokens.text-muted;
+                    font-size: 12.5px;
+                    wrap: word-wrap;
+                }
+
+                // Step Dots + Navigation Controls
+                HorizontalLayout {
+                    padding-top: 4px;
+                    alignment: space-between;
+                    spacing: 8px;
+
+                    // Progress dots
+                    HorizontalLayout {
+                        spacing: 4px;
+                        alignment: start;
+                        for idx in root.total-steps : Rectangle {
+                            width: idx == root.step-index ? 14px : 6px;
+                            height: 6px;
+                            y: (parent.height - self.height) / 2;
+                            border-radius: 3px;
+                            background: idx == root.step-index ? ThemeTokens.accent
+                                : (idx < root.step-index ? ThemeTokens.accent.with-alpha(0.45) : ThemeTokens.stroke);
+                            animate width { duration: ThemeTokens.motion-medium; easing: ease-out; }
+                        }
+                    }
+
+                    HorizontalLayout {
+                        spacing: 6px;
+                        alignment: end;
+
+                        TextButton {
+                            text: root.text-skip;
+                            compact: true;
+                            clicked => { root.skip(); }
+                        }
+
+                        if root.step-index > 0 : TextButton {
+                            text: root.text-prev;
+                            compact: true;
+                            clicked => { root.prev(); }
+                        }
+
+                        if root.step-index + 1 < root.total-steps : TextButton {
+                            text: root.text-next;
+                            primary: true;
+                            compact: true;
+                            clicked => { root.next(); }
+                        }
+
+                        if root.step-index + 1 >= root.total-steps : TextButton {
+                            text: root.text-done;
+                            primary: true;
+                            compact: true;
+                            clicked => { root.finish(); }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

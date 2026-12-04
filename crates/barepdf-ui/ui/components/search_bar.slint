@@ -23,6 +23,10 @@ export component SearchBar inherits Rectangle {
         input.focus();
     }
 
+    init => {
+        input.focus();
+    }
+
     height: 44px;
     width: 480px;
     border-radius: ThemeTokens.overlay-radius;
@@ -44,6 +48,17 @@ export component SearchBar inherits Rectangle {
             placeholder-text: root.placeholder;
             edited => { root.query_changed(self.text); }
             accepted => { root.next_clicked(); }
+            key-pressed(event) => {
+                if (event.text == "\u{001b}" || event.text == Key.Escape) {
+                    root.close_clicked();
+                    return accept;
+                }
+                if (event.modifiers.control && (event.text == "V" || event.text == "\u{0016}")) {
+                    self.paste();
+                    return accept;
+                }
+                return reject;
+            }
         }
 
         if root.match_counter != "" : Text {

@@ -14,6 +14,7 @@ mod generated {
             ThumbnailItem,
             OutlineItem,
             RecentFileItem,
+            ToolLogItem,
         } from "../ui/app_window.slint";
 
         export {
@@ -28,6 +29,7 @@ mod generated {
             ThumbnailItem,
             OutlineItem,
             RecentFileItem,
+            ToolLogItem,
         }
     }
 }
@@ -39,7 +41,7 @@ pub use generated::*;
 mod tests {
     use super::{
         AppWindow, BookmarkItem, FreeTextItem, OutlineItem, OverlayRectData, PageItem,
-        RecentFileItem, SelectionBox, TabItem, ThumbnailItem,
+        RecentFileItem, SelectionBox, TabItem, ThumbnailItem, ToolLogItem,
     };
     use slint::{Color, Image, Model, ModelRc, SharedString, VecModel};
     use std::rc::Rc;
@@ -136,6 +138,15 @@ mod tests {
         assert_eq!(tab.id, 7);
         assert!(tab.is_active);
         assert!(!tab.is_loading);
+
+        let log_item = ToolLogItem {
+            timestamp: SharedString::from("12:00:00"),
+            level: 1,
+            message: SharedString::from("Started"),
+        };
+        assert_eq!(log_item.timestamp, "12:00:00");
+        assert_eq!(log_item.level, 1);
+        assert_eq!(log_item.message, "Started");
     }
 
     #[test]
@@ -272,5 +283,141 @@ mod tests {
         assert!(slint_dialog.contains("14pt"));
         assert!(slint_dialog.contains("18pt"));
         assert!(slint_dialog.contains("24pt"));
+    }
+
+    #[test]
+    fn shell_tools_crop_and_tour_properties_and_callbacks_are_exposed() {
+        type VoidCallbackSetter = fn(&AppWindow, Box<dyn Fn()>);
+        type BoolCallbackSetter = fn(&AppWindow, Box<dyn Fn(bool)>);
+        type IntCallbackSetter = fn(&AppWindow, Box<dyn Fn(i32)>);
+        type TwoIntCallbackSetter = fn(&AppWindow, Box<dyn Fn(i32, i32)>);
+        type FourFloatCallbackSetter = fn(&AppWindow, Box<dyn Fn(f32, f32, f32, f32)>);
+        type BoolGetter = fn(&AppWindow) -> bool;
+        type BoolSetter = fn(&AppWindow, bool);
+        type IntGetter = fn(&AppWindow) -> i32;
+        type IntSetter = fn(&AppWindow, i32);
+        type FloatGetter = fn(&AppWindow) -> f32;
+        type FloatSetter = fn(&AppWindow, f32);
+        type StringGetter = fn(&AppWindow) -> SharedString;
+        type StringSetter = fn(&AppWindow, SharedString);
+        type ToolThumbModelSetter = fn(&AppWindow, ModelRc<ThumbnailItem>);
+        type ToolLogModelSetter = fn(&AppWindow, ModelRc<ToolLogItem>);
+        type ToolLogModelGetter = fn(&AppWindow) -> ModelRc<ToolLogItem>;
+
+        let void_callbacks: [VoidCallbackSetter; 5] = [
+            AppWindow::on_request_paste,
+            AppWindow::on_request_hide_tools_to_background,
+            AppWindow::on_request_cancel_tools,
+            AppWindow::on_request_clear_tools_log,
+            AppWindow::on_request_start_onboarding,
+        ];
+        assert_eq!(void_callbacks.len(), 5);
+        let _: VoidCallbackSetter = AppWindow::on_request_finish_onboarding;
+        let _: BoolCallbackSetter = AppWindow::on_request_crop_unit_changed;
+        let _: IntCallbackSetter = AppWindow::on_request_crop_preview_page;
+        let _: IntCallbackSetter = AppWindow::on_request_onboarding_step;
+        let _: TwoIntCallbackSetter = AppWindow::on_request_tool_thumbnails_visible;
+        let _: FourFloatCallbackSetter = AppWindow::on_request_crop_margins_pt_changed;
+
+        let _: ToolThumbModelSetter = AppWindow::set_tool_thumbnails;
+        let _: ToolLogModelSetter = AppWindow::set_tools_logs;
+        let _: ToolLogModelGetter = AppWindow::get_tools_logs;
+        let _: FloatGetter = AppWindow::get_tools_progress;
+        let _: FloatSetter = AppWindow::set_tools_progress;
+        let _: StringGetter = AppWindow::get_tools_progress_status;
+        let _: StringSetter = AppWindow::set_tools_progress_status;
+        let _: BoolGetter = AppWindow::get_tools_running_in_background;
+        let _: BoolSetter = AppWindow::set_tools_running_in_background;
+        let _: BoolGetter = AppWindow::get_tools_logs_expanded;
+        let _: BoolSetter = AppWindow::set_tools_logs_expanded;
+        let _: StringGetter = AppWindow::get_tools_background_output_path;
+        let _: StringSetter = AppWindow::set_tools_background_output_path;
+        let _: FloatGetter = AppWindow::get_tool_thumbnail_scroll_y;
+        let _: FloatGetter = AppWindow::get_tool_thumbnail_viewport_height;
+        let _: IntGetter = AppWindow::get_tool_thumbnail_cols;
+        let _: BoolGetter = AppWindow::get_crop_unit_px;
+        let _: BoolSetter = AppWindow::set_crop_unit_px;
+        let _: FloatGetter = AppWindow::get_crop_left_pt;
+        let _: FloatSetter = AppWindow::set_crop_left_pt;
+        let _: FloatGetter = AppWindow::get_crop_right_pt;
+        let _: FloatSetter = AppWindow::set_crop_right_pt;
+        let _: FloatGetter = AppWindow::get_crop_top_pt;
+        let _: FloatSetter = AppWindow::set_crop_top_pt;
+        let _: FloatGetter = AppWindow::get_crop_bottom_pt;
+        let _: FloatSetter = AppWindow::set_crop_bottom_pt;
+        let _: IntGetter = AppWindow::get_crop_preview_page_index;
+        let _: IntSetter = AppWindow::set_crop_preview_page_index;
+        let _: BoolGetter = AppWindow::get_onboarding_open;
+        let _: BoolSetter = AppWindow::set_onboarding_open;
+        let _: IntGetter = AppWindow::get_onboarding_step;
+        let _: IntSetter = AppWindow::set_onboarding_step;
+        let _: StringSetter = AppWindow::set_text_tour_title;
+        let _: StringSetter = AppWindow::set_text_tour_body;
+        let _: StringSetter = AppWindow::set_text_tour_prev;
+        let _: StringSetter = AppWindow::set_text_tour_next;
+        let _: StringSetter = AppWindow::set_text_tour_skip;
+        let _: StringSetter = AppWindow::set_text_tour_done;
+        let _: StringSetter = AppWindow::set_text_tour_replay;
+        let _: StringSetter = AppWindow::set_text_tour_step_counter;
+        let _: StringSetter = AppWindow::set_text_tools_hide_background;
+        let _: StringSetter = AppWindow::set_text_tools_log_title;
+        let _: StringSetter = AppWindow::set_text_tools_log_clear;
+        let _: StringSetter = AppWindow::set_text_tools_log_empty;
+        let _: StringSetter = AppWindow::set_text_tools_crop_unit_pt;
+        let _: StringSetter = AppWindow::set_text_tools_crop_unit_px;
+        let _: StringSetter = AppWindow::set_text_tools_crop_canvas_hint;
+        let _: StringSetter = AppWindow::set_text_tools_crop_preview_prev;
+        let _: StringSetter = AppWindow::set_text_tools_crop_preview_next;
+        let _: StringSetter = AppWindow::set_text_capsule_dock_align;
+        let _: StringSetter = AppWindow::set_text_loading_short;
+
+        let window_slint = include_str!("../ui/app_window.slint");
+        assert!(window_slint.contains("main-focus := FocusScope"));
+        assert!(window_slint.contains("PointerEventKind.cancel"));
+        assert!(window_slint.contains("OnboardingTour"));
+        assert!(window_slint.contains("dock-align-label: root.text-capsule-dock-align;"));
+        assert!(window_slint.contains("root.request-hide-tools-to-background();"));
+    }
+
+    #[test]
+    fn ux_fixes_properties_and_contracts_are_exposed() {
+        type BoolGetter = fn(&AppWindow) -> bool;
+        type BoolSetter = fn(&AppWindow, bool);
+        type IntGetter = fn(&AppWindow) -> i32;
+        type IntSetter = fn(&AppWindow, i32);
+        type FloatGetter = fn(&AppWindow) -> f32;
+        type FloatSetter = fn(&AppWindow, f32);
+        type ImageGetter = fn(&AppWindow) -> Image;
+        type ImageSetter = fn(&AppWindow, Image);
+
+        let _: IntGetter = AppWindow::get_tool_thumbnail_first_visible;
+        let _: IntSetter = AppWindow::set_tool_thumbnail_first_visible;
+        let _: IntGetter = AppWindow::get_tool_thumbnail_visible_count;
+        let _: IntSetter = AppWindow::set_tool_thumbnail_visible_count;
+        let _: FloatGetter = AppWindow::get_sidebar_viewport_height;
+        let _: FloatSetter = AppWindow::set_sidebar_viewport_height;
+        let _: FloatGetter = AppWindow::get_presentation_page_width;
+        let _: FloatSetter = AppWindow::set_presentation_page_width;
+        let _: FloatGetter = AppWindow::get_presentation_page_height;
+        let _: FloatSetter = AppWindow::set_presentation_page_height;
+        let _: ImageGetter = AppWindow::get_crop_preview_image;
+        let _: ImageSetter = AppWindow::set_crop_preview_image;
+        let _: BoolGetter = AppWindow::get_crop_preview_has_image;
+        let _: BoolSetter = AppWindow::set_crop_preview_has_image;
+
+        let window_slint = include_str!("../ui/app_window.slint");
+        assert!(window_slint.contains("modal-overlay-open"));
+        assert!(window_slint.contains("sidebar-viewport-height"));
+        assert!(window_slint.contains("presentation-page-width"));
+        assert!(window_slint.contains("presentation-page-height"));
+        assert!(window_slint.contains("crop-preview-image"));
+        assert!(window_slint.contains("crop-preview-has-image"));
+        assert!(window_slint.contains("slide_play_20_regular.svg"));
+
+        let tools_slint = include_str!("../ui/dialogs/tools_dialog.slint");
+        assert!(tools_slint.contains("scrolled => { self.report-visible(); }"));
+        assert!(tools_slint.contains("tool-thumbnail-first-visible"));
+        assert!(tools_slint.contains("tool-thumbnail-visible-count"));
+        assert!(tools_slint.contains("crop-preview-has-image"));
     }
 }

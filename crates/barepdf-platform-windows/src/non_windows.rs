@@ -339,6 +339,16 @@ pub enum WindowCommand {
     Close,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WindowPlacementState {
+    pub x: i32,
+    pub y: i32,
+    pub width: u32,
+    pub height: u32,
+    pub maximized: bool,
+    pub minimized: bool,
+}
+
 #[must_use]
 pub fn apply_frameless_style(_window: WindowHandle<'_>) -> bool {
     false
@@ -375,6 +385,28 @@ pub fn is_window_maximized(_window: WindowHandle<'_>) -> bool {
 }
 
 #[must_use]
+pub fn is_window_minimized(_window: WindowHandle<'_>) -> bool {
+    false
+}
+
+#[must_use]
+pub fn capture_window_placement(_window: WindowHandle<'_>) -> Option<WindowPlacementState> {
+    None
+}
+
+#[must_use]
+pub fn apply_window_placement(
+    _window: WindowHandle<'_>,
+    _x: Option<i32>,
+    _y: Option<i32>,
+    _width: u32,
+    _height: u32,
+    _maximized: bool,
+) -> bool {
+    false
+}
+
+#[must_use]
 pub fn send_window_command(_window: WindowHandle<'_>, _command: WindowCommand) -> bool {
     false
 }
@@ -392,4 +424,13 @@ pub fn detect_total_ram_mb() -> Option<u64> {
 #[must_use]
 pub fn system_ui_lcid() -> u16 {
     0
+}
+
+#[must_use]
+pub fn set_fullscreen_window_bounds(
+    _window: WindowHandle<'_>,
+    _fullscreen: bool,
+    _restore_maximized: bool,
+) -> bool {
+    false
 }

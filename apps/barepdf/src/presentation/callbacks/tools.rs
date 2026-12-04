@@ -4,18 +4,24 @@ use crate::infrastructure::{
 use barepdf_core::{page_range::PageRangeSelection, CompressionMode, PageCount, Rotation};
 use barepdf_i18n::{t, ResolvedLanguage};
 use barepdf_pdf::conversion::{ConversionDpi, ConversionFormat};
+use barepdf_pdf::PdfOperationStage;
 use barepdf_platform_windows::{open_url, WindowsFileDialogs};
 use barepdf_render::{RenderKind, RenderScheduler};
-use barepdf_ui::{AppWindow, ThumbnailItem};
+use barepdf_ui::{AppWindow, ThumbnailItem, ToolLogItem};
 use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 use std::cell::RefCell;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use super::super::models::{refresh_thumbnail_model, refresh_tool_thumbnails};
 use super::super::state::{ActiveToolJob, AppState};
-use super::super::ui::{begin_open, show_banner};
+use super::super::ui::{
+    begin_open, queue_thumbnail_render, request_crop_preview_render, reset_crop_preview,
+    show_banner, sync_crop_preview_after_source_change, update_crop_preview_metrics,
+    update_crop_preview_page_dimensions,
+};
 use super::{clear_tool_password_ui, consume_ui_password, window_language, ToolKind};
 
 pub(crate) fn refresh_merge_files(window: &AppWindow, app: &mut AppState) {
@@ -63,9 +69,13 @@ fn current_tool_source(app: &AppState) -> Option<PathBuf> {
 }
 
 pub(crate) fn set_tool_source(app: &mut AppState, source: PathBuf) {
+    let source_changed = current_tool_source(app).as_ref() != Some(&source);
     if app.tools.tools_source_path.as_ref() != Some(&source) {
         app.tools.tools_source_path = Some(source);
         app.tools.tool_source_token = app.tools.tool_source_token.wrapping_add(1).max(1);
+    }
+    if source_changed {
+        app.tools.crop_preview.reset();
     }
 }
 
@@ -124,15 +134,136 @@ fn next_tool_job_key(app: &mut AppState) -> ToolJobKey {
     ToolJobKey::new(id, app.generation, app.tools.tool_source_token)
 }
 
+const TOOL_LOG_LIMIT: usize = 500;
+const PX_PER_PT: f32 = 96.0 / 72.0;
+
+#[must_use]
+pub(super) fn pt_to_px(pt: f32) -> f32 {
+    pt * PX_PER_PT
+}
+
+#[cfg(test)]
+pub(super) fn px_to_pt(px: f32) -> f32 {
+    px / PX_PER_PT
+}
+
+fn format_margin_value(pts: f32, is_px: bool) -> String {
+    let raw = if is_px { pt_to_px(pts) } else { pts };
+    let val = if raw.is_finite() {
+        raw.clamp(0.0, 2000.0)
+    } else {
+        0.0
+    };
+    if (val - val.round()).abs() < 0.05 {
+        format!("{}", val.round() as i32)
+    } else {
+        format!("{val:.1}")
+    }
+}
+
+fn format_log_timestamp() -> String {
+    let secs = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+        % 86_400;
+    let hours = secs / 3600;
+    let minutes = (secs % 3600) / 60;
+    let seconds = secs % 60;
+    format!("{hours:02}:{minutes:02}:{seconds:02}")
+}
+
+fn push_bounded_log(entries: &mut Vec<ToolLogItem>, item: ToolLogItem) {
+    entries.push(item);
+    if entries.len() > TOOL_LOG_LIMIT {
+        let excess = entries.len() - TOOL_LOG_LIMIT;
+        entries.drain(0..excess);
+    }
+}
+
+fn append_tool_log(window: &AppWindow, level: i32, message: impl Into<String>) {
+    let message = message.into();
+    let model = window.get_tools_logs();
+    let mut entries = Vec::with_capacity(model.row_count().min(TOOL_LOG_LIMIT) + 1);
+    for idx in 0..model.row_count() {
+        if let Some(entry) = model.row_data(idx) {
+            entries.push(entry);
+        }
+    }
+    push_bounded_log(
+        &mut entries,
+        ToolLogItem {
+            timestamp: SharedString::from(format_log_timestamp()),
+            level,
+            message: SharedString::from(message),
+        },
+    );
+    window.set_tools_logs(ModelRc::new(VecModel::from(entries)));
+}
+
+fn stage_label(language: ResolvedLanguage, stage: PdfOperationStage) -> &'static str {
+    match stage {
+        PdfOperationStage::Preparing => t(language, "tools.log.stage.preparing"),
+        PdfOperationStage::ReadingSource => t(language, "tools.log.stage.reading"),
+        PdfOperationStage::ProcessingPage => t(language, "tools.log.stage.processing"),
+        PdfOperationStage::EncodingOutput => t(language, "tools.log.stage.encoding"),
+        PdfOperationStage::Finalizing => t(language, "tools.log.stage.finalizing"),
+    }
+}
+
+fn show_background_tool_progress_toast(
+    window: &AppWindow,
+    language: ResolvedLanguage,
+    status: &str,
+    progress: f32,
+) {
+    window.set_toast_title(SharedString::from(t(language, "tools.toast.running_title")));
+    window.set_toast_message(SharedString::from(status));
+    window.set_toast_kind(1);
+    window.set_toast_version_diff(SharedString::default());
+    window.set_toast_progress(progress.clamp(0.0, 1.0));
+    window.set_toast_show_progress(true);
+    window.set_toast_action_label(SharedString::from(t(language, "tools.toast.cancel")));
+    window.set_toast_action_enabled(true);
+    window.set_toast_visible(true);
+}
+
+fn show_background_tool_result_toast(
+    window: &AppWindow,
+    language: ResolvedLanguage,
+    title: &str,
+    message: &str,
+    output_path: Option<String>,
+    is_error: bool,
+) {
+    window.set_tools_running_in_background(false);
+    if let Some(path) = output_path {
+        window.set_tools_background_output_path(SharedString::from(path));
+        window.set_toast_action_label(SharedString::from(t(language, "tools.toast.open_result")));
+        window.set_toast_action_enabled(true);
+    } else {
+        window.set_tools_background_output_path(SharedString::default());
+        window.set_toast_action_label(SharedString::default());
+        window.set_toast_action_enabled(false);
+    }
+    window.set_toast_title(SharedString::from(title));
+    window.set_toast_message(SharedString::from(message));
+    window.set_toast_kind(if is_error { 2 } else { 3 });
+    window.set_toast_version_diff(SharedString::default());
+    window.set_toast_progress(if is_error { 0.0 } else { 1.0 });
+    window.set_toast_show_progress(false);
+    window.set_toast_visible(true);
+}
+
 fn queue_tool_operation(
     operation: ToolOperation,
     state: &Rc<RefCell<AppState>>,
     window: &AppWindow,
 ) {
-    let result = (|| -> Result<(), String> {
+    let result = (|| -> Result<ResolvedLanguage, String> {
         let mut app = state.borrow_mut();
+        let language = app.preferences.language.resolve();
         if app.tools.active_tool_job.is_some() {
-            Err(barepdf_i18n::t(app.preferences.language.resolve(), "tools.error.busy").to_owned())
+            Err(barepdf_i18n::t(language, "tools.error.busy").to_owned())
         } else {
             if app.tools.tool_worker.is_none() {
                 app.tools.tool_worker =
@@ -147,13 +278,21 @@ fn queue_tool_operation(
             app.tools.active_tool_job = Some(ActiveToolJob { key, cancellation });
             app.tools.tool_password_source = None;
             app.wake_pump();
-            Ok(())
+            Ok(language)
         }
     })();
     match result {
-        Ok(()) => {
+        Ok(language) => {
             window.set_tools_error(SharedString::default());
             window.set_tools_working(true);
+            window.set_tools_progress(0.0);
+            window.set_tools_progress_status(SharedString::from(t(
+                language,
+                "tools.log.stage.preparing",
+            )));
+            window.set_tools_running_in_background(false);
+            window.set_tools_background_output_path(SharedString::default());
+            append_tool_log(window, 0, t(language, "tools.log.started"));
         }
         Err(error) => window.set_tools_error(SharedString::from(error)),
     }
@@ -197,7 +336,9 @@ pub(crate) fn handle_tool_event(
                 .is_some_and(|active| active.key == key)
             {
                 app.tools.active_tool_job = None;
+                app.tools.tool_thumbnail_window = None;
                 window.set_tools_working(false);
+                window.set_tools_running_in_background(false);
                 clear_tool_password_ui(window);
                 window.set_tool_password_prompt_open(false);
             }
@@ -222,91 +363,248 @@ pub(crate) fn handle_tool_event(
             clear_tool_password_ui(window);
             window.set_tool_password_error(SharedString::from(error));
             window.set_tool_password_prompt_open(true);
+            if window.get_tools_running_in_background() {
+                window.set_tools_running_in_background(false);
+                window.set_toast_visible(false);
+                window.set_tools_open(true);
+            }
+        }
+        ToolEvent::Progress {
+            stage,
+            current,
+            total,
+            detail,
+            ..
+        } => {
+            let lang = window_language(window);
+            let fraction = if total > 0 {
+                (current as f32 / total as f32).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            let clamped = fraction.max(window.get_tools_progress()).clamp(0.0, 1.0);
+            let stage_text = stage_label(lang, stage);
+            let status_text = if total > 0 {
+                format!("{stage_text} ({current}/{total})")
+            } else if !detail.is_empty() {
+                format!("{stage_text}: {detail}")
+            } else {
+                stage_text.to_owned()
+            };
+            let log_msg = if detail.is_empty() {
+                status_text.clone()
+            } else if total > 0 {
+                format!("{stage_text} ({current}/{total}): {detail}")
+            } else {
+                format!("{stage_text}: {detail}")
+            };
+
+            window.set_tools_progress(clamped);
+            window.set_tools_progress_status(SharedString::from(&status_text));
+            let logs = window.get_tools_logs();
+            let last_matches = logs
+                .row_count()
+                .checked_sub(1)
+                .and_then(|idx| logs.row_data(idx))
+                .is_some_and(|last| last.message.as_str() == log_msg);
+            if !last_matches {
+                append_tool_log(window, 0, log_msg);
+            }
+            if window.get_tools_running_in_background() {
+                show_background_tool_progress_toast(window, lang, &status_text, clamped);
+            }
         }
         ToolEvent::Completed { outcome, .. } => {
-            state.borrow_mut().tools.active_tool_job = None;
-            state.borrow_mut().tools.tool_password_source = None;
+            let lang = window_language(window);
+            let running_in_bg = window.get_tools_running_in_background();
+            {
+                let mut app = state.borrow_mut();
+                app.tools.active_tool_job = None;
+                app.tools.tool_password_source = None;
+                app.tools.tool_thumbnail_window = None;
+                refresh_thumbnail_model(&mut app, window);
+            }
             window.set_tools_working(false);
+            window.set_tools_progress(1.0);
             clear_tool_password_ui(window);
             window.set_tool_password_prompt_open(false);
-            refresh_thumbnail_model(&mut state.borrow_mut(), window);
             match outcome {
                 ToolOutcome::Pdf { output } => {
-                    window.set_tools_open(false);
-                    window.set_current_tool(0);
-                    show_banner(
+                    let display = output.display().to_string();
+                    append_tool_log(
                         window,
-                        t(window_language(window), "tools.status.success"),
-                        false,
+                        1,
+                        format!("{} ({display})", t(lang, "tools.log.completed")),
                     );
-                    begin_open(output, None, state, scheduler, window);
+                    if running_in_bg {
+                        show_background_tool_result_toast(
+                            window,
+                            lang,
+                            t(lang, "tools.status.success"),
+                            &display,
+                            Some(display.clone()),
+                            false,
+                        );
+                    } else {
+                        window.set_tools_open(false);
+                        window.set_current_tool(0);
+                        show_banner(window, t(lang, "tools.status.success"), false);
+                        begin_open(output, None, state, scheduler, window);
+                    }
                 }
                 ToolOutcome::Split {
                     output_directory,
                     file_count,
                 } => {
-                    window.set_tools_open(false);
-                    window.set_current_tool(0);
-                    show_banner(
-                        window,
-                        format!(
-                            "Created {file_count} PDF files in {}.",
-                            output_directory.display()
-                        ),
-                        false,
+                    let msg = format!(
+                        "Created {file_count} PDF files in {}.",
+                        output_directory.display()
                     );
+                    append_tool_log(
+                        window,
+                        1,
+                        format!("{} ({msg})", t(lang, "tools.log.completed")),
+                    );
+                    if running_in_bg {
+                        show_background_tool_result_toast(
+                            window,
+                            lang,
+                            t(lang, "tools.status.success"),
+                            &msg,
+                            Some(output_directory.display().to_string()),
+                            false,
+                        );
+                    } else {
+                        window.set_tools_open(false);
+                        window.set_current_tool(0);
+                        show_banner(window, msg, false);
+                    }
                 }
                 ToolOutcome::Conversion(report) => {
-                    window.set_tools_open(false);
-                    window.set_current_tool(0);
-                    show_banner(
-                        window,
-                        format!(
-                            "Converted {} file(s) in {}.",
-                            report.files.len(),
-                            report.output_directory.display()
-                        ),
-                        false,
+                    let msg = format!(
+                        "Converted {} file(s) in {}.",
+                        report.files.len(),
+                        report.output_directory.display()
                     );
+                    append_tool_log(
+                        window,
+                        1,
+                        format!("{} ({msg})", t(lang, "tools.log.completed")),
+                    );
+                    if running_in_bg {
+                        show_background_tool_result_toast(
+                            window,
+                            lang,
+                            t(lang, "tools.status.success"),
+                            &msg,
+                            Some(report.output_directory.display().to_string()),
+                            false,
+                        );
+                    } else {
+                        window.set_tools_open(false);
+                        window.set_current_tool(0);
+                        show_banner(window, msg, false);
+                    }
                 }
                 ToolOutcome::Compress { output, report } => {
                     let before_str = format_byte_size(report.original_bytes);
                     let after_str = format_byte_size(report.compressed_bytes);
                     let saved_str = format!("{:.1}%", report.saved_percent);
+                    let msg = format!("{before_str} -> {after_str} (-{saved_str})");
+                    let output_str = output.display().to_string();
                     window.set_compress_has_result(true);
                     window.set_compress_unchanged(report.compressed_bytes >= report.original_bytes);
                     window.set_compress_before_size(SharedString::from(&before_str));
                     window.set_compress_after_size(SharedString::from(&after_str));
                     window.set_compress_saved_percent(SharedString::from(&saved_str));
-                    window
-                        .set_compress_output_path(SharedString::from(output.display().to_string()));
-                    show_banner(
+                    window.set_compress_output_path(SharedString::from(&output_str));
+                    append_tool_log(
                         window,
-                        format!("{before_str} -> {after_str} (-{saved_str})"),
-                        false,
+                        1,
+                        format!("{} ({msg})", t(lang, "tools.log.completed")),
                     );
+                    if running_in_bg {
+                        show_background_tool_result_toast(
+                            window,
+                            lang,
+                            t(lang, "tools.compress.result_title"),
+                            &msg,
+                            Some(output_str),
+                            false,
+                        );
+                    } else {
+                        show_banner(window, msg, false);
+                    }
                 }
                 #[cfg(test)]
                 ToolOutcome::Test => {
-                    window.set_tools_open(false);
-                    window.set_current_tool(0);
+                    append_tool_log(window, 1, t(lang, "tools.log.completed"));
+                    if running_in_bg {
+                        show_background_tool_result_toast(
+                            window,
+                            lang,
+                            t(lang, "tools.status.success"),
+                            t(lang, "tools.log.completed"),
+                            None,
+                            false,
+                        );
+                    } else {
+                        window.set_tools_open(false);
+                        window.set_current_tool(0);
+                    }
                 }
             }
         }
         ToolEvent::Cancelled { .. } => {
-            state.borrow_mut().tools.active_tool_job = None;
-            state.borrow_mut().tools.tool_password_source = None;
+            let lang = window_language(window);
+            let running_in_bg = window.get_tools_running_in_background();
+            {
+                let mut app = state.borrow_mut();
+                app.tools.active_tool_job = None;
+                app.tools.tool_password_source = None;
+                app.tools.tool_thumbnail_window = None;
+            }
             window.set_tools_working(false);
+            window.set_tools_running_in_background(false);
+            window.set_tools_progress(0.0);
+            window.set_tools_progress_status(SharedString::from(t(lang, "tools.log.cancelled")));
             clear_tool_password_ui(window);
             window.set_tool_password_prompt_open(false);
+            append_tool_log(window, 0, t(lang, "tools.log.cancelled"));
+            if running_in_bg {
+                window.set_toast_visible(false);
+                show_banner(window, t(lang, "tools.log.cancelled"), false);
+            }
         }
         ToolEvent::Failed { message, .. } => {
-            state.borrow_mut().tools.active_tool_job = None;
-            state.borrow_mut().tools.tool_password_source = None;
+            let lang = window_language(window);
+            let running_in_bg = window.get_tools_running_in_background();
+            {
+                let mut app = state.borrow_mut();
+                app.tools.active_tool_job = None;
+                app.tools.tool_password_source = None;
+                app.tools.tool_thumbnail_window = None;
+            }
             window.set_tools_working(false);
             clear_tool_password_ui(window);
             window.set_tool_password_prompt_open(false);
-            window.set_tools_error(SharedString::from(message));
+            window.set_tools_error(SharedString::from(&message));
+            window.set_tools_progress_status(SharedString::from(t(lang, "tools.log.failed")));
+            append_tool_log(
+                window,
+                2,
+                format!("{}: {message}", t(lang, "tools.log.failed")),
+            );
+            if running_in_bg {
+                show_background_tool_result_toast(
+                    window,
+                    lang,
+                    t(lang, "tools.log.failed"),
+                    &message,
+                    None,
+                    true,
+                );
+            }
         }
     }
 }
@@ -418,6 +716,22 @@ pub(crate) fn sync_tools_i18n(window: &AppWindow, language: ResolvedLanguage) {
     window.set_text_tools_compress_open_output(SharedString::from(t(
         language,
         "tools.compress.open_output",
+    )));
+    window.set_text_tools_hide_background(SharedString::from(t(language, "tools.log.background")));
+    window.set_text_tools_log_title(SharedString::from(t(language, "tools.log.title")));
+    window.set_text_tools_log_clear(SharedString::from(t(language, "tools.log.clear")));
+    window.set_text_tools_log_empty(SharedString::from(t(language, "tools.log.empty")));
+    window.set_text_tools_crop_unit_pt(SharedString::from(t(language, "tools.crop.unit_pt")));
+    window.set_text_tools_crop_unit_px(SharedString::from(t(language, "tools.crop.unit_px")));
+    window
+        .set_text_tools_crop_canvas_hint(SharedString::from(t(language, "tools.crop.canvas_hint")));
+    window.set_text_tools_crop_preview_prev(SharedString::from(t(
+        language,
+        "tools.crop.preview_prev",
+    )));
+    window.set_text_tools_crop_preview_next(SharedString::from(t(
+        language,
+        "tools.crop.preview_next",
     )));
 }
 
@@ -531,58 +845,29 @@ pub(super) fn compute_crop_boxes(
 }
 
 fn apply_crop_preset_margins(window: &AppWindow, preset: i32) {
-    let margin = match preset {
-        0 => Some("18"),
-        1 => Some("36"),
-        2 => Some("54"),
+    let margin_pt = match preset {
+        0 => Some(18.0_f32),
+        1 => Some(36.0_f32),
+        2 => Some(54.0_f32),
         _ => None,
     };
     window.set_crop_preset(preset.clamp(0, 3));
-    if let Some(val) = margin {
-        let s = SharedString::from(val);
-        window.set_crop_left_input(s.clone());
-        window.set_crop_right_input(s.clone());
-        window.set_crop_top_input(s.clone());
-        window.set_crop_bottom_input(s);
+    if let Some(pt) = margin_pt {
+        window.set_crop_left_pt(pt);
+        window.set_crop_right_pt(pt);
+        window.set_crop_top_pt(pt);
+        window.set_crop_bottom_pt(pt);
+        let formatted = SharedString::from(format_margin_value(pt, window.get_crop_unit_px()));
+        window.set_crop_left_input(formatted.clone());
+        window.set_crop_right_input(formatted.clone());
+        window.set_crop_top_input(formatted.clone());
+        window.set_crop_bottom_input(formatted);
     }
-}
-
-fn update_crop_preview_metrics(window: &AppWindow, app: &AppState, range: &str) {
-    let total = app.page_count();
-    let preview_idx = selected_tool_pages(range, total)
-        .into_iter()
-        .next()
-        .map(|p| p.saturating_sub(1))
-        .unwrap_or_else(|| {
-            if total > 0 {
-                app.current_page.min(total - 1)
-            } else {
-                0
-            }
-        });
-    let (raw_w, raw_h) = app
-        .page_dimensions
-        .get(preview_idx as usize)
-        .copied()
-        .unwrap_or(app.first_page_dimensions);
-    let pw = if raw_w.is_finite() && raw_w > 1.0 {
-        raw_w
-    } else {
-        612.0
-    };
-    let ph = if raw_h.is_finite() && raw_h > 1.0 {
-        raw_h
-    } else {
-        792.0
-    };
-    window.set_crop_preview_page_index(preview_idx as i32);
-    window.set_crop_page_width(pw);
-    window.set_crop_page_height(ph);
 }
 
 fn reset_reorder_model(window: &AppWindow, app: &mut AppState) {
     refresh_tool_thumbnails(window, app, "");
-    let thumb_model = window.get_thumbnail_items();
+    let thumb_model = window.get_tool_thumbnails();
     let mut items = Vec::with_capacity(thumb_model.row_count());
     for idx in 0..thumb_model.row_count() {
         if let Some(mut item) = thumb_model.row_data(idx) {
@@ -607,14 +892,25 @@ fn refresh_compress_source_size(window: &AppWindow, app: &AppState) {
     window.set_compress_source_size(SharedString::from(size_text));
 }
 
-fn initialize_tool_panel(window: &AppWindow, app: &mut AppState, tool_id: i32) {
+fn initialize_tool_panel(
+    window: &AppWindow,
+    app: &mut AppState,
+    scheduler: &RenderScheduler,
+    tool_id: i32,
+) {
     window.set_current_tool(tool_id);
     window.set_tools_error(SharedString::new());
-    window.set_tools_working(false);
+    window.set_tools_working(app.tools.active_tool_job.is_some());
     refresh_compress_source_size(window, app);
+    if tool_id != 5 {
+        reset_crop_preview(app, window);
+    }
 
     match tool_id {
         0 => {
+            app.tools.tool_thumbnail_window = None;
+            app.tools.last_tool_thumbnail_visible = None;
+            app.tools.last_tools_page_range.clear();
             refresh_merge_files(window, app);
             window.set_selected_merge_index(-1);
             window.set_merge_drag_index(-1);
@@ -627,9 +923,13 @@ fn initialize_tool_panel(window: &AppWindow, app: &mut AppState, tool_id: i32) {
                 String::new()
             };
             window.set_tools_page_range(SharedString::from(range.clone()));
+            app.tools.last_tools_page_range = range.clone();
+            app.tools.last_tool_thumbnail_scroll_y = 0.0;
+            app.tools.last_tool_thumbnail_visible = Some((0, 12));
             window.set_tools_split_mode(0);
             window.set_tools_rotation(1);
             refresh_tool_thumbnails(window, app, &range);
+            super::super::ui::request_visible_tool_thumbnails(app, scheduler, 0, 12);
         }
         4 => {
             let count = app.page_count();
@@ -642,18 +942,34 @@ fn initialize_tool_panel(window: &AppWindow, app: &mut AppState, tool_id: i32) {
             };
             window.set_tools_convert_scope(0);
             window.set_tools_page_range(SharedString::from(range.clone()));
+            app.tools.last_tools_page_range = range.clone();
+            app.tools.last_tool_thumbnail_scroll_y = 0.0;
+            app.tools.last_tool_thumbnail_visible = Some((0, 12));
             refresh_tool_thumbnails(window, app, &range);
+            super::super::ui::request_visible_tool_thumbnails(app, scheduler, 0, 12);
         }
         5 => {
             window.set_tools_page_range(SharedString::new());
+            app.tools.last_tools_page_range.clear();
+            app.tools.last_tool_thumbnail_scroll_y = 0.0;
+            app.tools.last_tool_thumbnail_visible = Some((0, 12));
             apply_crop_preset_margins(window, window.get_crop_preset());
             refresh_tool_thumbnails(window, app, "");
-            update_crop_preview_metrics(window, app, "");
+            let preview_idx = update_crop_preview_metrics(window, app, "");
+            super::super::ui::request_visible_tool_thumbnails(app, scheduler, 0, 12);
+            request_crop_preview_render(app, scheduler, window, preview_idx);
         }
         6 => {
+            app.tools.last_tools_page_range.clear();
+            app.tools.last_tool_thumbnail_scroll_y = 0.0;
+            app.tools.last_tool_thumbnail_visible = Some((0, 12));
             reset_reorder_model(window, app);
+            super::super::ui::request_visible_tool_thumbnails(app, scheduler, 0, 12);
         }
         7 => {
+            app.tools.tool_thumbnail_window = None;
+            app.tools.last_tool_thumbnail_visible = None;
+            app.tools.last_tools_page_range.clear();
             window.set_compress_has_result(false);
             window.set_compress_unchanged(false);
             window.set_compress_before_size(SharedString::new());
@@ -678,24 +994,86 @@ pub(super) fn connect_tools_callbacks(
     });
 
     let weak = window.as_weak();
+    let state_hide = state.clone();
+    window.on_request_hide_tools_to_background(move || {
+        if let Some(window) = weak.upgrade() {
+            let mut app = state_hide.borrow_mut();
+            app.tools.tool_thumbnail_window = None;
+            app.tools.last_tool_thumbnail_visible = None;
+            reset_crop_preview(&mut app, &window);
+            let lang = app.preferences.language.resolve();
+            window.set_tools_open(false);
+            if app.tools.active_tool_job.is_some() {
+                window.set_tools_running_in_background(true);
+                let status = window.get_tools_progress_status().to_string();
+                let msg = if status.is_empty() {
+                    t(lang, "tools.log.background").to_owned()
+                } else {
+                    status
+                };
+                append_tool_log(&window, 0, t(lang, "tools.log.background"));
+                show_background_tool_progress_toast(
+                    &window,
+                    lang,
+                    &msg,
+                    window.get_tools_progress(),
+                );
+            }
+            refresh_thumbnail_model(&mut app, &window);
+        }
+    });
+
+    let weak = window.as_weak();
     let state_toggle_tools = state.clone();
+    let scheduler_toggle_tools = scheduler.clone();
     window.on_request_toggle_tools(move || {
         if let Some(window) = weak.upgrade() {
             let next_open = !window.get_tools_open();
-            if !next_open {
-                cancel_active_tool(&state_toggle_tools, &window);
-                refresh_thumbnail_model(&mut state_toggle_tools.borrow_mut(), &window);
-            }
-            window.set_tools_open(next_open);
             if next_open {
                 let mut app = state_toggle_tools.borrow_mut();
-                initialize_tool_panel(&window, &mut app, 0);
+                if app.tools.active_tool_job.is_some() {
+                    window.set_tools_running_in_background(false);
+                    window.set_toast_visible(false);
+                    window.set_tools_open(true);
+                    let current_tool = window.get_current_tool();
+                    if (1..=6).contains(&current_tool) {
+                        app.tools.last_tool_thumbnail_scroll_y =
+                            window.get_tool_thumbnail_scroll_y();
+                        app.tools.last_tool_thumbnail_visible = Some((0, 12));
+                        super::super::ui::request_visible_tool_thumbnails(
+                            &mut app,
+                            &scheduler_toggle_tools,
+                            0,
+                            12,
+                        );
+                    }
+                    if current_tool == 5 {
+                        let preview_idx = window.get_crop_preview_page_index().max(0) as u32;
+                        request_crop_preview_render(
+                            &mut app,
+                            &scheduler_toggle_tools,
+                            &window,
+                            preview_idx,
+                        );
+                    }
+                } else {
+                    window.set_tools_background_output_path(SharedString::default());
+                    window.set_tools_progress(0.0);
+                    window.set_tools_progress_status(SharedString::default());
+                    window.set_tools_open(true);
+                    initialize_tool_panel(&window, &mut app, &scheduler_toggle_tools, 0);
+                }
+            } else if window.get_tools_working() {
+                window.invoke_request_hide_tools_to_background();
+            } else {
+                window.invoke_request_close_tools();
             }
         }
     });
 
     let weak = window.as_weak();
     let state_open_tool = state.clone();
+    let scheduler_open_tool = scheduler.clone();
     window.on_request_open_tool(move |tool_id| {
         if let Some(window) = weak.upgrade() {
             let mut app = state_open_tool.borrow_mut();
@@ -704,7 +1082,7 @@ pub(super) fn connect_tools_callbacks(
                 app.tools.tool_source_token = app.tools.tool_source_token.wrapping_add(1).max(1);
             }
             let clamped = tool_id.clamp(0, 7);
-            initialize_tool_panel(&window, &mut app, clamped);
+            initialize_tool_panel(&window, &mut app, &scheduler_open_tool, clamped);
         }
     });
 
@@ -717,8 +1095,55 @@ pub(super) fn connect_tools_callbacks(
             window.set_current_tool(0);
             window.set_tools_error(SharedString::new());
             window.set_tools_working(false);
-            refresh_thumbnail_model(&mut state_close_tools.borrow_mut(), &window);
+            window.set_tools_running_in_background(false);
+            window.set_tools_progress(0.0);
+            window.set_tools_progress_status(SharedString::default());
+            let mut app = state_close_tools.borrow_mut();
+            app.tools.tool_thumbnail_window = None;
+            app.tools.last_tool_thumbnail_visible = None;
+            reset_crop_preview(&mut app, &window);
+            refresh_thumbnail_model(&mut app, &window);
         }
+    });
+
+    let weak = window.as_weak();
+    let state_cancel_tools = state.clone();
+    window.on_request_cancel_tools(move || {
+        if let Some(window) = weak.upgrade() {
+            let lang = window_language(&window);
+            cancel_active_tool(&state_cancel_tools, &window);
+            window.set_tools_running_in_background(false);
+            window.set_tools_progress(0.0);
+            window.set_tools_progress_status(SharedString::from(t(lang, "tools.log.cancelled")));
+            window.set_toast_visible(false);
+            append_tool_log(&window, 0, t(lang, "tools.log.cancelled"));
+        }
+    });
+
+    let weak = window.as_weak();
+    window.on_request_clear_tools_log(move || {
+        if let Some(window) = weak.upgrade() {
+            window.set_tools_logs(ModelRc::new(VecModel::<ToolLogItem>::default()));
+        }
+    });
+
+    let weak = window.as_weak();
+    let state_tool_thumbs = state.clone();
+    let scheduler_tool_thumbs = scheduler.clone();
+    window.on_request_tool_thumbnails_visible(move |first, count| {
+        let mut app = state_tool_thumbs.borrow_mut();
+        let first_visible = first.max(0) as u32;
+        let visible_count = count.max(0) as u32;
+        if let Some(window) = weak.upgrade() {
+            app.tools.last_tool_thumbnail_scroll_y = window.get_tool_thumbnail_scroll_y();
+        }
+        app.tools.last_tool_thumbnail_visible = Some((first_visible, visible_count));
+        super::super::ui::request_visible_tool_thumbnails(
+            &mut app,
+            &scheduler_tool_thumbs,
+            first_visible,
+            visible_count,
+        );
     });
 
     let weak = window.as_weak();
@@ -1015,6 +1440,76 @@ pub(super) fn connect_tools_callbacks(
     });
 
     let weak = window.as_weak();
+    window.on_request_crop_unit_changed(move |is_px| {
+        if let Some(window) = weak.upgrade() {
+            window.set_crop_unit_px(is_px);
+            window.set_crop_left_input(SharedString::from(format_margin_value(
+                window.get_crop_left_pt(),
+                is_px,
+            )));
+            window.set_crop_right_input(SharedString::from(format_margin_value(
+                window.get_crop_right_pt(),
+                is_px,
+            )));
+            window.set_crop_top_input(SharedString::from(format_margin_value(
+                window.get_crop_top_pt(),
+                is_px,
+            )));
+            window.set_crop_bottom_input(SharedString::from(format_margin_value(
+                window.get_crop_bottom_pt(),
+                is_px,
+            )));
+        }
+    });
+
+    let weak = window.as_weak();
+    window.on_request_crop_margins_pt_changed(move |left_pt, right_pt, top_pt, bottom_pt| {
+        if let Some(window) = weak.upgrade() {
+            let sanitize = |v: f32| if v.is_finite() { v.max(0.0) } else { 0.0 };
+            window.set_crop_left_pt(sanitize(left_pt));
+            window.set_crop_right_pt(sanitize(right_pt));
+            window.set_crop_top_pt(sanitize(top_pt));
+            window.set_crop_bottom_pt(sanitize(bottom_pt));
+            window.set_tools_error(SharedString::new());
+        }
+    });
+
+    let weak = window.as_weak();
+    let state_crop_preview = state.clone();
+    let scheduler_crop_preview = scheduler.clone();
+    window.on_request_crop_preview_page(move |page_idx| {
+        let Some(window) = weak.upgrade() else {
+            return;
+        };
+        let mut app = state_crop_preview.borrow_mut();
+        let total = app.page_count();
+        if total == 0 {
+            window.set_crop_preview_page_index(0);
+            reset_crop_preview(&mut app, &window);
+            return;
+        }
+        let target = page_idx.max(0).min((total - 1) as i32) as u32;
+        update_crop_preview_page_dimensions(&window, &app, target);
+        request_crop_preview_render(&mut app, &scheduler_crop_preview, &window, target);
+        match app.tools.tool_thumbnail_window {
+            Some((start, end)) if (start..=end).contains(&target) => {}
+            Some(_) => {
+                if let Some(doc_id) = app.application.ready_document().map(|doc| doc.id()) {
+                    queue_thumbnail_render(&mut app, &scheduler_crop_preview, doc_id, target);
+                }
+            }
+            None => {
+                super::super::ui::request_visible_tool_thumbnails(
+                    &mut app,
+                    &scheduler_crop_preview,
+                    target,
+                    1,
+                );
+            }
+        }
+    });
+
+    let weak = window.as_weak();
     let state_crop_exec = state.clone();
     let dialogs_crop_exec = dialogs.clone();
     window.on_request_crop_pages_execute(
@@ -1248,6 +1743,7 @@ pub(super) fn connect_tools_callbacks(
 
     let weak = window.as_weak();
     let state_drop = state.clone();
+    let scheduler_drop = scheduler.clone();
     window.on_request_tool_drop(move |transfer, tool_id| {
         let Some(window) = weak.upgrade() else {
             return;
@@ -1280,6 +1776,7 @@ pub(super) fn connect_tools_callbacks(
             ToolKind::SingleSource => {
                 if let [source] = paths.as_slice() {
                     set_tool_source(&mut app, source.clone());
+                    sync_crop_preview_after_source_change(&mut app, &scheduler_drop, &window);
                     refresh_compress_source_size(&window, &app);
                     window.set_compress_has_result(false);
                     window.set_tools_error(SharedString::default());
@@ -1295,6 +1792,7 @@ pub(super) fn connect_tools_callbacks(
 
     let weak = window.as_weak();
     let state_selection = state.clone();
+    let scheduler_selection = scheduler.clone();
     window.on_request_select_page_range(move |page, _ctrl, shift| {
         let Some(window) = weak.upgrade() else {
             return;
@@ -1308,15 +1806,18 @@ pub(super) fn connect_tools_callbacks(
         let existing = window.get_tools_page_range().to_string();
         let range = toggle_tool_page_selection(&existing, page, total, shift);
         window.set_tools_page_range(SharedString::from(range.clone()));
+        app.tools.last_tools_page_range = range.clone();
         refresh_tool_thumbnails(&window, &mut app, &range);
         if window.get_current_tool() == 5 {
-            update_crop_preview_metrics(&window, &app, &range);
+            let preview_idx = update_crop_preview_metrics(&window, &app, &range);
+            request_crop_preview_render(&mut app, &scheduler_selection, &window, preview_idx);
         }
         app.wake_pump();
     });
 
     let weak = window.as_weak();
     let state_select_all = state.clone();
+    let scheduler_select_all = scheduler.clone();
     window.on_request_select_all_tool_pages(move || {
         let Some(window) = weak.upgrade() else {
             return;
@@ -1330,20 +1831,31 @@ pub(super) fn connect_tools_callbacks(
                 format!("1-{}", count)
             };
             window.set_tools_page_range(SharedString::from(range.clone()));
+            app.tools.last_tools_page_range = range.clone();
             refresh_tool_thumbnails(&window, &mut app, &range);
+            if window.get_current_tool() == 5 {
+                let preview_idx = update_crop_preview_metrics(&window, &app, &range);
+                request_crop_preview_render(&mut app, &scheduler_select_all, &window, preview_idx);
+            }
             app.wake_pump();
         }
     });
 
     let weak = window.as_weak();
     let state_clear_pages = state.clone();
+    let scheduler_clear_pages = scheduler.clone();
     window.on_request_clear_tool_pages(move || {
         let Some(window) = weak.upgrade() else {
             return;
         };
         let mut app = state_clear_pages.borrow_mut();
         window.set_tools_page_range(SharedString::default());
+        app.tools.last_tools_page_range.clear();
         refresh_tool_thumbnails(&window, &mut app, "");
+        if window.get_current_tool() == 5 {
+            let preview_idx = update_crop_preview_metrics(&window, &app, "");
+            request_crop_preview_render(&mut app, &scheduler_clear_pages, &window, preview_idx);
+        }
         app.wake_pump();
     });
 
@@ -1466,6 +1978,12 @@ pub(super) fn connect_tools_callbacks(
         if !path.is_file() {
             return;
         }
+        {
+            let mut app = state_open_compressed.borrow_mut();
+            app.tools.tool_thumbnail_window = None;
+            app.tools.last_tool_thumbnail_visible = None;
+            reset_crop_preview(&mut app, &window);
+        }
         window.set_tools_open(false);
         window.set_current_tool(0);
         begin_open(
@@ -1539,8 +2057,79 @@ pub(super) fn connect_tools_callbacks(
 
 #[cfg(test)]
 mod tests {
-    use super::{compute_crop_boxes, format_byte_size, format_reorder_sequence};
-    use barepdf_ui::ThumbnailItem;
+    use super::{
+        compute_crop_boxes, format_byte_size, format_margin_value, format_reorder_sequence,
+        handle_tool_event, pt_to_px, push_bounded_log, px_to_pt, TOOL_LOG_LIMIT,
+    };
+    use crate::infrastructure::{ToolEvent, ToolJobKey, ToolOperation, ToolOutcome, ToolWorker};
+    use crate::presentation::state::{ActiveToolJob, AppState};
+    use barepdf_core::{
+        PageCount, PageIndex, PageTextGeometry, PdfError, RawBitmap, Rotation, UserPreferences,
+    };
+    use barepdf_pdf::{OutlineNode, PdfBackend, PdfDocument, PdfOperationStage, TextSpan};
+    use barepdf_render::RenderScheduler;
+    use barepdf_ui::{AppWindow, ThumbnailItem, ToolLogItem};
+    use slint::{Model, SharedString};
+    use std::cell::RefCell;
+    use std::path::{Path, PathBuf};
+    use std::rc::Rc;
+
+    struct MockPdfDoc;
+    impl PdfDocument for MockPdfDoc {
+        fn page_count(&self) -> Result<PageCount, PdfError> {
+            Ok(PageCount::ONE)
+        }
+        fn page_dimensions(&self, _page_index: PageIndex) -> Result<(f32, f32), PdfError> {
+            Ok((612.0, 792.0))
+        }
+        fn render_page(
+            &self,
+            _page_index: PageIndex,
+            _target_width: u32,
+            _target_height: u32,
+            _rotation: Rotation,
+        ) -> Result<RawBitmap, PdfError> {
+            RawBitmap::new(1, 1, vec![0, 0, 0, 255])
+                .map_err(|e| PdfError::InvalidPdfReason(e.to_string()))
+        }
+        fn extract_text(&self, _page_index: PageIndex) -> Result<String, PdfError> {
+            Ok(String::new())
+        }
+        fn extract_text_spans(&self, _page_index: PageIndex) -> Result<Vec<TextSpan>, PdfError> {
+            Ok(Vec::new())
+        }
+        fn get_page_text_geometry(
+            &self,
+            page_index: PageIndex,
+        ) -> Result<PageTextGeometry, PdfError> {
+            Ok(PageTextGeometry {
+                page_index,
+                glyphs: Vec::new(),
+                links: Vec::new(),
+            })
+        }
+        fn get_outline(&self) -> Result<Vec<OutlineNode>, PdfError> {
+            Ok(Vec::new())
+        }
+    }
+
+    struct MockBackend;
+    impl PdfBackend for MockBackend {
+        fn open_path(
+            &self,
+            _path: &Path,
+            _password: Option<&str>,
+        ) -> Result<Box<dyn PdfDocument>, PdfError> {
+            Ok(Box::new(MockPdfDoc))
+        }
+        fn open_bytes(
+            &self,
+            _bytes: Vec<u8>,
+            _password: Option<&str>,
+        ) -> Result<Box<dyn PdfDocument>, PdfError> {
+            Ok(Box::new(MockPdfDoc))
+        }
+    }
 
     #[test]
     fn format_byte_size_formats_bytes_kb_and_mb() {
@@ -1565,6 +2154,111 @@ mod tests {
         assert!(
             compute_crop_boxes("1", (400.0, 36.0, 300.0, 36.0), &dims, (612.0, 792.0), 2).is_err()
         );
+    }
+
+    #[test]
+    fn crop_pt_px_round_trip_and_formatting_are_exact() {
+        assert!((pt_to_px(72.0) - 96.0).abs() < 1e-4);
+        assert!((pt_to_px(36.0) - 48.0).abs() < 1e-4);
+        assert!((px_to_pt(48.0) - 36.0).abs() < 1e-4);
+        assert!((px_to_pt(24.0) - 18.0).abs() < 1e-4);
+        assert_eq!(format_margin_value(36.0, false), "36");
+        assert_eq!(format_margin_value(36.0, true), "48");
+        assert_eq!(format_margin_value(18.0, true), "24");
+    }
+
+    #[test]
+    fn tool_log_ring_buffer_caps_at_500_entries() {
+        let mut entries = Vec::new();
+        for idx in 0..(TOOL_LOG_LIMIT + 45) {
+            push_bounded_log(
+                &mut entries,
+                ToolLogItem {
+                    timestamp: SharedString::from("00:00:00"),
+                    level: 0,
+                    message: SharedString::from(format!("line-{idx}")),
+                },
+            );
+        }
+        assert_eq!(entries.len(), TOOL_LOG_LIMIT);
+        assert_eq!(entries.first().map(|e| e.message.as_str()), Some("line-45"));
+        assert_eq!(entries.last().map(|e| e.message.as_str()), Some("line-544"));
+    }
+
+    #[test]
+    fn tool_event_progress_updates_modal_and_background_completion_preserves_tab() {
+        crate::presentation::test_support::run_on_ui_thread(|| {
+            let window = AppWindow::new().expect("headless AppWindow constructs");
+            let scheduler = Rc::new(RenderScheduler::spawn(
+                MockBackend,
+                barepdf_core::MemoryBudget::new(1024 * 1024),
+            ));
+            let state = Rc::new(RefCell::new(AppState::new(UserPreferences::default())));
+
+            let key = {
+                let mut app = state.borrow_mut();
+                let worker = ToolWorker::spawn().expect("tool worker constructs");
+                let key = ToolJobKey::new(1, app.generation, app.tools.tool_source_token);
+                let cancel = worker
+                    .submit(crate::infrastructure::ToolRequest::new(
+                        key,
+                        ToolOperation::Test,
+                    ))
+                    .expect("test op submits");
+                app.tools.active_tool_job = Some(ActiveToolJob {
+                    key,
+                    cancellation: cancel,
+                });
+                app.tools.tool_worker = Some(worker);
+                app.tools.tool_thumbnail_window = Some((0, 4));
+                key
+            };
+
+            window.set_tools_running_in_background(true);
+            handle_tool_event(
+                ToolEvent::Progress {
+                    key,
+                    stage: PdfOperationStage::ProcessingPage,
+                    current: 2,
+                    total: 4,
+                    detail: "Page 2".to_owned(),
+                },
+                &window,
+                &state,
+                &scheduler,
+            );
+
+            assert!((window.get_tools_progress() - 0.5).abs() < 1e-4);
+            assert!(window.get_toast_visible());
+            assert!(window.get_toast_show_progress());
+            assert!((window.get_toast_progress() - 0.5).abs() < 1e-4);
+            assert_eq!(window.get_tools_logs().row_count(), 1);
+
+            handle_tool_event(
+                ToolEvent::Completed {
+                    key,
+                    outcome: ToolOutcome::Pdf {
+                        output: PathBuf::from("merged-bg.pdf"),
+                    },
+                },
+                &window,
+                &state,
+                &scheduler,
+            );
+            assert!(!window.get_tools_working());
+            assert!(!window.get_tools_running_in_background());
+            assert_eq!(state.borrow().tools.tool_thumbnail_window, None);
+            assert_eq!(state.borrow().application.tabs.tabs().len(), 0);
+            assert_eq!(
+                window.get_tools_background_output_path().as_str(),
+                "merged-bg.pdf"
+            );
+            assert!(window.get_toast_visible());
+            assert!(!window.get_toast_show_progress());
+            assert!(window.get_toast_action_enabled());
+
+            let _ = scheduler.shutdown();
+        });
     }
 
     #[test]

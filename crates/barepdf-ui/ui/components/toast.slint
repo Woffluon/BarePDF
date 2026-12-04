@@ -65,6 +65,8 @@ export component FloatingToastCard inherits Rectangle {
                 Image {
                     width: 18px;
                     height: 18px;
+                    x: (parent.width - self.width) / 2;
+                    y: (parent.height - self.height) / 2;
                     source: root.kind == 1 ? @image-url("../../../../assets/icons/arrow_rotate_clockwise_20_regular.svg")
                         : (root.kind == 2 ? @image-url("../../../../assets/icons/dismiss_20_regular.svg")
                         : (root.kind == 3 ? @image-url("../../../../assets/icons/checkmark_20_regular.svg")
@@ -131,6 +133,8 @@ export component FloatingToastCard inherits Rectangle {
                     source: @image-url("../../../../assets/icons/dismiss_20_regular.svg");
                     width: 14px;
                     height: 14px;
+                    x: (parent.width - self.width) / 2;
+                    y: (parent.height - self.height) / 2;
                     colorize: ThemeTokens.text-muted;
                     image-fit: contain;
                 }
@@ -237,6 +241,8 @@ export component FloatingPrintCard inherits Rectangle {
                     source: @image-url("../../../../assets/icons/print_20_regular.svg");
                     width: 18px;
                     height: 18px;
+                    x: (parent.width - self.width) / 2;
+                    y: (parent.height - self.height) / 2;
                     colorize: ThemeTokens.accent;
                     image-fit: contain;
                 }
@@ -276,6 +282,8 @@ export component FloatingPrintCard inherits Rectangle {
                     source: @image-url("../../../../assets/icons/dismiss_20_regular.svg");
                     width: 14px;
                     height: 14px;
+                    x: (parent.width - self.width) / 2;
+                    y: (parent.height - self.height) / 2;
                     colorize: ThemeTokens.text-muted;
                     image-fit: contain;
                 }

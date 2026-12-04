@@ -13,6 +13,7 @@ pub use barepdf_core::{CancellationToken, EncodedImageFormat, ImageEncodeError, 
 
 use crate::backend::PdfBackend;
 use crate::text;
+use crate::{display_file_name, emit_progress, PdfOperationStage, ProgressCallback};
 
 const POINTS_PER_INCH: f64 = 72.0;
 const JPEG_QUALITY: u8 = 90;
@@ -253,7 +254,26 @@ impl From<ConversionError> for PdfError {
 pub fn convert_pdf(
     backend: &dyn PdfBackend,
     image_encoder: Option<&dyn ImageEncoder>,
+    request: ConversionRequest,
+) -> Result<ConversionReport, ConversionError> {
+    convert_pdf_with_progress(backend, image_encoder, request, None)
+}
+
+/// Converts selected pages while reporting structured stage and page progress.
+///
+/// This function performs PDF, raster, and file-system work synchronously. Callers must run it on
+/// a worker thread rather than the UI thread. Text formats do not require an image encoder.
+///
+/// # Errors
+///
+/// Returns an error for invalid page selections, PDF/password failures, missing embedded text,
+/// cancellation, image encoding failures, or file-system failures. All staged output is removed on
+/// every error path.
+pub fn convert_pdf_with_progress(
+    backend: &dyn PdfBackend,
+    image_encoder: Option<&dyn ImageEncoder>,
     mut request: ConversionRequest,
+    mut progress: Option<ProgressCallback<'_>>,
 ) -> Result<ConversionReport, ConversionError> {
     check_cancel(&request.cancellation)?;
     if !request.source.is_file() {
@@ -265,6 +285,22 @@ pub fn convert_pdf(
             io::Error::new(io::ErrorKind::NotFound, "output directory does not exist"),
         ));
     }
+
+    let total_pages = u32::try_from(request.pages.len()).unwrap_or(u32::MAX);
+    emit_progress(
+        &mut progress,
+        PdfOperationStage::Preparing,
+        0,
+        total_pages,
+        format!("Preparing conversion of {total_pages} page(s)"),
+    );
+    emit_progress(
+        &mut progress,
+        PdfOperationStage::ReadingSource,
+        0,
+        total_pages,
+        format!("Reading {}", display_file_name(&request.source)),
+    );
 
     let document_result = backend.open_path(
         &request.source,
@@ -282,21 +318,29 @@ pub fn convert_pdf(
     let staging = StagingDirectory::create(&request.output_parent, &output_stem)?;
     let (file_names, warnings) = match request.format {
         ConversionFormat::Text | ConversionFormat::Markdown => {
-            convert_text(&*document, &request, staging.path()?)?
+            convert_text(&*document, &request, staging.path()?, &mut progress)?
         }
         ConversionFormat::Png | ConversionFormat::Jpeg => convert_images(
             &*document,
             image_encoder.ok_or(ConversionError::ImageEncoderUnavailable)?,
             &request,
             staging.path()?,
+            &mut progress,
         )?,
     };
     check_cancel(&request.cancellation)?;
     let output_directory = staging.publish()?;
-    let files = file_names
+    let files: Vec<PathBuf> = file_names
         .into_iter()
         .map(|name| output_directory.join(name))
         .collect();
+    emit_progress(
+        &mut progress,
+        PdfOperationStage::Finalizing,
+        total_pages,
+        total_pages,
+        format!("Published {} converted file(s)", files.len()),
+    );
     Ok(ConversionReport {
         output_directory,
         files,
@@ -318,16 +362,27 @@ fn convert_text(
     document: &dyn crate::backend::PdfDocument,
     request: &ConversionRequest,
     staging: &Path,
+    progress: &mut Option<ProgressCallback<'_>>,
 ) -> Result<(Vec<PathBuf>, Vec<ConversionWarning>), ConversionError> {
+    let total_pages = u32::try_from(request.pages.len()).unwrap_or(u32::MAX);
     let mut pages = Vec::with_capacity(request.pages.len());
     let mut blank_pages = Vec::new();
-    for page_index in &request.pages {
+    for (idx, page_index) in request.pages.iter().enumerate() {
         check_cancel(&request.cancellation)?;
         let embedded_text = document.extract_text(*page_index)?;
         if embedded_text.trim().is_empty() {
             blank_pages.push(*page_index);
         }
         pages.push((*page_index, embedded_text));
+        let step = u32::try_from(idx).unwrap_or(0).saturating_add(1);
+        let display_page = page_index.get().saturating_add(1);
+        emit_progress(
+            progress,
+            PdfOperationStage::ProcessingPage,
+            step,
+            total_pages,
+            format!("Extracted text from page {display_page} ({step}/{total_pages})"),
+        );
     }
     if blank_pages.len() == pages.len() {
         return Err(ConversionError::OcrNotSupported { pages: blank_pages });
@@ -342,6 +397,13 @@ fn convert_text(
             ));
         }
     };
+    emit_progress(
+        progress,
+        PdfOperationStage::EncodingOutput,
+        total_pages,
+        total_pages,
+        format!("Writing {}", file_name.display()),
+    );
     write_new_file(&staging.join(&file_name), contents.as_bytes())?;
     let warnings = if blank_pages.is_empty() {
         Vec::new()
@@ -356,6 +418,7 @@ fn convert_images(
     image_encoder: &dyn ImageEncoder,
     request: &ConversionRequest,
     staging: &Path,
+    progress: &mut Option<ProgressCallback<'_>>,
 ) -> Result<(Vec<PathBuf>, Vec<ConversionWarning>), ConversionError> {
     let (extension, encoded_format) = match request.format {
         ConversionFormat::Png => ("png", EncodedImageFormat::Png),
@@ -372,14 +435,23 @@ fn convert_images(
         }
     };
     let dpi = request.dpi.get();
+    let total_pages = u32::try_from(request.pages.len()).unwrap_or(u32::MAX);
     let mut file_names = Vec::with_capacity(request.pages.len());
-    for page_index in &request.pages {
+    for (idx, page_index) in request.pages.iter().enumerate() {
         check_cancel(&request.cancellation)?;
         let (width_points, height_points) = document.page_dimensions(*page_index)?;
         let (width, height) = raster_dimensions(width_points, height_points, dpi)?;
         let bitmap = document.render_page(*page_index, width, height, Rotation::Degrees0)?;
         check_cancel(&request.cancellation)?;
-        let display_page = page_index.get().checked_add(1).unwrap_or(page_index.get());
+        let step = u32::try_from(idx).unwrap_or(0).saturating_add(1);
+        let display_page = page_index.get().saturating_add(1);
+        emit_progress(
+            progress,
+            PdfOperationStage::ProcessingPage,
+            step,
+            total_pages,
+            format!("Rendered page {display_page} at {dpi} DPI ({step}/{total_pages})"),
+        );
         let file_name = PathBuf::from(format!("page-{display_page:04}.{extension}"));
         image_encoder
             .encode_rgba(&staging.join(&file_name), &bitmap, encoded_format, dpi)
@@ -388,6 +460,13 @@ fn convert_images(
                 source,
             })?;
         check_cancel(&request.cancellation)?;
+        emit_progress(
+            progress,
+            PdfOperationStage::EncodingOutput,
+            step,
+            total_pages,
+            format!("Encoded {} ({step}/{total_pages})", file_name.display()),
+        );
         file_names.push(file_name);
     }
     Ok((file_names, Vec::new()))
@@ -642,5 +721,210 @@ mod tests {
             PdfError::from(conv_encode),
             PdfError::RenderingFailed { page_index: 3, .. }
         ));
+    }
+
+    struct SinkBackend {
+        texts: Vec<String>,
+    }
+
+    impl crate::backend::PdfBackend for SinkBackend {
+        fn open_path(
+            &self,
+            _path: &Path,
+            _password: Option<&str>,
+        ) -> Result<Box<dyn crate::backend::PdfDocument>, PdfError> {
+            Ok(Box::new(SinkDoc {
+                texts: self.texts.clone(),
+            }))
+        }
+
+        fn open_bytes(
+            &self,
+            _bytes: Vec<u8>,
+            _password: Option<&str>,
+        ) -> Result<Box<dyn crate::backend::PdfDocument>, PdfError> {
+            Err(PdfError::InvalidPdfReason("unused".into()))
+        }
+    }
+
+    struct SinkDoc {
+        texts: Vec<String>,
+    }
+
+    impl crate::backend::PdfDocument for SinkDoc {
+        fn page_count(&self) -> Result<barepdf_core::PageCount, PdfError> {
+            barepdf_core::PageCount::new(u32::try_from(self.texts.len()).unwrap_or(0))
+                .ok_or_else(|| PdfError::InvalidPdfReason("empty".into()))
+        }
+
+        fn page_dimensions(
+            &self,
+            _page_index: barepdf_core::PageIndex,
+        ) -> Result<(f32, f32), PdfError> {
+            Ok((72.0, 144.0))
+        }
+
+        fn render_page(
+            &self,
+            _page_index: barepdf_core::PageIndex,
+            target_width: u32,
+            target_height: u32,
+            _rotation: barepdf_core::Rotation,
+        ) -> Result<crate::backend::RawBitmap, PdfError> {
+            let len = usize::try_from(target_width)
+                .ok()
+                .and_then(|w| usize::try_from(target_height).ok()?.checked_mul(w))
+                .and_then(|px| px.checked_mul(4))
+                .ok_or(PdfError::OutOfMemoryBudget(usize::MAX))?;
+            crate::backend::RawBitmap::new(target_width, target_height, vec![255; len])
+                .map_err(|e| PdfError::InvalidPdfReason(e.to_string()))
+        }
+
+        fn extract_text(&self, page_index: barepdf_core::PageIndex) -> Result<String, PdfError> {
+            self.texts
+                .get(page_index.get() as usize)
+                .cloned()
+                .ok_or_else(|| PdfError::InvalidPdfReason("out of range".into()))
+        }
+
+        fn extract_text_spans(
+            &self,
+            _page_index: barepdf_core::PageIndex,
+        ) -> Result<Vec<crate::backend::TextSpan>, PdfError> {
+            Ok(Vec::new())
+        }
+
+        fn get_page_text_geometry(
+            &self,
+            page_index: barepdf_core::PageIndex,
+        ) -> Result<barepdf_core::PageTextGeometry, PdfError> {
+            Ok(barepdf_core::PageTextGeometry {
+                page_index,
+                glyphs: Vec::new(),
+                links: Vec::new(),
+            })
+        }
+
+        fn annotations(
+            &self,
+            _page: barepdf_core::PageIndex,
+        ) -> Result<Vec<barepdf_core::AnnotationRecord>, PdfError> {
+            Ok(Vec::new())
+        }
+
+        fn get_outline(&self) -> Result<Vec<crate::backend::OutlineNode>, PdfError> {
+            Ok(Vec::new())
+        }
+    }
+
+    struct SinkImageEncoder;
+
+    impl barepdf_core::ImageEncoder for SinkImageEncoder {
+        fn encode_rgba(
+            &self,
+            output: &Path,
+            _bitmap: &crate::backend::RawBitmap,
+            _format: barepdf_core::EncodedImageFormat,
+            _dpi: u16,
+        ) -> Result<(), barepdf_core::ImageEncodeError> {
+            std::fs::write(output, b"encoded").map_err(barepdf_core::ImageEncodeError::from_io)
+        }
+    }
+
+    #[test]
+    fn text_and_markdown_conversion_emits_monotone_progress_stages() {
+        use super::{
+            convert_pdf_with_progress, ConversionDpi, ConversionFormat, ConversionRequest,
+        };
+        use crate::{PdfOperationProgress, PdfOperationStage};
+        use barepdf_core::PageIndex;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let source = dir.path().join("sample.pdf");
+        std::fs::write(&source, b"pdf").expect("write source");
+        let backend = SinkBackend {
+            texts: vec!["one".into(), "two".into(), "three".into()],
+        };
+        let request = ConversionRequest::new(
+            source,
+            dir.path().to_owned(),
+            vec![PageIndex::from_raw(0), PageIndex::from_raw(2)],
+            ConversionFormat::Markdown,
+        )
+        .with_dpi(ConversionDpi::Dpi150);
+
+        let mut events: Vec<PdfOperationProgress> = Vec::new();
+        let mut sink = |p: PdfOperationProgress| events.push(p);
+        let report = convert_pdf_with_progress(&backend, None, request, Some(&mut sink))
+            .expect("markdown conversion succeeds");
+        assert_eq!(report.files.len(), 1);
+        assert_eq!(
+            events.iter().map(|e| e.stage).collect::<Vec<_>>(),
+            vec![
+                PdfOperationStage::Preparing,
+                PdfOperationStage::ReadingSource,
+                PdfOperationStage::ProcessingPage,
+                PdfOperationStage::ProcessingPage,
+                PdfOperationStage::EncodingOutput,
+                PdfOperationStage::Finalizing,
+            ]
+        );
+        assert_eq!(events[2].current, 1);
+        assert_eq!(events[2].total, 2);
+        assert_eq!(events[3].current, 2);
+        assert_eq!(events[3].total, 2);
+        assert!(events[4].detail.contains("converted.md"));
+        assert_eq!(events[5].current, 2);
+        assert_eq!(events[5].total, 2);
+    }
+
+    #[test]
+    fn image_conversion_emits_page_render_and_encode_progress() {
+        use super::{
+            convert_pdf_with_progress, ConversionDpi, ConversionFormat, ConversionRequest,
+        };
+        use crate::{PdfOperationProgress, PdfOperationStage};
+        use barepdf_core::PageIndex;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let source = dir.path().join("slides.pdf");
+        std::fs::write(&source, b"pdf").expect("write source");
+        let backend = SinkBackend {
+            texts: vec!["p1".into(), "p2".into()],
+        };
+        let request = ConversionRequest::new(
+            source,
+            dir.path().to_owned(),
+            vec![PageIndex::from_raw(0), PageIndex::from_raw(1)],
+            ConversionFormat::Png,
+        )
+        .with_dpi(ConversionDpi::Dpi150);
+
+        let mut events: Vec<PdfOperationProgress> = Vec::new();
+        let mut sink = |p: PdfOperationProgress| events.push(p);
+        let report =
+            convert_pdf_with_progress(&backend, Some(&SinkImageEncoder), request, Some(&mut sink))
+                .expect("png conversion succeeds");
+        assert_eq!(report.files.len(), 2);
+        assert_eq!(
+            events.iter().map(|e| e.stage).collect::<Vec<_>>(),
+            vec![
+                PdfOperationStage::Preparing,
+                PdfOperationStage::ReadingSource,
+                PdfOperationStage::ProcessingPage,
+                PdfOperationStage::EncodingOutput,
+                PdfOperationStage::ProcessingPage,
+                PdfOperationStage::EncodingOutput,
+                PdfOperationStage::Finalizing,
+            ]
+        );
+        assert_eq!(events[2].current, 1);
+        assert_eq!(events[3].current, 1);
+        assert!(events[3].detail.contains("page-0001.png"));
+        assert_eq!(events[4].current, 2);
+        assert_eq!(events[5].current, 2);
+        assert!(events[5].detail.contains("page-0002.png"));
+        assert_eq!(events[6].current, 2);
+        assert_eq!(events[6].total, 2);
     }
 }

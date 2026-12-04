@@ -14,6 +14,7 @@ use crate::jpeg_encoder::{encode_gray_jpeg, encode_rgb_jpeg};
 use crate::pdfium_lifetime::{
     pdfium_ffi_gate, process_pdfium, yield_ffi_between_pages, FfiPriority, PriorityFfiGuard,
 };
+use crate::{display_file_name, emit_progress, PdfOperationStage, ProgressCallback};
 
 pub struct PdfOperationInput<'a> {
     path: &'a Path,
@@ -54,6 +55,20 @@ impl PdfOperations {
         inputs: &[PdfOperationInput<'_>],
         output: &Path,
     ) -> Result<(), PdfError> {
+        Self::merge_files_with_passwords_and_progress(inputs, output, None)
+    }
+
+    /// Merges PDF inputs using optional borrowed passwords while reporting progress.
+    ///
+    /// # Errors
+    ///
+    /// Returns `PdfError` if inputs are empty, any input file cannot be found or loaded with its
+    /// password, or the output document cannot be created or saved.
+    pub fn merge_files_with_passwords_and_progress(
+        inputs: &[PdfOperationInput<'_>],
+        output: &Path,
+        mut progress: Option<ProgressCallback<'_>>,
+    ) -> Result<(), PdfError> {
         if inputs.is_empty() {
             return Err(PdfError::InvalidPdfReason(
                 "No input files provided for merge".into(),
@@ -66,13 +81,56 @@ impl PdfOperations {
             }
         }
 
+        let total_files = u32::try_from(inputs.len()).unwrap_or(u32::MAX);
+        if total_files == 1 {
+            emit_progress(
+                &mut progress,
+                PdfOperationStage::Preparing,
+                0,
+                0,
+                format!("Preparing merge for {}", display_file_name(inputs[0].path)),
+            );
+        } else {
+            emit_progress(
+                &mut progress,
+                PdfOperationStage::Preparing,
+                0,
+                100,
+                format!("Preparing merge of {total_files} files"),
+            );
+        }
+
         let gate = pdfium_ffi_gate();
         let mut ffi_guard = Some(gate.acquire(FfiPriority::Background));
         let pdfium = process_pdfium()?;
         let mut new_doc = pdfium.create_new_pdf().map_err(map_pdfium_error)?;
         let mut total_merged_pages: u32 = 0;
 
-        for input in inputs {
+        for (file_idx, input) in inputs.iter().enumerate() {
+            let file_idx_u32 = u32::try_from(file_idx).unwrap_or(u32::MAX);
+            let file_step = file_idx_u32.saturating_add(1);
+            let file_name = display_file_name(input.path);
+            if total_files == 1 {
+                emit_progress(
+                    &mut progress,
+                    PdfOperationStage::ReadingSource,
+                    0,
+                    0,
+                    format!("Reading {file_name}"),
+                );
+            } else {
+                let base_pct =
+                    u32::try_from((u64::from(file_idx_u32) * 100) / u64::from(total_files))
+                        .unwrap_or(100);
+                emit_progress(
+                    &mut progress,
+                    PdfOperationStage::ReadingSource,
+                    base_pct,
+                    100,
+                    format!("Reading {file_name} (file {file_step}/{total_files})"),
+                );
+            }
+
             let src_doc = pdfium
                 .load_pdf_from_file(input.path, input.password)
                 .map_err(|error| map_pdfium_load_error(error, input.password.is_some()))?;
@@ -94,6 +152,7 @@ impl PdfOperations {
             barepdf_core::validate_document_page_count(merged_count)
                 .map_err(|error| PdfError::InvalidPdfReason(error.to_string()))?;
 
+            let page_total = src_pages.get();
             for src_idx in 0..page_count {
                 let dest_idx = new_doc.pages().len();
                 new_doc
@@ -101,11 +160,54 @@ impl PdfOperations {
                     .copy_page_from_document(&src_doc, src_idx, dest_idx)
                     .map_err(map_pdfium_error)?;
                 yield_ffi_between_pages(gate, &mut ffi_guard);
+                let page_step = u32::try_from(src_idx).unwrap_or(0).saturating_add(1);
+                if total_files == 1 {
+                    emit_progress(
+                        &mut progress,
+                        PdfOperationStage::ProcessingPage,
+                        page_step,
+                        page_total,
+                        format!("Merged {file_name}: page {page_step}/{page_total}"),
+                    );
+                } else {
+                    let pct = (u64::from(file_idx_u32) * 100
+                        + (u64::from(page_step) * 100) / u64::from(page_total))
+                        / u64::from(total_files);
+                    emit_progress(
+                        &mut progress,
+                        PdfOperationStage::ProcessingPage,
+                        u32::try_from(pct).unwrap_or(100),
+                        100,
+                        format!(
+                            "Merged {file_name}: page {page_step}/{page_total} (file {file_step}/{total_files})"
+                        ),
+                    );
+                }
             }
             drop(src_doc);
         }
 
-        save_pdf_doc_atomically(new_doc, output, &mut ffi_guard)
+        let final_total = if total_files == 1 {
+            total_merged_pages
+        } else {
+            100
+        };
+        emit_progress(
+            &mut progress,
+            PdfOperationStage::EncodingOutput,
+            final_total,
+            final_total,
+            "Writing merged PDF",
+        );
+        save_pdf_doc_atomically(new_doc, output, &mut ffi_guard)?;
+        emit_progress(
+            &mut progress,
+            PdfOperationStage::Finalizing,
+            final_total,
+            final_total,
+            format!("Merged {total_merged_pages} page(s) from {total_files} file(s)"),
+        );
+        Ok(())
     }
 
     /// Extracts specific pages from source PDF into a new PDF file.
@@ -134,6 +236,22 @@ impl PdfOperations {
         output: &Path,
         password: Option<&str>,
     ) -> Result<(), PdfError> {
+        Self::extract_pages_with_password_and_progress(source, pages, output, password, None)
+    }
+
+    /// Extracts specific pages using an optional borrowed source password while reporting progress.
+    ///
+    /// # Errors
+    ///
+    /// Returns `PdfError` if pages are empty, the source cannot be loaded with the password,
+    /// a page index is out of range, or the output cannot be saved.
+    pub fn extract_pages_with_password_and_progress(
+        source: &Path,
+        pages: &[PageIndex],
+        output: &Path,
+        password: Option<&str>,
+        mut progress: Option<ProgressCallback<'_>>,
+    ) -> Result<(), PdfError> {
         if pages.is_empty() {
             return Err(PdfError::InvalidPdfReason(
                 "No pages specified for extraction".into(),
@@ -142,6 +260,22 @@ impl PdfOperations {
         if !source.is_file() {
             return Err(PdfError::FileNotFound(source.display().to_string()));
         }
+
+        let total = u32::try_from(pages.len()).unwrap_or(u32::MAX);
+        emit_progress(
+            &mut progress,
+            PdfOperationStage::Preparing,
+            0,
+            total,
+            format!("Preparing extraction of {total} page(s)"),
+        );
+        emit_progress(
+            &mut progress,
+            PdfOperationStage::ReadingSource,
+            0,
+            total,
+            format!("Reading {}", display_file_name(source)),
+        );
 
         let gate = pdfium_ffi_gate();
         let mut ffi_guard = Some(gate.acquire(FfiPriority::Background));
@@ -166,7 +300,7 @@ impl PdfOperations {
             .map_err(|error| PdfError::InvalidPdfReason(error.to_string()))?;
 
         let mut new_doc = pdfium.create_new_pdf().map_err(map_pdfium_error)?;
-        for page_idx in pages {
+        for (idx, page_idx) in pages.iter().enumerate() {
             let p_idx = to_pdfium_page_index(*page_idx)?;
             let dest_idx = new_doc.pages().len();
             new_doc
@@ -174,10 +308,34 @@ impl PdfOperations {
                 .copy_page_from_document(&src_doc, p_idx, dest_idx)
                 .map_err(map_pdfium_error)?;
             yield_ffi_between_pages(gate, &mut ffi_guard);
+            let step = u32::try_from(idx).unwrap_or(0).saturating_add(1);
+            let display_page = page_idx.get().saturating_add(1);
+            emit_progress(
+                &mut progress,
+                PdfOperationStage::ProcessingPage,
+                step,
+                total,
+                format!("Extracted page {display_page} ({step}/{total})"),
+            );
         }
 
         drop(src_doc);
-        save_pdf_doc_atomically(new_doc, output, &mut ffi_guard)
+        emit_progress(
+            &mut progress,
+            PdfOperationStage::EncodingOutput,
+            total,
+            total,
+            "Writing extracted PDF",
+        );
+        save_pdf_doc_atomically(new_doc, output, &mut ffi_guard)?;
+        emit_progress(
+            &mut progress,
+            PdfOperationStage::Finalizing,
+            total,
+            total,
+            format!("Extracted {total} page(s)"),
+        );
+        Ok(())
     }
 
     /// Splits a PDF into single-page PDF files saved in output_dir.
@@ -206,6 +364,24 @@ impl PdfOperations {
         base_name: &str,
         password: Option<&str>,
     ) -> Result<Vec<PathBuf>, PdfError> {
+        Self::split_into_single_pages_with_password_and_progress(
+            source, output_dir, base_name, password, None,
+        )
+    }
+
+    /// Splits a PDF using an optional borrowed source password while reporting progress.
+    ///
+    /// # Errors
+    ///
+    /// Returns `PdfError` if the source cannot be loaded with the password, the output directory
+    /// is missing, the base name is empty, or a page output cannot be saved.
+    pub fn split_into_single_pages_with_password_and_progress(
+        source: &Path,
+        output_dir: &Path,
+        base_name: &str,
+        password: Option<&str>,
+        mut progress: Option<ProgressCallback<'_>>,
+    ) -> Result<Vec<PathBuf>, PdfError> {
         if !source.is_file() {
             return Err(PdfError::FileNotFound(source.display().to_string()));
         }
@@ -221,6 +397,21 @@ impl PdfOperations {
                 "Base name cannot be empty".into(),
             ));
         }
+
+        emit_progress(
+            &mut progress,
+            PdfOperationStage::Preparing,
+            0,
+            0,
+            format!("Preparing split for {}", display_file_name(source)),
+        );
+        emit_progress(
+            &mut progress,
+            PdfOperationStage::ReadingSource,
+            0,
+            0,
+            format!("Reading {}", display_file_name(source)),
+        );
 
         let gate = pdfium_ffi_gate();
         let mut ffi_guard = Some(gate.acquire(FfiPriority::Background));
@@ -238,14 +429,15 @@ impl PdfOperations {
             .len();
         let validated_total =
             validate_operation_page_count(total_pages, "Source PDF contains no pages")?;
+        let total = validated_total.get();
 
-        let mut output_paths = Vec::with_capacity(validated_total.get() as usize);
+        let mut output_paths = Vec::with_capacity(total as usize);
         for i in 0..total_pages {
             if ffi_guard.is_none() {
                 ffi_guard = Some(gate.acquire(FfiPriority::Background));
             }
             let file_name = format!("{trimmed_base}_page_{}.pdf", i + 1);
-            let out_path = output_dir.join(file_name);
+            let out_path = output_dir.join(&file_name);
 
             let staged_result = (|| -> Result<StagedTempFile, PdfError> {
                 let doc_ref = src_doc
@@ -291,8 +483,23 @@ impl PdfOperations {
                 return Err(error);
             }
             output_paths.push(out_path);
+            let step = u32::try_from(i).unwrap_or(0).saturating_add(1);
+            emit_progress(
+                &mut progress,
+                PdfOperationStage::ProcessingPage,
+                step,
+                total,
+                format!("Split page {step}/{total} -> {file_name}"),
+            );
         }
 
+        emit_progress(
+            &mut progress,
+            PdfOperationStage::Finalizing,
+            total,
+            total,
+            format!("Split document into {total} PDF file(s)"),
+        );
         Ok(output_paths)
     }
 
@@ -323,9 +530,46 @@ impl PdfOperations {
         output: &Path,
         password: Option<&str>,
     ) -> Result<(), PdfError> {
+        Self::delete_pages_with_password_and_progress(
+            source,
+            pages_to_remove,
+            output,
+            password,
+            None,
+        )
+    }
+
+    /// Deletes specified pages using an optional borrowed source password while reporting progress.
+    ///
+    /// # Errors
+    ///
+    /// Returns `PdfError` if the source cannot be loaded with the password, a removal index is
+    /// invalid, all pages would be removed, or the output cannot be saved.
+    pub fn delete_pages_with_password_and_progress(
+        source: &Path,
+        pages_to_remove: &[PageIndex],
+        output: &Path,
+        password: Option<&str>,
+        mut progress: Option<ProgressCallback<'_>>,
+    ) -> Result<(), PdfError> {
         if !source.is_file() {
             return Err(PdfError::FileNotFound(source.display().to_string()));
         }
+
+        emit_progress(
+            &mut progress,
+            PdfOperationStage::Preparing,
+            0,
+            0,
+            format!("Preparing page deletion for {}", display_file_name(source)),
+        );
+        emit_progress(
+            &mut progress,
+            PdfOperationStage::ReadingSource,
+            0,
+            0,
+            format!("Reading {}", display_file_name(source)),
+        );
 
         let gate = pdfium_ffi_gate();
         let mut ffi_guard = Some(gate.acquire(FfiPriority::Background));
@@ -339,9 +583,10 @@ impl PdfOperations {
 
         let retained_pages = pages_to_remove_to_retained_pages(total_pages, pages_to_remove)
             .map_err(|e| PdfError::InvalidPdfReason(e.to_string()))?;
+        let total = u32::try_from(retained_pages.len()).unwrap_or(u32::MAX);
 
         let mut new_doc = pdfium.create_new_pdf().map_err(map_pdfium_error)?;
-        for page_idx in &retained_pages {
+        for (idx, page_idx) in retained_pages.iter().enumerate() {
             let p_idx = to_pdfium_page_index(*page_idx)?;
             let dest_idx = new_doc.pages().len();
             new_doc
@@ -349,10 +594,34 @@ impl PdfOperations {
                 .copy_page_from_document(&src_doc, p_idx, dest_idx)
                 .map_err(map_pdfium_error)?;
             yield_ffi_between_pages(gate, &mut ffi_guard);
+            let step = u32::try_from(idx).unwrap_or(0).saturating_add(1);
+            let display_page = page_idx.get().saturating_add(1);
+            emit_progress(
+                &mut progress,
+                PdfOperationStage::ProcessingPage,
+                step,
+                total,
+                format!("Retained page {display_page} ({step}/{total})"),
+            );
         }
 
         drop(src_doc);
-        save_pdf_doc_atomically(new_doc, output, &mut ffi_guard)
+        emit_progress(
+            &mut progress,
+            PdfOperationStage::EncodingOutput,
+            total,
+            total,
+            "Writing updated PDF",
+        );
+        save_pdf_doc_atomically(new_doc, output, &mut ffi_guard)?;
+        emit_progress(
+            &mut progress,
+            PdfOperationStage::Finalizing,
+            total,
+            total,
+            format!("Saved PDF with {total} remaining page(s)"),
+        );
+        Ok(())
     }
 
     /// Rotates specified pages in source PDF by given rotation and writes to output.
@@ -381,9 +650,40 @@ impl PdfOperations {
         output: &Path,
         password: Option<&str>,
     ) -> Result<(), PdfError> {
+        Self::rotate_pages_with_password_and_progress(source, rotations, output, password, None)
+    }
+
+    /// Rotates specified pages using an optional borrowed source password while reporting progress.
+    ///
+    /// # Errors
+    ///
+    /// Returns `PdfError` if the source cannot be loaded with the password, a rotation page index
+    /// is invalid, or the output cannot be saved.
+    pub fn rotate_pages_with_password_and_progress(
+        source: &Path,
+        rotations: &[(PageIndex, Rotation)],
+        output: &Path,
+        password: Option<&str>,
+        mut progress: Option<ProgressCallback<'_>>,
+    ) -> Result<(), PdfError> {
         if !source.is_file() {
             return Err(PdfError::FileNotFound(source.display().to_string()));
         }
+
+        emit_progress(
+            &mut progress,
+            PdfOperationStage::Preparing,
+            0,
+            0,
+            format!("Preparing page rotation for {}", display_file_name(source)),
+        );
+        emit_progress(
+            &mut progress,
+            PdfOperationStage::ReadingSource,
+            0,
+            0,
+            format!("Reading {}", display_file_name(source)),
+        );
 
         let gate = pdfium_ffi_gate();
         let mut ffi_guard = Some(gate.acquire(FfiPriority::Background));
@@ -406,6 +706,9 @@ impl PdfOperations {
             }
         }
 
+        let rot_total = u32::try_from(rotations.len()).unwrap_or(u32::MAX);
+        let total_work = total_pages_u32.saturating_add(rot_total);
+
         let mut new_doc = pdfium.create_new_pdf().map_err(map_pdfium_error)?;
         for src_idx in 0..total_pages {
             new_doc
@@ -413,18 +716,54 @@ impl PdfOperations {
                 .copy_page_from_document(&src_doc, src_idx, src_idx)
                 .map_err(map_pdfium_error)?;
             yield_ffi_between_pages(gate, &mut ffi_guard);
+            let step = u32::try_from(src_idx).unwrap_or(0).saturating_add(1);
+            emit_progress(
+                &mut progress,
+                PdfOperationStage::ProcessingPage,
+                step,
+                total_work,
+                format!("Copied page {step}/{total_pages_u32}"),
+            );
         }
 
-        for (page_idx, rotation) in rotations {
+        for (idx, (page_idx, rotation)) in rotations.iter().enumerate() {
             let p_idx = to_pdfium_page_index(*page_idx)?;
             let mut page = new_doc.pages_mut().get(p_idx).map_err(map_pdfium_error)?;
             page.set_rotation(to_pdfium_rotation(*rotation));
             drop(page);
             yield_ffi_between_pages(gate, &mut ffi_guard);
+            let rot_step = u32::try_from(idx).unwrap_or(0).saturating_add(1);
+            let overall_step = total_pages_u32.saturating_add(rot_step);
+            let display_page = page_idx.get().saturating_add(1);
+            emit_progress(
+                &mut progress,
+                PdfOperationStage::ProcessingPage,
+                overall_step,
+                total_work,
+                format!(
+                    "Rotated page {display_page} by {} deg ({rot_step}/{rot_total})",
+                    rotation_degrees(*rotation)
+                ),
+            );
         }
 
         drop(src_doc);
-        save_pdf_doc_atomically(new_doc, output, &mut ffi_guard)
+        emit_progress(
+            &mut progress,
+            PdfOperationStage::EncodingOutput,
+            total_work,
+            total_work,
+            "Writing rotated PDF",
+        );
+        save_pdf_doc_atomically(new_doc, output, &mut ffi_guard)?;
+        emit_progress(
+            &mut progress,
+            PdfOperationStage::Finalizing,
+            total_work,
+            total_work,
+            format!("Rotated {rot_total} page(s)"),
+        );
+        Ok(())
     }
 
     /// Reorders pages in source PDF according to new_order and writes to output.
@@ -454,6 +793,22 @@ impl PdfOperations {
         output: &Path,
         password: Option<&str>,
     ) -> Result<(), PdfError> {
+        Self::reorder_pages_with_password_and_progress(source, new_order, output, password, None)
+    }
+
+    /// Reorders pages using an optional borrowed source password while reporting progress.
+    ///
+    /// # Errors
+    ///
+    /// Returns `PdfError` if the source cannot be loaded with the password, the order is invalid,
+    /// or the output cannot be saved.
+    pub fn reorder_pages_with_password_and_progress(
+        source: &Path,
+        new_order: &[PageIndex],
+        output: &Path,
+        password: Option<&str>,
+        mut progress: Option<ProgressCallback<'_>>,
+    ) -> Result<(), PdfError> {
         if !source.is_file() {
             return Err(PdfError::FileNotFound(source.display().to_string()));
         }
@@ -462,6 +817,22 @@ impl PdfOperations {
                 "New page order cannot be empty".into(),
             ));
         }
+
+        let total = u32::try_from(new_order.len()).unwrap_or(u32::MAX);
+        emit_progress(
+            &mut progress,
+            PdfOperationStage::Preparing,
+            0,
+            total,
+            format!("Preparing page reorder for {total} page(s)"),
+        );
+        emit_progress(
+            &mut progress,
+            PdfOperationStage::ReadingSource,
+            0,
+            total,
+            format!("Reading {}", display_file_name(source)),
+        );
 
         let gate = pdfium_ffi_gate();
         let mut ffi_guard = Some(gate.acquire(FfiPriority::Background));
@@ -500,7 +871,7 @@ impl PdfOperations {
         }
 
         let mut new_doc = pdfium.create_new_pdf().map_err(map_pdfium_error)?;
-        for page_idx in new_order {
+        for (idx, page_idx) in new_order.iter().enumerate() {
             let p_idx = to_pdfium_page_index(*page_idx)?;
             let dest_idx = new_doc.pages().len();
             new_doc
@@ -508,10 +879,34 @@ impl PdfOperations {
                 .copy_page_from_document(&src_doc, p_idx, dest_idx)
                 .map_err(map_pdfium_error)?;
             yield_ffi_between_pages(gate, &mut ffi_guard);
+            let step = u32::try_from(idx).unwrap_or(0).saturating_add(1);
+            let display_page = page_idx.get().saturating_add(1);
+            emit_progress(
+                &mut progress,
+                PdfOperationStage::ProcessingPage,
+                step,
+                total,
+                format!("Moved source page {display_page} to position {step}/{total}"),
+            );
         }
 
         drop(src_doc);
-        save_pdf_doc_atomically(new_doc, output, &mut ffi_guard)
+        emit_progress(
+            &mut progress,
+            PdfOperationStage::EncodingOutput,
+            total,
+            total,
+            "Writing reordered PDF",
+        );
+        save_pdf_doc_atomically(new_doc, output, &mut ffi_guard)?;
+        emit_progress(
+            &mut progress,
+            PdfOperationStage::Finalizing,
+            total,
+            total,
+            format!("Reordered {total} page(s)"),
+        );
+        Ok(())
     }
 
     /// Crops specified pages in source PDF according to crops and writes to output.
@@ -540,9 +935,41 @@ impl PdfOperations {
         output: &Path,
         password: Option<&str>,
     ) -> Result<(), PdfError> {
+        Self::crop_pages_with_password_and_progress(source, crops, output, password, None)
+    }
+
+    /// Crops specified pages using an optional borrowed source password while reporting progress.
+    ///
+    /// # Errors
+    ///
+    /// Returns `PdfError` if source file is missing, cannot be loaded with the password,
+    /// any crop page index is out of bounds, crop dimensions are invalid, or output cannot be saved.
+    pub fn crop_pages_with_password_and_progress(
+        source: &Path,
+        crops: &[PageCropRect],
+        output: &Path,
+        password: Option<&str>,
+        mut progress: Option<ProgressCallback<'_>>,
+    ) -> Result<(), PdfError> {
         if !source.is_file() {
             return Err(PdfError::FileNotFound(source.display().to_string()));
         }
+
+        let total = u32::try_from(crops.len()).unwrap_or(u32::MAX);
+        emit_progress(
+            &mut progress,
+            PdfOperationStage::Preparing,
+            0,
+            total,
+            format!("Preparing crop for {total} page(s)"),
+        );
+        emit_progress(
+            &mut progress,
+            PdfOperationStage::ReadingSource,
+            0,
+            total,
+            format!("Reading {}", display_file_name(source)),
+        );
 
         let gate = pdfium_ffi_gate();
         let mut ffi_guard = Some(gate.acquire(FfiPriority::Background));
@@ -574,7 +1001,7 @@ impl PdfOperations {
             }
         }
 
-        for crop in crops {
+        for (idx, crop) in crops.iter().enumerate() {
             let p_u32 = u32::try_from(crop.page_index).map_err(|_| {
                 PdfError::InvalidPdfReason("Crop page index exceeds supported range".into())
             })?;
@@ -589,9 +1016,33 @@ impl PdfOperations {
                 .map_err(map_pdfium_error)?;
             drop(page);
             yield_ffi_between_pages(gate, &mut ffi_guard);
+            let step = u32::try_from(idx).unwrap_or(0).saturating_add(1);
+            let display_page = p_u32.saturating_add(1);
+            emit_progress(
+                &mut progress,
+                PdfOperationStage::ProcessingPage,
+                step,
+                total,
+                format!("Cropped page {display_page} ({step}/{total})"),
+            );
         }
 
-        save_pdf_doc_atomically(doc, output, &mut ffi_guard)
+        emit_progress(
+            &mut progress,
+            PdfOperationStage::EncodingOutput,
+            total,
+            total,
+            "Writing cropped PDF",
+        );
+        save_pdf_doc_atomically(doc, output, &mut ffi_guard)?;
+        emit_progress(
+            &mut progress,
+            PdfOperationStage::Finalizing,
+            total,
+            total,
+            format!("Cropped {total} page(s)"),
+        );
+        Ok(())
     }
 
     /// Flattens annotations into the PDF and writes to output. Alias for `save_with_annotations`.
@@ -875,6 +1326,23 @@ impl PdfOperations {
         output: &Path,
         password: Option<&str>,
     ) -> Result<CompressionReport, PdfError> {
+        Self::compress_pdf_with_password_and_progress(source, mode, output, password, None)
+    }
+
+    /// Compresses a PDF using an optional borrowed source password while reporting progress.
+    ///
+    /// # Errors
+    ///
+    /// Returns `PdfError` if the source file is missing, cannot be loaded with the password,
+    /// contains no pages, or the output file cannot be written.
+    #[allow(clippy::too_many_lines)]
+    pub fn compress_pdf_with_password_and_progress(
+        source: &Path,
+        mode: CompressionMode,
+        output: &Path,
+        password: Option<&str>,
+        mut progress: Option<ProgressCallback<'_>>,
+    ) -> Result<CompressionReport, PdfError> {
         if !source.is_file() {
             return Err(PdfError::FileNotFound(source.display().to_string()));
         }
@@ -885,6 +1353,21 @@ impl PdfOperations {
             })?
             .len();
 
+        emit_progress(
+            &mut progress,
+            PdfOperationStage::Preparing,
+            0,
+            0,
+            format!("Preparing compression for {}", display_file_name(source)),
+        );
+        emit_progress(
+            &mut progress,
+            PdfOperationStage::ReadingSource,
+            0,
+            0,
+            format!("Reading {}", display_file_name(source)),
+        );
+
         let gate = pdfium_ffi_gate();
         let mut ffi_guard = Some(gate.acquire(FfiPriority::Background));
         let pdfium = process_pdfium()?;
@@ -893,7 +1376,9 @@ impl PdfOperations {
             .map_err(|error| map_pdfium_load_error(error, password.is_some()))?;
 
         let total_pages = src_doc.pages().len();
-        let _ = validate_operation_page_count(total_pages, "Source PDF contains no pages")?;
+        let pages_u32 =
+            validate_operation_page_count(total_pages, "Source PDF contains no pages")?.get();
+        let total_steps = pages_u32.saturating_mul(2);
 
         let mut work_doc = pdfium.create_new_pdf().map_err(map_pdfium_error)?;
         for src_idx in 0..total_pages {
@@ -902,6 +1387,14 @@ impl PdfOperations {
                 .copy_page_from_document(&src_doc, src_idx, src_idx)
                 .map_err(map_pdfium_error)?;
             yield_ffi_between_pages(gate, &mut ffi_guard);
+            let step = u32::try_from(src_idx).unwrap_or(0).saturating_add(1);
+            emit_progress(
+                &mut progress,
+                PdfOperationStage::ReadingSource,
+                step,
+                total_steps,
+                format!("Prepared page {step}/{pages_u32}"),
+            );
         }
         drop(src_doc);
 
@@ -956,7 +1449,24 @@ impl PdfOperations {
             }
             drop(page);
             yield_ffi_between_pages(gate, &mut ffi_guard);
+            let page_step = u32::try_from(p_idx).unwrap_or(0).saturating_add(1);
+            let overall_step = pages_u32.saturating_add(page_step);
+            emit_progress(
+                &mut progress,
+                PdfOperationStage::ProcessingPage,
+                overall_step,
+                total_steps,
+                format!("Compressed page {page_step}/{pages_u32}"),
+            );
         }
+
+        emit_progress(
+            &mut progress,
+            PdfOperationStage::EncodingOutput,
+            total_steps,
+            total_steps,
+            "Writing compressed PDF",
+        );
 
         // Replacing page image objects leaves orphaned XObject streams in PDFium's indirect table;
         // copying pages into a fresh document retains only reachable objects.
@@ -983,22 +1493,27 @@ impl PdfOperations {
         drop(out_doc);
         drop(ffi_guard.take());
 
-        if compressed_len < original_bytes {
+        let report = if compressed_len < original_bytes {
             staged.commit(output)?;
-            Ok(CompressionReport::from_sizes(
-                original_bytes,
-                compressed_len,
-            ))
+            CompressionReport::from_sizes(original_bytes, compressed_len)
         } else {
             drop(staged);
             if !paths_refer_to_same_file(source, output) {
                 copy_file_atomically(source, output)?;
             }
-            Ok(CompressionReport::from_sizes(
-                original_bytes,
-                original_bytes,
-            ))
-        }
+            CompressionReport::from_sizes(original_bytes, original_bytes)
+        };
+        emit_progress(
+            &mut progress,
+            PdfOperationStage::Finalizing,
+            total_steps,
+            total_steps,
+            format!(
+                "Compressed {} -> {} bytes ({:.1}% saved)",
+                report.original_bytes, report.compressed_bytes, report.saved_percent
+            ),
+        );
+        Ok(report)
     }
 }
 
@@ -1492,6 +2007,15 @@ fn to_pdfium_page_index(index: PageIndex) -> Result<PdfPageIndex, PdfError> {
     to_pdfium_raw_page_index(index.get())
 }
 
+const fn rotation_degrees(rotation: Rotation) -> u16 {
+    match rotation {
+        Rotation::Degrees0 => 0,
+        Rotation::Degrees90 => 90,
+        Rotation::Degrees180 => 180,
+        Rotation::Degrees270 => 270,
+    }
+}
+
 fn to_pdfium_rotation(rotation: Rotation) -> PdfPageRenderRotation {
     match rotation {
         Rotation::Degrees0 => PdfPageRenderRotation::None,
@@ -1620,5 +2144,306 @@ mod tests {
             map_pdfium_load_error(err, true),
             PdfError::IncorrectPassword
         ));
+    }
+
+    fn create_sample_pdf(path: &Path, page_count: usize) {
+        let _lock = crate::pdfium_ffi_lock();
+        let _engine = crate::PdfiumEngine::new().expect("PDFium engine initializes");
+        let pdfium = Pdfium::default();
+        let mut doc = pdfium.create_new_pdf().expect("create new pdf");
+        for i in 0..page_count {
+            let width = PdfPoints::new(100.0 * (i as f32 + 1.0));
+            let height = PdfPoints::new(200.0 * (i as f32 + 1.0));
+            doc.pages_mut()
+                .create_page_at_end(PdfPagePaperSize::Custom(width, height))
+                .expect("create page");
+        }
+        doc.save_to_file(path).expect("save pdf");
+    }
+
+    fn assert_progress_invariants(
+        events: &[crate::PdfOperationProgress],
+        expected_stages: &[PdfOperationStage],
+    ) {
+        assert!(!events.is_empty());
+        for expected in expected_stages {
+            assert!(
+                events.iter().any(|e| e.stage == *expected),
+                "missing stage {expected:?} in {events:?}"
+            );
+        }
+        let mut prev_ratio = 0.0_f64;
+        for event in events {
+            assert!(!event.detail.is_empty(), "empty detail in {event:?}");
+            if event.total > 0 {
+                assert!(
+                    event.current <= event.total,
+                    "current exceeds total: {event:?}"
+                );
+                let ratio = f64::from(event.current) / f64::from(event.total);
+                assert!(
+                    ratio + f64::EPSILON >= prev_ratio,
+                    "progress ratio decreased from {prev_ratio} to {ratio} in {event:?}"
+                );
+                prev_ratio = ratio;
+            }
+        }
+    }
+
+    #[test]
+    fn all_pdf_operations_emit_monotone_progress_events() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let pdf_a = dir.path().join("a.pdf");
+        let pdf_b = dir.path().join("b.pdf");
+        create_sample_pdf(&pdf_a, 3);
+        create_sample_pdf(&pdf_b, 2);
+
+        // 1. Merge (multi-file)
+        let mut merge_events = Vec::new();
+        let mut merge_cb = |p| merge_events.push(p);
+        PdfOperations::merge_files_with_passwords_and_progress(
+            &[
+                PdfOperationInput::new(&pdf_a, None),
+                PdfOperationInput::new(&pdf_b, None),
+            ],
+            &dir.path().join("merged.pdf"),
+            Some(&mut merge_cb),
+        )
+        .expect("merge succeeds");
+        assert_progress_invariants(
+            &merge_events,
+            &[
+                PdfOperationStage::Preparing,
+                PdfOperationStage::ReadingSource,
+                PdfOperationStage::ProcessingPage,
+                PdfOperationStage::EncodingOutput,
+                PdfOperationStage::Finalizing,
+            ],
+        );
+        assert_eq!(
+            merge_events
+                .iter()
+                .filter(|e| e.stage == PdfOperationStage::ProcessingPage)
+                .count(),
+            5
+        );
+
+        // 2. Extract
+        let mut extract_events = Vec::new();
+        let mut extract_cb = |p| extract_events.push(p);
+        PdfOperations::extract_pages_with_password_and_progress(
+            &pdf_a,
+            &[PageIndex::from_raw(0), PageIndex::from_raw(2)],
+            &dir.path().join("extracted.pdf"),
+            None,
+            Some(&mut extract_cb),
+        )
+        .expect("extract succeeds");
+        assert_progress_invariants(
+            &extract_events,
+            &[
+                PdfOperationStage::Preparing,
+                PdfOperationStage::ReadingSource,
+                PdfOperationStage::ProcessingPage,
+                PdfOperationStage::EncodingOutput,
+                PdfOperationStage::Finalizing,
+            ],
+        );
+        assert_eq!(
+            extract_events
+                .iter()
+                .filter(|e| e.stage == PdfOperationStage::ProcessingPage)
+                .map(|e| (e.current, e.total))
+                .collect::<Vec<_>>(),
+            vec![(1, 2), (2, 2)]
+        );
+
+        // 3. Split
+        let split_dir = dir.path().join("split_out");
+        std::fs::create_dir(&split_dir).expect("create split dir");
+        let mut split_events = Vec::new();
+        let mut split_cb = |p| split_events.push(p);
+        let split_paths = PdfOperations::split_into_single_pages_with_password_and_progress(
+            &pdf_a,
+            &split_dir,
+            "part",
+            None,
+            Some(&mut split_cb),
+        )
+        .expect("split succeeds");
+        assert_eq!(split_paths.len(), 3);
+        assert_progress_invariants(
+            &split_events,
+            &[
+                PdfOperationStage::Preparing,
+                PdfOperationStage::ReadingSource,
+                PdfOperationStage::ProcessingPage,
+                PdfOperationStage::Finalizing,
+            ],
+        );
+        assert_eq!(
+            split_events
+                .iter()
+                .filter(|e| e.stage == PdfOperationStage::ProcessingPage)
+                .map(|e| (e.current, e.total))
+                .collect::<Vec<_>>(),
+            vec![(1, 3), (2, 3), (3, 3)]
+        );
+
+        // 4. Delete
+        let mut delete_events = Vec::new();
+        let mut delete_cb = |p| delete_events.push(p);
+        PdfOperations::delete_pages_with_password_and_progress(
+            &pdf_a,
+            &[PageIndex::from_raw(1)],
+            &dir.path().join("deleted.pdf"),
+            None,
+            Some(&mut delete_cb),
+        )
+        .expect("delete succeeds");
+        assert_progress_invariants(
+            &delete_events,
+            &[
+                PdfOperationStage::Preparing,
+                PdfOperationStage::ReadingSource,
+                PdfOperationStage::ProcessingPage,
+                PdfOperationStage::EncodingOutput,
+                PdfOperationStage::Finalizing,
+            ],
+        );
+        assert_eq!(
+            delete_events
+                .iter()
+                .filter(|e| e.stage == PdfOperationStage::ProcessingPage)
+                .map(|e| (e.current, e.total))
+                .collect::<Vec<_>>(),
+            vec![(1, 2), (2, 2)]
+        );
+
+        // 5. Rotate
+        let mut rotate_events = Vec::new();
+        let mut rotate_cb = |p| rotate_events.push(p);
+        PdfOperations::rotate_pages_with_password_and_progress(
+            &pdf_b,
+            &[(PageIndex::from_raw(0), Rotation::Degrees90)],
+            &dir.path().join("rotated.pdf"),
+            None,
+            Some(&mut rotate_cb),
+        )
+        .expect("rotate succeeds");
+        assert_progress_invariants(
+            &rotate_events,
+            &[
+                PdfOperationStage::Preparing,
+                PdfOperationStage::ReadingSource,
+                PdfOperationStage::ProcessingPage,
+                PdfOperationStage::EncodingOutput,
+                PdfOperationStage::Finalizing,
+            ],
+        );
+        assert_eq!(
+            rotate_events
+                .iter()
+                .filter(|e| e.stage == PdfOperationStage::ProcessingPage)
+                .map(|e| (e.current, e.total))
+                .collect::<Vec<_>>(),
+            vec![(1, 3), (2, 3), (3, 3)]
+        );
+
+        // 6. Reorder
+        let mut reorder_events = Vec::new();
+        let mut reorder_cb = |p| reorder_events.push(p);
+        PdfOperations::reorder_pages_with_password_and_progress(
+            &pdf_b,
+            &[PageIndex::from_raw(1), PageIndex::from_raw(0)],
+            &dir.path().join("reordered.pdf"),
+            None,
+            Some(&mut reorder_cb),
+        )
+        .expect("reorder succeeds");
+        assert_progress_invariants(
+            &reorder_events,
+            &[
+                PdfOperationStage::Preparing,
+                PdfOperationStage::ReadingSource,
+                PdfOperationStage::ProcessingPage,
+                PdfOperationStage::EncodingOutput,
+                PdfOperationStage::Finalizing,
+            ],
+        );
+        assert_eq!(
+            reorder_events
+                .iter()
+                .filter(|e| e.stage == PdfOperationStage::ProcessingPage)
+                .map(|e| (e.current, e.total))
+                .collect::<Vec<_>>(),
+            vec![(1, 2), (2, 2)]
+        );
+
+        // 7. Crop
+        let mut crop_events = Vec::new();
+        let mut crop_cb = |p| crop_events.push(p);
+        PdfOperations::crop_pages_with_password_and_progress(
+            &pdf_b,
+            &[PageCropRect {
+                page_index: 0,
+                left: 10.0,
+                bottom: 10.0,
+                right: 90.0,
+                top: 180.0,
+            }],
+            &dir.path().join("cropped.pdf"),
+            None,
+            Some(&mut crop_cb),
+        )
+        .expect("crop succeeds");
+        assert_progress_invariants(
+            &crop_events,
+            &[
+                PdfOperationStage::Preparing,
+                PdfOperationStage::ReadingSource,
+                PdfOperationStage::ProcessingPage,
+                PdfOperationStage::EncodingOutput,
+                PdfOperationStage::Finalizing,
+            ],
+        );
+        assert_eq!(
+            crop_events
+                .iter()
+                .filter(|e| e.stage == PdfOperationStage::ProcessingPage)
+                .map(|e| (e.current, e.total))
+                .collect::<Vec<_>>(),
+            vec![(1, 1)]
+        );
+
+        // 8. Compress
+        let mut compress_events = Vec::new();
+        let mut compress_cb = |p| compress_events.push(p);
+        PdfOperations::compress_pdf_with_password_and_progress(
+            &pdf_b,
+            CompressionMode::Balanced,
+            &dir.path().join("compressed.pdf"),
+            None,
+            Some(&mut compress_cb),
+        )
+        .expect("compress succeeds");
+        assert_progress_invariants(
+            &compress_events,
+            &[
+                PdfOperationStage::Preparing,
+                PdfOperationStage::ReadingSource,
+                PdfOperationStage::ProcessingPage,
+                PdfOperationStage::EncodingOutput,
+                PdfOperationStage::Finalizing,
+            ],
+        );
+        assert_eq!(
+            compress_events
+                .iter()
+                .filter(|e| e.stage == PdfOperationStage::ProcessingPage)
+                .map(|e| (e.current, e.total))
+                .collect::<Vec<_>>(),
+            vec![(3, 4), (4, 4)]
+        );
     }
 }

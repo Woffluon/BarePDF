@@ -21,6 +21,7 @@ use std::time::{Duration, Instant};
 pub(super) const ACTIVE_INTERVAL: Duration = Duration::from_millis(16);
 const IDLE_INTERVAL: Duration = Duration::from_millis(250);
 const EVENTS_PER_TICK: usize = 4;
+const RENDER_EVENTS_PER_TICK: usize = 32;
 
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum DropRoutingOutcome {
@@ -130,6 +131,9 @@ pub(super) fn start(
                     DropRoutingOutcome::ToolsSingleSource(path) => {
                         let mut app = state.borrow_mut();
                         set_tool_source(&mut app, path);
+                        super::ui::sync_crop_preview_after_source_change(
+                            &mut app, &scheduler, &window,
+                        );
                         window.set_tools_error(SharedString::default());
                     }
                     DropRoutingOutcome::ToolsError(error_key) => {
@@ -196,7 +200,7 @@ pub(super) fn start(
         }
         process_view_changes(&window, &state, &scheduler);
         if !worker_terminated {
-            for _ in 0..EVENTS_PER_TICK {
+            for _ in 0..RENDER_EVENTS_PER_TICK {
                 match scheduler.try_recv_event() {
                     Ok(Some(event)) => {
                         had_activity = true;

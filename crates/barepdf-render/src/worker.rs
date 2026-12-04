@@ -8,14 +8,23 @@ use crate::protocol::{
 use crate::queue::receive_command;
 use barepdf_core::{DocumentId, MemoryBudget, PageIndex, PdfError, RequestId, MAX_OPEN_TABS};
 use barepdf_pdf::{PdfBackend, PdfDocument, RawBitmap};
-use crossbeam_channel::{Receiver, Sender, TryRecvError, TrySendError};
+use crossbeam_channel::{Receiver, RecvTimeoutError, Sender, TryRecvError, TrySendError};
 use std::collections::HashSet;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 /// Maximum number of search matches collected across a document to bound memory usage.
 pub const MAX_SEARCH_RESULTS: usize = 10_000;
+
+const THUMBNAIL_EMIT_BACKOFF_STEPS: [Duration; 5] = [
+    Duration::from_millis(2),
+    Duration::from_millis(4),
+    Duration::from_millis(8),
+    Duration::from_millis(16),
+    Duration::from_millis(20),
+];
 
 fn emit_lossy_event(
     shutdown_receiver: &Receiver<()>,
@@ -25,6 +34,48 @@ fn emit_lossy_event(
 ) -> bool {
     if !matches!(shutdown_receiver.try_recv(), Err(TryRecvError::Empty)) {
         return false;
+    }
+    match event_sender.try_send(event) {
+        Ok(()) => true,
+        Err(TrySendError::Full(_)) => {
+            observability.event_dropped();
+            true
+        }
+        Err(TrySendError::Disconnected(_)) => false,
+    }
+}
+
+fn emit_thumbnail_event(
+    shutdown_receiver: &Receiver<()>,
+    event_sender: &Sender<RenderEvent>,
+    current_generation: &AtomicU64,
+    job_generation: u64,
+    observability: &RenderObservability,
+    mut event: RenderEvent,
+) -> bool {
+    if !matches!(shutdown_receiver.try_recv(), Err(TryRecvError::Empty)) {
+        return false;
+    }
+    for delay in THUMBNAIL_EMIT_BACKOFF_STEPS {
+        if job_generation != current_generation.load(Ordering::Acquire) {
+            observability.stale_work("generation");
+            return true;
+        }
+        match event_sender.try_send(event) {
+            Ok(()) => return true,
+            Err(TrySendError::Full(returned)) => {
+                event = returned;
+                match shutdown_receiver.recv_timeout(delay) {
+                    Ok(()) | Err(RecvTimeoutError::Disconnected) => return false,
+                    Err(RecvTimeoutError::Timeout) => {}
+                }
+            }
+            Err(TrySendError::Disconnected(_)) => return false,
+        }
+    }
+    if job_generation != current_generation.load(Ordering::Acquire) {
+        observability.stale_work("generation");
+        return true;
     }
     match event_sender.try_send(event) {
         Ok(()) => true,
@@ -367,9 +418,11 @@ impl<B: PdfBackend> RenderWorker<B> {
                     Err(TrySendError::Disconnected(_)) => false,
                 }
             }
-            RenderKind::Thumbnail => emit_lossy_event(
+            RenderKind::Thumbnail => emit_thumbnail_event(
                 &self.shutdown_receiver,
                 &self.event_sender,
+                &self.current_generation,
+                job.generation,
                 &self.observability,
                 event,
             ),
@@ -1224,5 +1277,336 @@ mod tests {
                 invert_colors: false,
             })
             .is_none());
+    }
+
+    struct SignalingBackend {
+        render_called: Sender<()>,
+    }
+
+    struct SignalingDocument {
+        render_called: Sender<()>,
+    }
+
+    impl PdfBackend for SignalingBackend {
+        fn open_path(
+            &self,
+            _path: &Path,
+            _password: Option<&str>,
+        ) -> Result<Box<dyn PdfDocument>, PdfError> {
+            Ok(Box::new(SignalingDocument {
+                render_called: self.render_called.clone(),
+            }))
+        }
+
+        fn open_bytes(
+            &self,
+            _bytes: Vec<u8>,
+            _password: Option<&str>,
+        ) -> Result<Box<dyn PdfDocument>, PdfError> {
+            self.open_path(Path::new("signaling.pdf"), None)
+        }
+    }
+
+    impl PdfDocument for SignalingDocument {
+        fn page_count(&self) -> Result<PageCount, PdfError> {
+            Ok(PageCount::new(10).expect("non-zero"))
+        }
+
+        fn page_dimensions(&self, _page_index: PageIndex) -> Result<(f32, f32), PdfError> {
+            Ok((100.0, 100.0))
+        }
+
+        fn render_page(
+            &self,
+            _page_index: PageIndex,
+            target_width: u32,
+            target_height: u32,
+            _rotation: Rotation,
+        ) -> Result<RawBitmap, PdfError> {
+            let _ = self.render_called.try_send(());
+            let bytes = usize::try_from(target_width)
+                .unwrap_or(0)
+                .checked_mul(usize::try_from(target_height).unwrap_or(0))
+                .and_then(|pixels| pixels.checked_mul(4))
+                .unwrap_or(0);
+            RawBitmap::new(target_width, target_height, vec![0; bytes]).map_err(|_| {
+                PdfError::RenderingFailed {
+                    page_index: 0,
+                    reason: "invalid bitmap".into(),
+                }
+            })
+        }
+
+        fn extract_text(&self, _page_index: PageIndex) -> Result<String, PdfError> {
+            Ok(String::new())
+        }
+
+        fn extract_text_spans(&self, _page_index: PageIndex) -> Result<Vec<TextSpan>, PdfError> {
+            Ok(Vec::new())
+        }
+
+        fn get_page_text_geometry(
+            &self,
+            _page_index: PageIndex,
+        ) -> Result<barepdf_core::PageTextGeometry, PdfError> {
+            Err(PdfError::PlatformError("not supported".into()))
+        }
+
+        fn get_outline(&self) -> Result<Vec<OutlineNode>, PdfError> {
+            Ok(Vec::new())
+        }
+
+        fn annotations(
+            &self,
+            _page: PageIndex,
+        ) -> Result<Vec<barepdf_pdf::AnnotationRecord>, PdfError> {
+            Ok(Vec::new())
+        }
+    }
+
+    fn saturate_event_channel(event_tx: &Sender<RenderEvent>, document_id: DocumentId) {
+        event_tx
+            .try_send(RenderEvent::TextExtracted {
+                document_id,
+                generation: 1,
+                page_index: PageIndex::zero(),
+                text: "saturated".into(),
+                spans: Vec::new(),
+            })
+            .expect("saturate event_tx");
+    }
+
+    fn thumbnail_job(document_id: DocumentId, request_id: u64, generation: u64) -> RenderJob {
+        RenderJob {
+            request_id: RequestId::new(request_id),
+            generation,
+            document_id,
+            page_index: PageIndex::from_raw(5),
+            target_width: 2,
+            target_height: 2,
+            rotation: Rotation::Degrees0,
+            priority: Priority::Thumbnail,
+            kind: RenderKind::Thumbnail,
+        }
+    }
+
+    #[test]
+    fn thumbnail_rendered_event_recovers_and_delivers_when_event_channel_clears_during_backoff() {
+        let (_shutdown_tx, shutdown_rx) = crossbeam_channel::bounded(1);
+        let (critical_tx, critical_rx) = crossbeam_channel::bounded(4);
+        let (event_tx, event_rx) = crossbeam_channel::bounded(1);
+        let (called_tx, called_rx) = crossbeam_channel::bounded(1);
+        let pending_renders = Arc::new(Mutex::new(HashSet::new()));
+        let mut worker = RenderWorker::new(
+            SignalingBackend {
+                render_called: called_tx,
+            },
+            MemoryBudget::new(1024 * 1024),
+            Arc::new(AtomicU64::new(1)),
+            Arc::clone(&pending_renders),
+            shutdown_rx,
+            critical_tx,
+            event_tx.clone(),
+        );
+        let doc_id = DocumentId::new(1);
+        assert!(worker.open_document(doc_id, Path::new("dummy.pdf"), None));
+        assert!(matches!(
+            critical_rx.try_recv(),
+            Ok(RenderEvent::DocumentOpened { .. })
+        ));
+
+        saturate_event_channel(&event_tx, doc_id);
+        let job = thumbnail_job(doc_id, 77, 1);
+        pending_renders
+            .lock()
+            .unwrap()
+            .insert(RenderRequestKey::from(&job));
+
+        let consumer = std::thread::spawn(move || {
+            called_rx
+                .recv_timeout(Duration::from_secs(2))
+                .expect("worker began thumbnail render");
+            std::thread::sleep(Duration::from_millis(4));
+            let drained = event_rx
+                .recv_timeout(Duration::from_secs(2))
+                .expect("drain saturated pre-existing event");
+            assert!(matches!(drained, RenderEvent::TextExtracted { .. }));
+            event_rx
+                .recv_timeout(Duration::from_secs(2))
+                .expect("thumbnail event arrives after backoff retry")
+        });
+
+        assert!(worker.render_page(&job));
+        assert!(pending_renders.lock().unwrap().is_empty());
+        assert!(matches!(critical_rx.try_recv(), Err(TryRecvError::Empty)));
+
+        let delivered = consumer.join().expect("consumer thread succeeds");
+        assert!(matches!(
+            delivered,
+            RenderEvent::PageRendered {
+                request_id,
+                document_id: id,
+                kind: RenderKind::Thumbnail,
+                ..
+            } if request_id == RequestId::new(77) && id == doc_id
+        ));
+    }
+
+    #[test]
+    fn thumbnail_rendered_event_does_not_block_visible_page_or_hang_when_event_channel_stays_full()
+    {
+        let (_shutdown_tx, shutdown_rx) = crossbeam_channel::bounded(1);
+        let (critical_tx, critical_rx) = crossbeam_channel::bounded(4);
+        let (event_tx, _event_rx) = crossbeam_channel::bounded(1);
+        let pending_renders = Arc::new(Mutex::new(HashSet::new()));
+        let mut worker = RenderWorker::new(
+            TestBackend,
+            MemoryBudget::new(1024 * 1024),
+            Arc::new(AtomicU64::new(1)),
+            Arc::clone(&pending_renders),
+            shutdown_rx,
+            critical_tx,
+            event_tx.clone(),
+        );
+        let doc_id = DocumentId::new(1);
+        assert!(worker.open_document(doc_id, Path::new("dummy.pdf"), None));
+        assert!(matches!(
+            critical_rx.try_recv(),
+            Ok(RenderEvent::DocumentOpened { .. })
+        ));
+
+        saturate_event_channel(&event_tx, doc_id);
+
+        let thumb = thumbnail_job(doc_id, 88, 1);
+        pending_renders
+            .lock()
+            .unwrap()
+            .insert(RenderRequestKey::from(&thumb));
+
+        let start = std::time::Instant::now();
+        assert!(worker.render_page(&thumb));
+        assert!(start.elapsed() < Duration::from_millis(500));
+        assert!(pending_renders.lock().unwrap().is_empty());
+        assert!(matches!(critical_rx.try_recv(), Err(TryRecvError::Empty)));
+
+        assert!(worker.render_page(&RenderJob {
+            request_id: RequestId::new(89),
+            generation: 1,
+            document_id: doc_id,
+            page_index: PageIndex::zero(),
+            target_width: 2,
+            target_height: 2,
+            rotation: Rotation::Degrees0,
+            priority: Priority::Visible,
+            kind: RenderKind::Page,
+        }));
+        assert!(matches!(
+            critical_rx.try_recv(),
+            Ok(RenderEvent::PageRendered {
+                request_id,
+                kind: RenderKind::Page,
+                ..
+            }) if request_id == RequestId::new(89)
+        ));
+    }
+
+    #[test]
+    fn thumbnail_emit_backoff_aborts_immediately_on_shutdown() {
+        let (shutdown_tx, shutdown_rx) = crossbeam_channel::bounded(1);
+        let (critical_tx, critical_rx) = crossbeam_channel::bounded(4);
+        let (event_tx, _event_rx) = crossbeam_channel::bounded(1);
+        let (called_tx, called_rx) = crossbeam_channel::bounded(1);
+        let pending_renders = Arc::new(Mutex::new(HashSet::new()));
+        let mut worker = RenderWorker::new(
+            SignalingBackend {
+                render_called: called_tx,
+            },
+            MemoryBudget::new(1024 * 1024),
+            Arc::new(AtomicU64::new(1)),
+            Arc::clone(&pending_renders),
+            shutdown_rx,
+            critical_tx,
+            event_tx.clone(),
+        );
+        let doc_id = DocumentId::new(1);
+        assert!(worker.open_document(doc_id, Path::new("dummy.pdf"), None));
+        let _ = critical_rx.try_recv();
+
+        saturate_event_channel(&event_tx, doc_id);
+        let job = thumbnail_job(doc_id, 90, 1);
+        pending_renders
+            .lock()
+            .unwrap()
+            .insert(RenderRequestKey::from(&job));
+
+        let killer = std::thread::spawn(move || {
+            called_rx
+                .recv_timeout(Duration::from_secs(2))
+                .expect("worker began thumbnail render");
+            std::thread::sleep(Duration::from_millis(2));
+            let _ = shutdown_tx.try_send(());
+        });
+
+        let start = std::time::Instant::now();
+        let emitted = worker.render_page(&job);
+        assert!(
+            !emitted,
+            "shutdown must abort thumbnail backoff immediately"
+        );
+        assert!(start.elapsed() < Duration::from_millis(200));
+        assert!(pending_renders.lock().unwrap().is_empty());
+        killer.join().expect("shutdown thread succeeds");
+    }
+
+    #[test]
+    fn stale_thumbnail_during_backoff_skips_emit_without_waiting() {
+        let (_shutdown_tx, shutdown_rx) = crossbeam_channel::bounded(1);
+        let (critical_tx, critical_rx) = crossbeam_channel::bounded(4);
+        let (event_tx, event_rx) = crossbeam_channel::bounded(1);
+        let (called_tx, called_rx) = crossbeam_channel::bounded(1);
+        let generation = Arc::new(AtomicU64::new(1));
+        let pending_renders = Arc::new(Mutex::new(HashSet::new()));
+        let mut worker = RenderWorker::new(
+            SignalingBackend {
+                render_called: called_tx,
+            },
+            MemoryBudget::new(1024 * 1024),
+            Arc::clone(&generation),
+            Arc::clone(&pending_renders),
+            shutdown_rx,
+            critical_tx,
+            event_tx.clone(),
+        );
+        let doc_id = DocumentId::new(1);
+        assert!(worker.open_document(doc_id, Path::new("dummy.pdf"), None));
+        let _ = critical_rx.try_recv();
+
+        saturate_event_channel(&event_tx, doc_id);
+        let job = thumbnail_job(doc_id, 91, 1);
+        pending_renders
+            .lock()
+            .unwrap()
+            .insert(RenderRequestKey::from(&job));
+
+        let bumper = std::thread::spawn(move || {
+            called_rx
+                .recv_timeout(Duration::from_secs(2))
+                .expect("worker began thumbnail render");
+            std::thread::sleep(Duration::from_millis(3));
+            generation.store(2, Ordering::Release);
+            let drained = event_rx
+                .recv_timeout(Duration::from_secs(2))
+                .expect("drain saturated pre-existing event");
+            assert!(matches!(drained, RenderEvent::TextExtracted { .. }));
+            event_rx
+        });
+
+        assert!(worker.render_page(&job));
+        assert!(pending_renders.lock().unwrap().is_empty());
+        let event_rx = bumper.join().expect("bumper thread succeeds");
+        assert!(
+            matches!(event_rx.try_recv(), Err(TryRecvError::Empty)),
+            "stale generation thumbnail must not be emitted once generation advances"
+        );
     }
 }

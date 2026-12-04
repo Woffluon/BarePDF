@@ -44,8 +44,9 @@ pub use shell::{open_url, trigger_virtual_keyboard};
 pub use watcher::{DocumentFileWatcher, FileChangeWatcher, WindowsDocumentFileWatcher};
 #[cfg(windows)]
 pub use window_chrome::{
-    apply_frameless_style, begin_native_drag, from_resize_edge, hit_test_code, is_window_maximized,
-    send_window_command, WindowCommand, WindowHit,
+    apply_frameless_style, apply_window_placement, begin_native_drag, capture_window_placement,
+    from_resize_edge, hit_test_code, is_window_maximized, is_window_minimized, send_window_command,
+    set_fullscreen_window_bounds, WindowCommand, WindowHit, WindowPlacementState,
 };
 
 #[cfg(windows)]

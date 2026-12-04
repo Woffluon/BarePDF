@@ -56,7 +56,7 @@ use std::time::{Duration, Instant};
 pub(crate) const RAW_BITMAP_BUDGET: usize = 64 * 1024 * 1024;
 pub(crate) const UI_IMAGE_CACHE_BUDGET: usize = 64 * 1024 * 1024;
 pub(crate) const PAGE_IMAGE_BUDGET: usize = 32 * 1024 * 1024;
-pub(crate) const THUMB_IMAGE_BUDGET: usize = 4 * 1024 * 1024;
+pub(crate) const THUMB_IMAGE_BUDGET: usize = 16 * 1024 * 1024;
 const THUMB_ROW_HEIGHT: f32 = 188.0;
 const THUMBNAIL_PREFETCH_ROWS: u32 = 2;
 const PAGE_GAP: f32 = 14.0;
@@ -68,13 +68,18 @@ const WELCOME_PDF: &[u8] = include_bytes!("../../../../assets/barepdf-welcome.pd
 
 use super::callbacks::{
     clear_document_transients, requeue_print_preview_for_generation, restore_active_view,
-    snapshot_active_view,
+    selected_tool_pages, snapshot_active_view,
 };
 use super::models::{
-    refresh_page_model, refresh_tab_model, refresh_thumbnail_model, refresh_thumbnail_row,
-    refresh_thumbnail_selection,
+    apply_rotation_to_dimensions, refresh_page_model, refresh_tab_model, refresh_thumbnail_model,
+    refresh_thumbnail_row, refresh_thumbnail_selection, refresh_tool_thumbnail_row,
+    refresh_tool_thumbnails, sync_presentation_page_dimensions,
 };
-use super::state::{fit_bitmap_to_budget, AppState, FlatOutlineEntry, LayoutKey};
+use super::state::{
+    fit_bitmap_to_budget, next_crop_preview_request_id, AppState, FlatOutlineEntry, LayoutKey,
+    ThumbnailAttempt, CROP_PREVIEW_MAX_EDGE, MAX_THUMBNAIL_RETRY_ATTEMPTS,
+    THUMBNAIL_RETRY_COOLDOWN,
+};
 use super::update_ui::{queue_update_check, render_update_ui, startup_update_check_should_run};
 
 pub(crate) fn run() -> Result<(), AppError> {
@@ -151,10 +156,19 @@ pub(crate) fn run() -> Result<(), AppError> {
             print_controller.clone(),
         ),
     );
-    super::window_chrome::apply_initial_window_state(
-        &window,
-        state.borrow().preferences.window_maximized,
-    );
+    super::window_chrome::apply_initial_window_state(&window, &state.borrow().preferences);
+
+    {
+        let weak = window.as_weak();
+        let state_close = state.clone();
+        let preferences_path_close = preferences_path.clone();
+        window.window().on_close_requested(move || {
+            if let Some(window) = weak.upgrade() {
+                persist_window_state_before_close(&window, &state_close, &preferences_path_close);
+            }
+            slint::CloseRequestResponse::HideWindow
+        });
+    }
 
     if startup_update_check_should_run(&state.borrow()) {
         queue_update_check(&update_sender, &update_check_canceller, &state, &window);
@@ -215,18 +229,27 @@ pub(crate) fn run() -> Result<(), AppError> {
     }
     run_result?;
 
-    let scale = window.window().scale_factor().max(0.1);
-    let size = window.window().size();
     let mut app = state.borrow_mut();
-    app.preferences.last_window_width = ((size.width as f32) / scale).round() as u32;
-    app.preferences.last_window_height = ((size.height as f32) / scale).round() as u32;
-    app.preferences.window_maximized = super::window_chrome::is_maximized(&window);
     let (sessions, active_index) = snapshot_sessions(&app);
     app.preferences.open_tabs = sessions;
     app.preferences.active_tab_index = active_index;
     persist_preferences(&app.preferences, &preferences_path, None);
     app.clear_all_document_passwords();
     Ok(())
+}
+
+fn persist_window_state_before_close(
+    window: &AppWindow,
+    state: &Rc<RefCell<AppState>>,
+    preferences_path: &Path,
+) {
+    let mut app = state.borrow_mut();
+    snapshot_active_view(&mut app, window);
+    super::window_chrome::capture_live_window_state(window, &mut app.preferences);
+    let (sessions, active_index) = snapshot_sessions(&app);
+    app.preferences.open_tabs = sessions;
+    app.preferences.active_tab_index = active_index;
+    persist_preferences(&app.preferences, preferences_path, None);
 }
 
 pub(crate) fn snapshot_sessions(app: &AppState) -> (Vec<DocumentSession>, usize) {
@@ -312,26 +335,89 @@ pub(crate) fn native_window_handle(window: &AppWindow) -> Option<isize> {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct ViewportSample {
+    minimized: bool,
+    raw_window_width: u32,
+    raw_window_height: u32,
+    raw_viewport_width: f32,
+    raw_viewport_height: f32,
+    scale_factor: f32,
+}
+
+impl ViewportSample {
+    fn from_window(window: &AppWindow) -> Self {
+        let size = window.window().size();
+        Self {
+            minimized: super::window_chrome::is_minimized(window),
+            raw_window_width: size.width,
+            raw_window_height: size.height,
+            raw_viewport_width: window.get_pdf_viewport_width(),
+            raw_viewport_height: window.get_pdf_viewport_height(),
+            scale_factor: window.window().scale_factor(),
+        }
+    }
+
+    const fn should_skip_viewport_update(self) -> bool {
+        self.minimized
+            || self.raw_window_width == 0
+            || self.raw_window_height == 0
+            || !self.raw_viewport_width.is_finite()
+            || !self.raw_viewport_height.is_finite()
+            || self.raw_viewport_width <= 0.0
+            || self.raw_viewport_height <= 0.0
+    }
+}
+
+fn update_viewport_from_sample(app: &mut AppState, sample: ViewportSample, now: Instant) -> bool {
+    if sample.should_skip_viewport_update() {
+        return false;
+    }
+    let width = sample.raw_viewport_width.max(240.0).round() as u32;
+    let height = sample.raw_viewport_height.max(240.0).round() as u32;
+    let scale = sample.scale_factor.max(0.5);
+
+    if width != app.viewport_width
+        || height != app.viewport_height
+        || (scale - app.scale_factor).abs() > 0.01
+    {
+        app.viewport_width = width;
+        app.viewport_height = height;
+        app.scale_factor = scale;
+        app.resize_changed_at = Some(now);
+        true
+    } else {
+        false
+    }
+}
+
 pub(crate) fn process_view_changes(
     window: &AppWindow,
     state: &Rc<RefCell<AppState>>,
     scheduler: &RenderScheduler,
 ) {
-    let width = window.get_pdf_viewport_width().max(240.0).round() as u32;
-    let height = window.get_pdf_viewport_height().max(240.0).round() as u32;
-    let scale = window.window().scale_factor().max(0.5);
+    let sample = ViewportSample::from_window(window);
+    let skip_viewport_update = sample.should_skip_viewport_update();
     let thumbnail_scroll = window.get_thumbnail_scroll_y();
     let now = Instant::now();
 
     let mut app = state.borrow_mut();
+    if sample.minimized && app.kinetic_scroll.active {
+        app.kinetic_scroll.cancel();
+    }
     if app.kinetic_scroll.active {
         app.kinetic_scroll.velocity_y *= 0.94;
         if app.kinetic_scroll.velocity_y.abs() < 0.5 {
             app.kinetic_scroll.cancel();
         } else {
+            let kinetic_height = if skip_viewport_update {
+                app.viewport_height.max(240)
+            } else {
+                sample.raw_viewport_height.max(240.0).round() as u32
+            };
             let current_scroll = window.get_current_scroll_y();
             let total_height = app.layout.total_height;
-            let max_scroll = (height as f32 - total_height).min(0.0);
+            let max_scroll = (kinetic_height as f32 - total_height).min(0.0);
             let new_scroll =
                 (current_scroll + app.kinetic_scroll.velocity_y).clamp(max_scroll, 0.0);
             window.set_current_scroll_y(new_scroll);
@@ -342,20 +428,14 @@ pub(crate) fn process_view_changes(
     }
     let scroll = window.get_current_scroll_y();
 
-    if width != app.viewport_width
-        || height != app.viewport_height
-        || (scale - app.scale_factor).abs() > 0.01
-    {
-        app.viewport_width = width;
-        app.viewport_height = height;
-        app.scale_factor = scale;
-        app.resize_changed_at = Some(now);
+    if update_viewport_from_sample(&mut app, sample, now) {
         super::window_chrome::sync_window_maximized(window);
     }
 
-    if app
-        .resize_changed_at
-        .is_some_and(|changed| now.duration_since(changed) >= Duration::from_millis(100))
+    if !skip_viewport_update
+        && app
+            .resize_changed_at
+            .is_some_and(|changed| now.duration_since(changed) >= Duration::from_millis(100))
     {
         app.resize_changed_at = None;
         invalidate_layout_and_render(&mut app, scheduler, window, true);
@@ -374,6 +454,9 @@ pub(crate) fn process_view_changes(
             .get();
         let previous_page = app.current_page;
         app.current_page = page;
+        if previous_page != page {
+            app.previous_page = Some(previous_page);
+        }
         window.set_current_page_str(SharedString::from((page + 1).to_string()));
         request_next_dimensions_batch(&mut app, scheduler);
         let pages = visible_page_indices(&app, window);
@@ -381,6 +464,7 @@ pub(crate) fn process_view_changes(
             app.generation = scheduler.bump_generation();
             refresh_generation_bound_views(&mut app, scheduler, window);
         } else if previous_page != page {
+            sync_presentation_page_dimensions(&app, window);
             if let Some(document_id) = app.active_document() {
                 if !app.text_geometries.contains_key(document_id, page) {
                     let generation = app.generation;
@@ -403,6 +487,54 @@ pub(crate) fn process_view_changes(
         app.last_thumbnail_scroll_y = thumbnail_scroll;
         request_visible_thumbnails(&mut app, scheduler, window);
     }
+
+    if window.get_tools_open() {
+        let current_tool = window.get_current_tool();
+        let current_range = window.get_tools_page_range().to_string();
+        if current_range != app.tools.last_tools_page_range {
+            app.tools.last_tools_page_range = current_range.clone();
+            if (1..=5).contains(&current_tool) {
+                refresh_tool_thumbnails(window, &mut app, &current_range);
+            }
+            if current_tool == 5 {
+                let preview_idx = update_crop_preview_metrics(window, &app, &current_range);
+                request_crop_preview_render(&mut app, scheduler, window, preview_idx);
+            }
+        }
+        if (1..=6).contains(&current_tool) && app.page_count() > 0 {
+            let tool_scroll_y = window.get_tool_thumbnail_scroll_y();
+            let first_visible = window.get_tool_thumbnail_first_visible().max(0) as u32;
+            let visible_count = window.get_tool_thumbnail_visible_count().max(0) as u32;
+            if app.tools.last_tool_thumbnail_visible != Some((first_visible, visible_count))
+                || (tool_scroll_y - app.tools.last_tool_thumbnail_scroll_y).abs() > 24.0
+            {
+                app.tools.last_tool_thumbnail_scroll_y = tool_scroll_y;
+                app.tools.last_tool_thumbnail_visible = Some((first_visible, visible_count));
+                request_visible_tool_thumbnails(&mut app, scheduler, first_visible, visible_count);
+            }
+        }
+        if (current_tool != 5
+            || !tools_source_matches_active_document(&app)
+            || app.tools.crop_preview.document_id != app.active_document())
+            && (app.tools.crop_preview.active || window.get_crop_preview_has_image())
+        {
+            reset_crop_preview(&mut app, window);
+        }
+    } else {
+        app.tools.last_tool_thumbnail_visible = None;
+        app.tools.last_tool_thumbnail_scroll_y = 0.0;
+        if app.tools.crop_preview.active || window.get_crop_preview_has_image() {
+            reset_crop_preview(&mut app, window);
+        }
+    }
+
+    if !window.get_sidebar_visible() || window.get_sidebar_tab() != 0 || app.page_count() == 0 {
+        app.tools.sidebar_thumbnail_window = None;
+    } else if app.tools.sidebar_thumbnail_window.is_none() && app.status.first_page_ready {
+        request_visible_thumbnails(&mut app, scheduler, window);
+    }
+
+    ensure_missing_thumbnails_queued(&mut app, scheduler, window, now);
 
     if app.last_user_scroll_at.is_some() && !user_is_scrolling(app.last_user_scroll_at, now) {
         app.last_user_scroll_at = None;
@@ -481,6 +613,7 @@ pub(crate) fn handle_render_event(
                 .current_page
                 .get()
                 .min(page_count.saturating_sub(1));
+            app.previous_page = None;
             app.first_page_dimensions = first_page_dimensions;
             app.page_dimensions = Arc::new(vec![first_page_dimensions; page_count as usize]);
             app.dimensions_revision += 1;
@@ -500,6 +633,9 @@ pub(crate) fn handle_render_event(
                 };
             }
             app.visible_page_indices.clear();
+            app.failed_thumbnails.clear();
+            app.thumbnail_attempts.clear();
+            app.thumbnail_request_pages.clear();
             app.budget_evicted_pages.clear();
             app.last_trimmed_cache = None;
             app.status.first_page_ready = false;
@@ -513,6 +649,11 @@ pub(crate) fn handle_render_event(
             app.last_scroll_y = 0.0;
             app.last_thumbnail_scroll_y = 0.0;
             app.last_user_scroll_at = None;
+            app.tools.sidebar_thumbnail_window = None;
+            app.tools.tool_thumbnail_window = None;
+            app.tools.sidebar_thumbnails_document = None;
+            app.tools.tool_thumbnails_document = None;
+            reset_crop_preview(&mut app, window);
             let is_welcome_document =
                 path.file_name().and_then(|name| name.to_str()) == Some(WELCOME_DOCUMENT_NAME);
             if !is_welcome_document {
@@ -543,6 +684,15 @@ pub(crate) fn handle_render_event(
             refresh_recent_files(&mut app, window);
             refresh_tab_model(&app, window);
             refresh_thumbnail_model(&mut app, window);
+            if window.get_tools_open() && app.tools.tools_source_path.is_none() {
+                let range = window.get_tools_page_range().to_string();
+                app.tools.last_tools_page_range = range.clone();
+                refresh_tool_thumbnails(window, &mut app, &range);
+                if window.get_current_tool() == 5 {
+                    let preview_idx = update_crop_preview_metrics(window, &app, &range);
+                    request_crop_preview_render(&mut app, scheduler, window, preview_idx);
+                }
+            }
             navigate_to_page_inner(app.current_page, &mut app, scheduler, window);
             set_scroll_position(&mut app, window, restored_view.scroll_y);
         }
@@ -568,6 +718,20 @@ pub(crate) fn handle_render_event(
                 );
                 window.set_print_preview_image(Image::from_rgba8(buffer));
                 window.set_print_preview_has_image(true);
+                return;
+            }
+            if app
+                .tools
+                .crop_preview
+                .accept_render(request_id, document_id, generation, page_index)
+            {
+                let buffer = SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(
+                    bitmap.pixels(),
+                    bitmap.width(),
+                    bitmap.height(),
+                );
+                window.set_crop_preview_image(Image::from_rgba8(buffer));
+                window.set_crop_preview_has_image(true);
                 return;
             }
             if !RenderController::accepts(
@@ -633,8 +797,22 @@ pub(crate) fn handle_render_event(
                         render_visible_pages(&mut app, scheduler, window);
                     }
                     refresh_page_model(&mut app, window);
+                    if app.tools.crop_preview.active
+                        && app.tools.crop_preview.document_id == Some(document_id)
+                        && app.tools.crop_preview.page_index == page_index
+                        && app.tools.crop_preview.pending.is_none()
+                        && !app.tools.crop_preview.failed
+                        && !window.get_crop_preview_has_image()
+                    {
+                        request_crop_preview_render(&mut app, scheduler, window, page_index.get());
+                    }
                 }
                 RenderKind::Thumbnail => {
+                    app.thumbnail_request_pages.remove(&request_id);
+                    app.failed_thumbnails
+                        .remove(&(document_id, page_index.get()));
+                    app.thumbnail_attempts
+                        .remove(&(document_id, page_index.get()));
                     app.thumbnail_images.insert(
                         document_id,
                         page_index.get(),
@@ -643,6 +821,7 @@ pub(crate) fn handle_render_event(
                         bitmap.pixels().len(),
                     );
                     refresh_thumbnail_row(&mut app, window, page_index.get());
+                    refresh_tool_thumbnail_row(&mut app, window, page_index.get());
                 }
             }
         }
@@ -692,35 +871,13 @@ pub(crate) fn handle_render_event(
             if dimensions.is_empty() {
                 return;
             }
-            let restore_scroll = !user_is_scrolling(app.last_user_scroll_at, Instant::now());
-            ensure_layout(&mut app);
-            let anchor = app.layout.compute_anchor(
-                (-window.get_current_scroll_y()).max(0.0),
-                app.viewport_height as f32,
-            );
-            let mut changed_pages = Vec::new();
-            let dims = Arc::make_mut(&mut app.page_dimensions);
-            for (offset, new_dimensions) in dimensions.iter().copied().enumerate() {
-                if let Some(slot) = dims.get_mut(start as usize + offset) {
-                    if *slot != new_dimensions {
-                        changed_pages.push(start.saturating_add(offset as u32));
-                        *slot = new_dimensions;
-                    }
-                }
-            }
-            app.dimensions_revision += 1;
-            app.layout_key = None;
-            ensure_layout(&mut app);
-            if restore_scroll && app.viewing_mode == ViewingMode::ContinuousVertical {
-                let scroll_y = -app.layout.restore_anchor(anchor);
-                set_scroll_position(&mut app, window, scroll_y);
-            }
-            for index in start..start.saturating_add(dimensions.len() as u32) {
-                refresh_thumbnail_row(&mut app, window, index);
-            }
-            if let Some(document_id) = app.active_document() {
-                for index in changed_pages {
-                    app.thumbnail_images.remove_page(document_id, index);
+            apply_fetched_page_dimensions(&mut app, window, document_id, start, &dimensions);
+            if window.get_tools_open() && window.get_current_tool() == 5 {
+                let preview_idx = window.get_crop_preview_page_index().max(0) as u32;
+                if preview_idx >= start
+                    && preview_idx < start.saturating_add(dimensions.len() as u32)
+                {
+                    update_crop_preview_page_dimensions(window, &app, preview_idx);
                 }
             }
             app.next_dimensions_start = start + dimensions.len() as u32;
@@ -731,10 +888,10 @@ pub(crate) fn handle_render_event(
             refresh_generation_bound_views(&mut app, scheduler, window);
         }
         RenderEvent::Error {
+            request_id,
             document_id,
             generation,
             error,
-            ..
         } => {
             let mut app = state.borrow_mut();
             if DocumentController::is_pending(&app.application, document_id) {
@@ -782,6 +939,16 @@ pub(crate) fn handle_render_event(
             ) {
                 if generation.is_none() {
                     app.clear_pending_document_password(document_id);
+                }
+                let _ = app.tools.crop_preview.mark_failed(request_id);
+                if let Some(req_id) = request_id {
+                    if let Some((req_gen, req_doc, thumb_page)) =
+                        app.thumbnail_request_pages.remove(&req_id)
+                    {
+                        if req_gen == app.generation && req_doc == document_id {
+                            app.failed_thumbnails.insert((req_doc, thumb_page));
+                        }
+                    }
                 }
                 let visible = app.visible_page_indices.clone();
                 for page in visible {
@@ -844,6 +1011,13 @@ pub(crate) fn begin_open(
         }
         if app.application.tabs.active_id() != previous_tab {
             app.generation = scheduler.bump_generation();
+            app.previous_page = None;
+            app.failed_thumbnails.clear();
+            app.thumbnail_attempts.clear();
+            app.thumbnail_request_pages.clear();
+            app.tools.sidebar_thumbnails_document = None;
+            app.tools.tool_thumbnails_document = None;
+            reset_crop_preview(&mut app, window);
             clear_document_transients(&mut app, window);
         }
         restore_active_view(&mut app, window);
@@ -967,6 +1141,9 @@ pub(crate) fn navigate_to_page_inner(
         return;
     };
     app.current_page = page.get();
+    if previous_page != app.current_page {
+        app.previous_page = Some(previous_page);
+    }
     ensure_layout(app);
     if app.viewing_mode == ViewingMode::ContinuousVertical
         && app.window_mode != WindowMode::Presentation
@@ -997,7 +1174,7 @@ pub(crate) fn invalidate_layout_and_render(
         if app.viewing_mode == ViewingMode::ContinuousVertical && !app.layout.pages.is_empty() {
             Some(app.layout.compute_anchor(
                 (-window.get_current_scroll_y()).max(0.0),
-                app.viewport_height as f32,
+                app.layout_viewport_height.max(1) as f32,
             ))
         } else {
             None
@@ -1024,11 +1201,20 @@ pub(crate) fn refresh_generation_bound_views(
 ) {
     app.failed_pages.clear();
     app.budget_evicted_pages.clear();
+    app.failed_thumbnails.clear();
+    app.thumbnail_attempts.clear();
+    app.thumbnail_request_pages.clear();
     run_generation_refreshes(
         app,
         |app| render_visible_pages(app, scheduler, window),
-        |app| request_visible_thumbnails(app, scheduler, window),
-        |app| requeue_print_preview_for_generation(app, scheduler, window),
+        |app| {
+            request_visible_thumbnails(app, scheduler, window);
+            requeue_visible_tool_thumbnails_for_generation(app, scheduler, window);
+        },
+        |app| {
+            requeue_print_preview_for_generation(app, scheduler, window);
+            requeue_crop_preview_for_generation(app, scheduler, window);
+        },
     );
 }
 
@@ -1084,6 +1270,7 @@ pub(crate) fn ensure_layout(app: &mut AppState) {
         1.0,
         PAGE_GAP,
     );
+    app.layout_viewport_height = app.viewport_height.max(1);
     app.layout_key = Some(key);
 }
 
@@ -1218,10 +1405,13 @@ pub(crate) fn render_visible_pages(
         };
         let (render_width, render_height) = if app.window_mode == WindowMode::Presentation {
             presentation_render_size(
-                app.page_dimensions
-                    .get(page as usize)
-                    .copied()
-                    .unwrap_or(app.first_page_dimensions),
+                apply_rotation_to_dimensions(
+                    app.page_dimensions
+                        .get(page as usize)
+                        .copied()
+                        .unwrap_or(app.first_page_dimensions),
+                    app.rotation,
+                ),
                 (app.viewport_width, app.viewport_height),
                 render_scale,
             )
@@ -1272,62 +1462,499 @@ pub(crate) fn render_visible_pages(
     refresh_page_model(app, window);
 }
 
+pub(crate) fn thumbnail_target_pixel_size(
+    page_dimensions: (f32, f32),
+    scale_factor: f32,
+) -> (u32, u32) {
+    let (width, height) = page_dimensions;
+    let target_width = (140.0 * scale_factor).round() as u32;
+    let target_height = (target_width as f32 * height / width.max(1.0)).round() as u32;
+    (target_width.clamp(1, 512), target_height.clamp(1, 768))
+}
+
+pub(crate) fn apply_fetched_page_dimensions(
+    app: &mut AppState,
+    window: &AppWindow,
+    document_id: DocumentId,
+    start: u32,
+    dimensions: &[(f32, f32)],
+) {
+    let restore_scroll = !user_is_scrolling(app.last_user_scroll_at, Instant::now());
+    ensure_layout(app);
+    let anchor = app.layout.compute_anchor(
+        (-window.get_current_scroll_y()).max(0.0),
+        app.layout_viewport_height.max(1) as f32,
+    );
+    let scale_factor = app.scale_factor;
+    let mut changed_thumbnail_pages = Vec::new();
+    let dims = Arc::make_mut(&mut app.page_dimensions);
+    for (offset, new_dimensions) in dimensions.iter().copied().enumerate() {
+        if let Some(slot) = dims.get_mut(start as usize + offset) {
+            let old_dimensions = *slot;
+            if old_dimensions != new_dimensions {
+                *slot = new_dimensions;
+                if thumbnail_target_pixel_size(old_dimensions, scale_factor)
+                    != thumbnail_target_pixel_size(new_dimensions, scale_factor)
+                {
+                    changed_thumbnail_pages.push(start.saturating_add(offset as u32));
+                }
+            }
+        }
+    }
+    app.dimensions_revision += 1;
+    app.layout_key = None;
+    ensure_layout(app);
+    if restore_scroll && app.viewing_mode == ViewingMode::ContinuousVertical {
+        let scroll_y = -app.layout.restore_anchor(anchor);
+        set_scroll_position(app, window, scroll_y);
+    }
+    for index in changed_thumbnail_pages {
+        app.thumbnail_images.remove_page(document_id, index);
+    }
+    for index in start..start.saturating_add(dimensions.len() as u32) {
+        refresh_thumbnail_row(app, window, index);
+        refresh_tool_thumbnail_row(app, window, index);
+    }
+}
+
+pub(crate) fn crop_preview_dimensions(dimensions: (f32, f32)) -> (u32, u32) {
+    let (width, height) = dimensions;
+    let pw = if width.is_finite() && width > 1.0 {
+        width
+    } else {
+        612.0
+    };
+    let ph = if height.is_finite() && height > 1.0 {
+        height
+    } else {
+        792.0
+    };
+    let scale = CROP_PREVIEW_MAX_EDGE as f32 / pw.max(ph);
+    (
+        (pw * scale)
+            .round()
+            .clamp(1.0, CROP_PREVIEW_MAX_EDGE as f32) as u32,
+        (ph * scale)
+            .round()
+            .clamp(1.0, CROP_PREVIEW_MAX_EDGE as f32) as u32,
+    )
+}
+
+pub(crate) fn tools_source_matches_active_document(app: &AppState) -> bool {
+    let Some(ref source_path) = app.tools.tools_source_path else {
+        return app.application.ready_document().is_some();
+    };
+    app.application
+        .ready_document()
+        .is_some_and(|doc| doc.path() == source_path.as_path())
+}
+
+pub(crate) fn update_crop_preview_page_dimensions(
+    window: &AppWindow,
+    app: &AppState,
+    preview_idx: u32,
+) {
+    let (raw_w, raw_h) = app
+        .page_dimensions
+        .get(preview_idx as usize)
+        .copied()
+        .unwrap_or(app.first_page_dimensions);
+    let pw = if raw_w.is_finite() && raw_w > 1.0 {
+        raw_w
+    } else {
+        612.0
+    };
+    let ph = if raw_h.is_finite() && raw_h > 1.0 {
+        raw_h
+    } else {
+        792.0
+    };
+    window.set_crop_preview_page_index(preview_idx as i32);
+    window.set_crop_page_width(pw);
+    window.set_crop_page_height(ph);
+}
+
+pub(crate) fn update_crop_preview_metrics(window: &AppWindow, app: &AppState, range: &str) -> u32 {
+    let total = app.page_count();
+    let preview_idx = selected_tool_pages(range, total)
+        .into_iter()
+        .next()
+        .map(|p| p.saturating_sub(1))
+        .unwrap_or_else(|| {
+            if total > 0 {
+                app.current_page.min(total - 1)
+            } else {
+                0
+            }
+        });
+    update_crop_preview_page_dimensions(window, app, preview_idx);
+    preview_idx
+}
+
+pub(crate) fn reset_crop_preview(app: &mut AppState, window: &AppWindow) {
+    app.tools.crop_preview.reset();
+    window.set_crop_preview_has_image(false);
+    window.set_crop_preview_image(Image::default());
+}
+
+pub(crate) fn request_crop_preview_render(
+    app: &mut AppState,
+    scheduler: &RenderScheduler,
+    window: &AppWindow,
+    page_index: u32,
+) {
+    if !window.get_tools_open() || window.get_current_tool() != 5 || app.page_count() == 0 {
+        reset_crop_preview(app, window);
+        return;
+    }
+    if !tools_source_matches_active_document(app) {
+        reset_crop_preview(app, window);
+        return;
+    }
+    let Some(document_id) = app.active_document() else {
+        reset_crop_preview(app, window);
+        return;
+    };
+    let target_page = page_index.min(app.page_count().saturating_sub(1));
+    let page = PageIndex::from_raw(target_page);
+    if app.tools.crop_preview.active
+        && app.tools.crop_preview.document_id == Some(document_id)
+        && app.tools.crop_preview.generation == app.generation
+        && app.tools.crop_preview.page_index == page
+        && ((window.get_crop_preview_has_image() && app.tools.crop_preview.pending.is_none())
+            || app.tools.crop_preview.pending.is_some())
+    {
+        return;
+    }
+    let dimensions = app
+        .page_dimensions
+        .get(target_page as usize)
+        .copied()
+        .unwrap_or(app.first_page_dimensions);
+    let (target_width, target_height) = crop_preview_dimensions(dimensions);
+    if app.status.first_page_ready && app.rotation == barepdf_core::Rotation::Degrees0 {
+        if let Some(cached) = app
+            .page_images
+            .get(document_id, target_page, RenderKind::Page)
+        {
+            let size = cached.size();
+            if size.width >= target_width && size.height >= target_height {
+                app.tools
+                    .crop_preview
+                    .open(document_id, app.generation, page);
+                window.set_crop_preview_image(cached);
+                window.set_crop_preview_has_image(true);
+                return;
+            }
+        }
+    }
+    let request_id = next_crop_preview_request_id();
+    app.tools
+        .crop_preview
+        .open(document_id, app.generation, page);
+    app.tools.crop_preview.expect_render(request_id, page);
+    window.set_crop_preview_has_image(false);
+    window.set_crop_preview_image(Image::default());
+    let command = RenderCommand::RenderPage(RenderJob {
+        request_id,
+        generation: app.generation,
+        document_id,
+        page_index: page,
+        target_width,
+        target_height,
+        rotation: barepdf_core::Rotation::Degrees0,
+        priority: Priority::Visible,
+        kind: RenderKind::Page,
+    });
+    if !send_render_command(app, scheduler, command)
+        && app
+            .tools
+            .crop_preview
+            .pending
+            .is_some_and(|pending| pending.request_id == request_id)
+    {
+        app.tools.crop_preview.pending = None;
+    }
+}
+
+pub(crate) fn requeue_crop_preview_for_generation(
+    app: &mut AppState,
+    scheduler: &RenderScheduler,
+    window: &AppWindow,
+) {
+    if !window.get_tools_open() || window.get_current_tool() != 5 {
+        if app.tools.crop_preview.active || window.get_crop_preview_has_image() {
+            reset_crop_preview(app, window);
+        }
+        return;
+    }
+    let active_doc = app.active_document();
+    if active_doc.is_none() || !tools_source_matches_active_document(app) {
+        reset_crop_preview(app, window);
+        return;
+    }
+    if app.tools.crop_preview.active && app.tools.crop_preview.document_id != active_doc {
+        reset_crop_preview(app, window);
+        let range = window.get_tools_page_range().to_string();
+        let preview_idx = update_crop_preview_metrics(window, app, &range);
+        request_crop_preview_render(app, scheduler, window, preview_idx);
+        return;
+    }
+    if app.tools.crop_preview.active {
+        app.tools.crop_preview.generation = app.generation;
+        if app.tools.crop_preview.pending.is_some()
+            || (!window.get_crop_preview_has_image() && !app.tools.crop_preview.failed)
+        {
+            app.tools.crop_preview.pending = None;
+            let page_idx = app.tools.crop_preview.page_index.get();
+            request_crop_preview_render(app, scheduler, window, page_idx);
+        }
+    }
+}
+
+pub(crate) fn sync_crop_preview_after_source_change(
+    app: &mut AppState,
+    scheduler: &RenderScheduler,
+    window: &AppWindow,
+) {
+    if window.get_tools_open()
+        && window.get_current_tool() == 5
+        && tools_source_matches_active_document(app)
+        && app.active_document().is_some()
+    {
+        if !app.tools.crop_preview.active {
+            let preview_idx = window.get_crop_preview_page_index().max(0) as u32;
+            request_crop_preview_render(app, scheduler, window, preview_idx);
+        }
+    } else {
+        reset_crop_preview(app, window);
+    }
+}
+
+fn requeue_visible_tool_thumbnails_for_generation(
+    app: &mut AppState,
+    scheduler: &RenderScheduler,
+    window: &AppWindow,
+) {
+    if !window.get_tools_open() || !(1..=6).contains(&window.get_current_tool()) {
+        return;
+    }
+    let first_visible = window.get_tool_thumbnail_first_visible().max(0) as u32;
+    let visible_count = window.get_tool_thumbnail_visible_count().max(0) as u32;
+    if visible_count > 0 {
+        request_visible_tool_thumbnails(app, scheduler, first_visible, visible_count);
+    }
+}
+
+fn ensure_missing_thumbnails_queued(
+    app: &mut AppState,
+    scheduler: &RenderScheduler,
+    window: &AppWindow,
+    now: Instant,
+) {
+    let Some(document_id) = app.active_document() else {
+        return;
+    };
+    let page_count = app.page_count();
+    if page_count == 0 {
+        return;
+    }
+    let max_page = page_count.saturating_sub(1);
+    let mut seen = HashSet::new();
+    let mut try_queue_range = |app: &mut AppState, range: Option<(u32, u32)>| {
+        let Some((start, end)) = range else {
+            return;
+        };
+        let start = start.min(max_page);
+        let end = end.min(max_page);
+        if start > end {
+            return;
+        }
+        for index in start..=end {
+            if !seen.insert(index) {
+                continue;
+            }
+            if app
+                .thumbnail_images
+                .contains_key(document_id, index, RenderKind::Thumbnail)
+                || app.failed_thumbnails.contains(&(document_id, index))
+            {
+                continue;
+            }
+            if let Some(attempt) = app.thumbnail_attempts.get(&(document_id, index)) {
+                if attempt.attempts >= MAX_THUMBNAIL_RETRY_ATTEMPTS
+                    || now.saturating_duration_since(attempt.last_attempt)
+                        < THUMBNAIL_RETRY_COOLDOWN
+                {
+                    continue;
+                }
+            }
+            queue_thumbnail_render_at(app, scheduler, document_id, index, now);
+        }
+    };
+
+    if window.get_tools_open() && (1..=6).contains(&window.get_current_tool()) {
+        try_queue_range(app, app.tools.tool_thumbnail_window);
+    }
+    if window.get_sidebar_visible() && window.get_sidebar_tab() == 0 && app.status.first_page_ready
+    {
+        try_queue_range(app, app.tools.sidebar_thumbnail_window);
+    }
+}
+
+fn evict_thumbnails_outside_active_windows(app: &mut AppState, document_id: DocumentId) {
+    let mut keep_ranges = Vec::with_capacity(5);
+    if let Some(sidebar) = app.tools.sidebar_thumbnail_window {
+        keep_ranges.push(sidebar);
+    }
+    if let Some(tools) = app.tools.tool_thumbnail_window {
+        keep_ranges.push(tools);
+    }
+    if keep_ranges.is_empty() {
+        return;
+    }
+    keep_ranges.push((app.current_page, app.current_page));
+    if let Some(prev) = app.previous_page {
+        keep_ranges.push((prev, prev));
+    }
+    if app.tools.crop_preview.active && app.tools.crop_preview.document_id == Some(document_id) {
+        let crop_page = app.tools.crop_preview.page_index.get();
+        keep_ranges.push((crop_page, crop_page));
+    }
+    app.thumbnail_images
+        .evict_outside_windows(document_id, &keep_ranges);
+}
+
+pub(crate) fn queue_thumbnail_render(
+    app: &mut AppState,
+    scheduler: &RenderScheduler,
+    document_id: DocumentId,
+    index: u32,
+) {
+    queue_thumbnail_render_at(app, scheduler, document_id, index, Instant::now());
+}
+
+fn queue_thumbnail_render_at(
+    app: &mut AppState,
+    scheduler: &RenderScheduler,
+    document_id: DocumentId,
+    index: u32,
+    now: Instant,
+) {
+    if app
+        .thumbnail_images
+        .contains_key(document_id, index, RenderKind::Thumbnail)
+        || app.failed_thumbnails.contains(&(document_id, index))
+    {
+        return;
+    }
+    let (target_width, target_height) = thumbnail_target_pixel_size(
+        app.page_dimensions
+            .get(index as usize)
+            .copied()
+            .unwrap_or(app.first_page_dimensions),
+        app.scale_factor,
+    );
+    let request_id = RequestId::new(unique_id());
+    let sent = send_render_command(
+        app,
+        scheduler,
+        RenderCommand::RenderPage(RenderJob {
+            request_id,
+            generation: app.generation,
+            document_id,
+            page_index: PageIndex::from_raw(index),
+            target_width,
+            target_height,
+            rotation: app.rotation,
+            priority: Priority::Thumbnail,
+            kind: RenderKind::Thumbnail,
+        }),
+    );
+    let entry = app
+        .thumbnail_attempts
+        .entry((document_id, index))
+        .or_insert(ThumbnailAttempt {
+            last_attempt: now,
+            attempts: 0,
+        });
+    entry.last_attempt = now;
+    entry.attempts = entry.attempts.saturating_add(1);
+    if sent {
+        app.thumbnail_request_pages
+            .insert(request_id, (app.generation, document_id, index));
+    }
+}
+
 pub(crate) fn request_visible_thumbnails(
     app: &mut AppState,
     scheduler: &RenderScheduler,
     window: &AppWindow,
 ) {
-    if !app.status.first_page_ready
-        || !window.get_sidebar_visible()
-        || window.get_sidebar_tab() != 0
-        || app.page_count() == 0
-    {
+    let sidebar_active =
+        window.get_sidebar_visible() && window.get_sidebar_tab() == 0 && app.page_count() > 0;
+    if !sidebar_active {
+        app.tools.sidebar_thumbnail_window = None;
+        return;
+    }
+    let page_indices = thumbnail_render_window(
+        app.page_count(),
+        window.get_thumbnail_scroll_y(),
+        window.get_sidebar_viewport_height(),
+    );
+    if page_indices.is_empty() {
+        app.tools.sidebar_thumbnail_window = None;
+        return;
+    }
+    app.tools.sidebar_thumbnail_window =
+        Some((page_indices.start, page_indices.end.saturating_sub(1)));
+    if !app.status.first_page_ready {
         return;
     }
     let Some(document_id) = app.active_document() else {
         return;
     };
-    let page_indices = thumbnail_render_window(
-        app.page_count(),
-        window.get_thumbnail_scroll_y(),
-        window.get_thumbnail_viewport_height(),
-    );
-    if !page_indices.is_empty() {
-        app.thumbnail_images.evict_outside_window(
-            document_id,
-            page_indices.start,
-            page_indices.end.saturating_sub(1),
-        );
-    }
+    evict_thumbnails_outside_active_windows(app, document_id);
     for index in page_indices {
-        if app
-            .thumbnail_images
-            .contains_key(document_id, index, RenderKind::Thumbnail)
-        {
-            continue;
-        }
-        let (width, height) = app
-            .page_dimensions
-            .get(index as usize)
-            .copied()
-            .unwrap_or(app.first_page_dimensions);
-        let target_width = (140.0 * app.scale_factor).round() as u32;
-        let target_height = (target_width as f32 * height / width.max(1.0)).round() as u32;
-        send_render_command(
-            app,
-            scheduler,
-            RenderCommand::RenderPage(RenderJob {
-                request_id: RequestId::new(unique_id()),
-                generation: app.generation,
-                document_id,
-                page_index: PageIndex::from_raw(index),
-                target_width: target_width.clamp(1, 512),
-                target_height: target_height.clamp(1, 768),
-                rotation: app.rotation,
-                priority: Priority::Thumbnail,
-                kind: RenderKind::Thumbnail,
-            }),
-        );
+        queue_thumbnail_render(app, scheduler, document_id, index);
+    }
+}
+
+pub(crate) fn request_visible_tool_thumbnails(
+    app: &mut AppState,
+    scheduler: &RenderScheduler,
+    first_visible: u32,
+    visible_count: u32,
+) {
+    let page_count = app.page_count();
+    if page_count == 0 || visible_count == 0 {
+        app.tools.tool_thumbnail_window = None;
+        return;
+    }
+    let Some(document_id) = app.active_document() else {
+        app.tools.tool_thumbnail_window = None;
+        return;
+    };
+    let max_page = page_count.saturating_sub(1);
+    let clamped_first = first_visible.min(max_page);
+    let visible_end = clamped_first
+        .saturating_add(visible_count.saturating_sub(1))
+        .min(max_page);
+    let prefetch = if visible_count <= 1 { 1 } else { 4 };
+    let start = clamped_first.saturating_sub(prefetch);
+    let end = visible_end.saturating_add(prefetch).min(max_page);
+    app.tools.tool_thumbnail_window = Some((start, end));
+
+    evict_thumbnails_outside_active_windows(app, document_id);
+
+    for index in clamped_first..=visible_end {
+        queue_thumbnail_render(app, scheduler, document_id, index);
+    }
+    for index in start..clamped_first {
+        queue_thumbnail_render(app, scheduler, document_id, index);
+    }
+    for index in visible_end.saturating_add(1)..=end {
+        queue_thumbnail_render(app, scheduler, document_id, index);
     }
 }
 
@@ -2948,6 +3575,544 @@ mod tests {
             );
             assert!(state.borrow().pending_document_password(doc4).is_none());
             assert!(state.borrow().document_password(doc4).is_none());
+        });
+    }
+
+    #[test]
+    fn viewport_sample_skips_minimized_and_zero_sized_frames() {
+        let mut app = AppState::new(UserPreferences::default());
+        app.viewport_width = 1280;
+        app.viewport_height = 860;
+        let now = Instant::now();
+
+        let minimized = ViewportSample {
+            minimized: true,
+            raw_window_width: 1280,
+            raw_window_height: 860,
+            raw_viewport_width: 1020.0,
+            raw_viewport_height: 780.0,
+            scale_factor: 1.0,
+        };
+        assert!(!update_viewport_from_sample(&mut app, minimized, now));
+        assert_eq!(app.viewport_width, 1280);
+        assert_eq!(app.viewport_height, 860);
+        assert_eq!(app.resize_changed_at, None);
+
+        let zero_window = ViewportSample {
+            minimized: false,
+            raw_window_width: 0,
+            raw_window_height: 0,
+            raw_viewport_width: 240.0,
+            raw_viewport_height: 240.0,
+            scale_factor: 1.0,
+        };
+        assert!(!update_viewport_from_sample(&mut app, zero_window, now));
+        assert_eq!(app.viewport_width, 1280);
+        assert_eq!(app.viewport_height, 860);
+        assert_eq!(app.resize_changed_at, None);
+
+        let zero_viewport = ViewportSample {
+            minimized: false,
+            raw_window_width: 800,
+            raw_window_height: 80,
+            raw_viewport_width: 540.0,
+            raw_viewport_height: 0.0,
+            scale_factor: 1.0,
+        };
+        assert!(!update_viewport_from_sample(&mut app, zero_viewport, now));
+        assert_eq!(app.viewport_height, 860);
+        assert_eq!(app.resize_changed_at, None);
+
+        let restored = ViewportSample {
+            minimized: false,
+            raw_window_width: 1100,
+            raw_window_height: 760,
+            raw_viewport_width: 1100.0,
+            raw_viewport_height: 680.0,
+            scale_factor: 1.0,
+        };
+        assert!(update_viewport_from_sample(&mut app, restored, now));
+        assert_eq!(app.viewport_width, 1100);
+        assert_eq!(app.viewport_height, 680);
+        assert_eq!(app.resize_changed_at, Some(now));
+    }
+
+    #[test]
+    fn delayed_resize_invalidate_layout_uses_prior_layout_viewport_height_for_anchor() {
+        use barepdf_core::{PageCount, PageIndex, PdfError, RawBitmap, Rotation};
+        use barepdf_pdf::{OutlineNode, PdfBackend, PdfDocument, TextSpan};
+
+        struct MockDoc;
+        impl PdfDocument for MockDoc {
+            fn page_count(&self) -> Result<PageCount, PdfError> {
+                Ok(PageCount::new(10).expect("10 pages"))
+            }
+            fn page_dimensions(&self, _page_index: PageIndex) -> Result<(f32, f32), PdfError> {
+                Ok((612.0, 792.0))
+            }
+            fn render_page(
+                &self,
+                _page_index: PageIndex,
+                _target_width: u32,
+                _target_height: u32,
+                _rotation: Rotation,
+            ) -> Result<RawBitmap, PdfError> {
+                RawBitmap::new(1, 1, vec![0, 0, 0, 255])
+                    .map_err(|e| PdfError::InvalidPdfReason(e.to_string()))
+            }
+            fn extract_text(&self, _page_index: PageIndex) -> Result<String, PdfError> {
+                Ok(String::new())
+            }
+            fn extract_text_spans(
+                &self,
+                _page_index: PageIndex,
+            ) -> Result<Vec<TextSpan>, PdfError> {
+                Ok(Vec::new())
+            }
+            fn get_page_text_geometry(
+                &self,
+                page_index: PageIndex,
+            ) -> Result<barepdf_core::PageTextGeometry, PdfError> {
+                Ok(barepdf_core::PageTextGeometry {
+                    page_index,
+                    glyphs: Vec::new(),
+                    links: Vec::new(),
+                })
+            }
+            fn get_outline(&self) -> Result<Vec<OutlineNode>, PdfError> {
+                Ok(Vec::new())
+            }
+        }
+
+        struct MockBackend;
+        impl PdfBackend for MockBackend {
+            fn open_path(
+                &self,
+                _path: &std::path::Path,
+                _password: Option<&str>,
+            ) -> Result<Box<dyn PdfDocument>, PdfError> {
+                Ok(Box::new(MockDoc))
+            }
+            fn open_bytes(
+                &self,
+                _bytes: Vec<u8>,
+                _password: Option<&str>,
+            ) -> Result<Box<dyn PdfDocument>, PdfError> {
+                Ok(Box::new(MockDoc))
+            }
+        }
+
+        crate::presentation::test_support::run_on_ui_thread(|| {
+            let mut app = AppState::new(UserPreferences::default());
+            let doc_id = DocumentId::new(91);
+            DocumentController::begin_open(
+                &mut app.application,
+                doc_id,
+                PathBuf::from("anchor.pdf"),
+                Instant::now(),
+            );
+            let _ = DocumentController::opened(&mut app.application, doc_id, 10, 10_000);
+            app.viewing_mode = ViewingMode::ContinuousVertical;
+            app.zoom_mode = ZoomMode::FitPage;
+            app.first_page_dimensions = (612.0, 792.0);
+            app.page_dimensions = Arc::new(vec![(612.0, 792.0); 10]);
+            app.viewport_width = 240;
+            app.viewport_height = 240;
+            ensure_layout(&mut app);
+            assert_eq!(app.layout_viewport_height, 240);
+
+            let window = AppWindow::new().expect("window");
+            let scheduler =
+                RenderScheduler::spawn(MockBackend, barepdf_core::MemoryBudget::default());
+
+            // Delayed resize: viewport changes 100ms before invalidate_layout_and_render runs.
+            // `app.layout` still corresponds to `layout_viewport_height == 240`.
+            window.set_current_scroll_y(0.0);
+            app.viewport_width = 1280;
+            app.viewport_height = 900;
+            assert_eq!(app.layout_viewport_height, 240);
+
+            invalidate_layout_and_render(&mut app, &scheduler, &window, true);
+
+            assert_eq!(app.layout_viewport_height, 900);
+            let primary = app
+                .layout
+                .primary_page((-window.get_current_scroll_y()).max(0.0), 900.0);
+            assert_eq!(
+                primary,
+                PageIndex::zero(),
+                "delayed resize from compact layout must remain anchored on page 0"
+            );
+
+            // Mid-document page 4 also stays anchored when shrinking back and restoring.
+            let page4_mid = app.layout.pages[4].y_offset + app.layout.pages[4].height as f32 * 0.4;
+            window.set_current_scroll_y(-page4_mid);
+            app.viewport_width = 240;
+            app.viewport_height = 240;
+            invalidate_layout_and_render(&mut app, &scheduler, &window, true);
+            assert_eq!(app.layout_viewport_height, 240);
+            assert_eq!(
+                app.layout
+                    .primary_page((-window.get_current_scroll_y()).max(0.0), 240.0),
+                PageIndex::from_raw(4)
+            );
+
+            app.viewport_width = 1280;
+            app.viewport_height = 900;
+            invalidate_layout_and_render(&mut app, &scheduler, &window, true);
+            assert_eq!(app.layout_viewport_height, 900);
+            assert_eq!(
+                app.layout
+                    .primary_page((-window.get_current_scroll_y()).max(0.0), 900.0),
+                PageIndex::from_raw(4)
+            );
+
+            let _ = scheduler.shutdown();
+        });
+    }
+
+    #[test]
+    fn tool_and_sidebar_thumbnail_windows_do_not_evict_each_other() {
+        use barepdf_core::{PageCount, PageIndex, PdfError, RawBitmap, Rotation};
+        use barepdf_pdf::{OutlineNode, PdfBackend, PdfDocument, TextSpan};
+
+        struct MockDoc;
+        impl PdfDocument for MockDoc {
+            fn page_count(&self) -> Result<PageCount, PdfError> {
+                Ok(PageCount::new(200).expect("200 pages"))
+            }
+            fn page_dimensions(&self, _page_index: PageIndex) -> Result<(f32, f32), PdfError> {
+                Ok((600.0, 800.0))
+            }
+            fn render_page(
+                &self,
+                _page_index: PageIndex,
+                _target_width: u32,
+                _target_height: u32,
+                _rotation: Rotation,
+            ) -> Result<RawBitmap, PdfError> {
+                RawBitmap::new(1, 1, vec![0, 0, 0, 255])
+                    .map_err(|e| PdfError::InvalidPdfReason(e.to_string()))
+            }
+            fn extract_text(&self, _page_index: PageIndex) -> Result<String, PdfError> {
+                Ok(String::new())
+            }
+            fn extract_text_spans(
+                &self,
+                _page_index: PageIndex,
+            ) -> Result<Vec<TextSpan>, PdfError> {
+                Ok(Vec::new())
+            }
+            fn get_page_text_geometry(
+                &self,
+                page_index: PageIndex,
+            ) -> Result<barepdf_core::PageTextGeometry, PdfError> {
+                Ok(barepdf_core::PageTextGeometry {
+                    page_index,
+                    glyphs: Vec::new(),
+                    links: Vec::new(),
+                })
+            }
+            fn get_outline(&self) -> Result<Vec<OutlineNode>, PdfError> {
+                Ok(Vec::new())
+            }
+        }
+
+        struct MockBackend;
+        impl PdfBackend for MockBackend {
+            fn open_path(
+                &self,
+                _path: &std::path::Path,
+                _password: Option<&str>,
+            ) -> Result<Box<dyn PdfDocument>, PdfError> {
+                Ok(Box::new(MockDoc))
+            }
+            fn open_bytes(
+                &self,
+                _bytes: Vec<u8>,
+                _password: Option<&str>,
+            ) -> Result<Box<dyn PdfDocument>, PdfError> {
+                Ok(Box::new(MockDoc))
+            }
+        }
+
+        let mut app = AppState::new(UserPreferences::default());
+        let doc_id = DocumentId::new(55);
+        DocumentController::begin_open(
+            &mut app.application,
+            doc_id,
+            PathBuf::from("big.pdf"),
+            Instant::now(),
+        );
+        let _ = DocumentController::opened(&mut app.application, doc_id, 200, 10_000);
+        app.first_page_dimensions = (600.0, 800.0);
+        app.page_dimensions = Arc::new(vec![(600.0, 800.0); 200]);
+        app.tools.sidebar_thumbnail_window = Some((0, 5));
+        for page in 0..=5 {
+            app.thumbnail_images
+                .insert(doc_id, page, RenderKind::Thumbnail, Image::default(), 64);
+        }
+
+        let scheduler = RenderScheduler::spawn(MockBackend, barepdf_core::MemoryBudget::default());
+
+        // Grid scroll in PDF Tools at pages 146..154 preserves sidebar 0..=5.
+        request_visible_tool_thumbnails(&mut app, &scheduler, 146, 8);
+        assert_eq!(app.tools.tool_thumbnail_window, Some((142, 157)));
+        for page in 0..=5 {
+            assert!(
+                app.thumbnail_images
+                    .contains_key(doc_id, page, RenderKind::Thumbnail),
+                "sidebar thumbnail {page} should remain cached"
+            );
+        }
+
+        // Single-page Crop preview request (visible_count == 1) updates window cleanly.
+        request_visible_tool_thumbnails(&mut app, &scheduler, 100, 1);
+        assert_eq!(app.tools.tool_thumbnail_window, Some((99, 101)));
+        for page in 0..=5 {
+            assert!(
+                app.thumbnail_images
+                    .contains_key(doc_id, page, RenderKind::Thumbnail),
+                "sidebar thumbnail {page} should remain cached during crop preview"
+            );
+        }
+
+        let _ = scheduler.shutdown();
+    }
+
+    #[test]
+    fn evict_thumbnails_outside_active_windows_preserves_current_and_previous_page() {
+        let mut app = AppState::new(UserPreferences::default());
+        let doc_id = DocumentId::new(56);
+        DocumentController::begin_open(
+            &mut app.application,
+            doc_id,
+            PathBuf::from("keep-selected.pdf"),
+            Instant::now(),
+        );
+        let _ = DocumentController::opened(&mut app.application, doc_id, 40, 10_000);
+        app.current_page = 2;
+        app.previous_page = Some(5);
+        app.tools.sidebar_thumbnail_window = Some((20, 25));
+        app.tools.tool_thumbnail_window = None;
+
+        for page in 0..=30 {
+            app.thumbnail_images
+                .insert(doc_id, page, RenderKind::Thumbnail, Image::default(), 64);
+        }
+
+        evict_thumbnails_outside_active_windows(&mut app, doc_id);
+
+        assert!(app
+            .thumbnail_images
+            .contains_key(doc_id, 2, RenderKind::Thumbnail));
+        assert!(app
+            .thumbnail_images
+            .contains_key(doc_id, 5, RenderKind::Thumbnail));
+        for page in 20..=25 {
+            assert!(app
+                .thumbnail_images
+                .contains_key(doc_id, page, RenderKind::Thumbnail));
+        }
+        assert!(!app
+            .thumbnail_images
+            .contains_key(doc_id, 0, RenderKind::Thumbnail));
+        assert!(!app
+            .thumbnail_images
+            .contains_key(doc_id, 10, RenderKind::Thumbnail));
+    }
+
+    #[test]
+    fn apply_fetched_page_dimensions_keeps_cache_on_subpixel_diff_and_row_bitmap_on_resize() {
+        use slint::Model;
+        crate::presentation::test_support::run_on_ui_thread(|| {
+            let mut app = AppState::new(UserPreferences::default());
+            let doc_id = DocumentId::new(57);
+            DocumentController::begin_open(
+                &mut app.application,
+                doc_id,
+                PathBuf::from("dims.pdf"),
+                Instant::now(),
+            );
+            let _ = DocumentController::opened(&mut app.application, doc_id, 2, 10_000);
+            app.first_page_dimensions = (600.0, 800.0);
+            app.page_dimensions = Arc::new(vec![(600.0, 800.0), (600.0, 800.0)]);
+
+            let mut buf = SharedPixelBuffer::<Rgba8Pixel>::new(2, 2);
+            buf.make_mut_bytes().fill(220);
+            app.thumbnail_images.insert(
+                doc_id,
+                0,
+                RenderKind::Thumbnail,
+                Image::from_rgba8(buf),
+                16,
+            );
+
+            let window = barepdf_ui::AppWindow::new().expect("slint app window");
+            refresh_thumbnail_model(&mut app, &window);
+
+            // Subpixel float difference that rounds to identical thumbnail pixels keeps cached entry.
+            apply_fetched_page_dimensions(&mut app, &window, doc_id, 0, &[(600.01, 800.01)]);
+            assert!(app
+                .thumbnail_images
+                .contains_key(doc_id, 0, RenderKind::Thumbnail));
+
+            // Significant aspect-ratio change clears stale cache for re-render,
+            // yet existing UI row keeps its bitmap until the new bitmap arrives.
+            apply_fetched_page_dimensions(&mut app, &window, doc_id, 0, &[(1200.0, 600.0)]);
+            assert!(!app
+                .thumbnail_images
+                .contains_key(doc_id, 0, RenderKind::Thumbnail));
+            let row = window.get_thumbnail_items().row_data(0).unwrap();
+            assert!(row.has_bitmap);
+            assert_eq!(row.bitmap.size().width, 2);
+        });
+    }
+
+    #[test]
+    fn process_view_changes_tracks_tool_scroll_and_crop_preview_avoids_page_cache() {
+        use barepdf_core::{PageCount, PageIndex, PdfError, RawBitmap, Rotation};
+        use barepdf_pdf::{OutlineNode, PdfBackend, PdfDocument, TextSpan};
+
+        struct MockDoc;
+        impl PdfDocument for MockDoc {
+            fn page_count(&self) -> Result<PageCount, PdfError> {
+                Ok(PageCount::new(20).expect("20 pages"))
+            }
+            fn page_dimensions(&self, _page_index: PageIndex) -> Result<(f32, f32), PdfError> {
+                Ok((600.0, 800.0))
+            }
+            fn render_page(
+                &self,
+                _page_index: PageIndex,
+                _target_width: u32,
+                _target_height: u32,
+                _rotation: Rotation,
+            ) -> Result<RawBitmap, PdfError> {
+                RawBitmap::new(1, 1, vec![0, 0, 0, 255])
+                    .map_err(|e| PdfError::InvalidPdfReason(e.to_string()))
+            }
+            fn extract_text(&self, _page_index: PageIndex) -> Result<String, PdfError> {
+                Ok(String::new())
+            }
+            fn extract_text_spans(
+                &self,
+                _page_index: PageIndex,
+            ) -> Result<Vec<TextSpan>, PdfError> {
+                Ok(Vec::new())
+            }
+            fn get_page_text_geometry(
+                &self,
+                page_index: PageIndex,
+            ) -> Result<barepdf_core::PageTextGeometry, PdfError> {
+                Ok(barepdf_core::PageTextGeometry {
+                    page_index,
+                    glyphs: Vec::new(),
+                    links: Vec::new(),
+                })
+            }
+            fn get_outline(&self) -> Result<Vec<OutlineNode>, PdfError> {
+                Ok(Vec::new())
+            }
+        }
+
+        struct MockBackend;
+        impl PdfBackend for MockBackend {
+            fn open_path(
+                &self,
+                _path: &std::path::Path,
+                _password: Option<&str>,
+            ) -> Result<Box<dyn PdfDocument>, PdfError> {
+                Ok(Box::new(MockDoc))
+            }
+            fn open_bytes(
+                &self,
+                _bytes: Vec<u8>,
+                _password: Option<&str>,
+            ) -> Result<Box<dyn PdfDocument>, PdfError> {
+                Ok(Box::new(MockDoc))
+            }
+        }
+
+        crate::presentation::test_support::run_on_ui_thread(|| {
+            let temp_dir = tempfile::tempdir().expect("tempdir");
+            let prefs_path = temp_dir.path().join("prefs.json");
+            let mut app = AppState::new(UserPreferences::default());
+            let doc_id = DocumentId::new(58);
+            DocumentController::begin_open(
+                &mut app.application,
+                doc_id,
+                PathBuf::from("crop-tools.pdf"),
+                Instant::now(),
+            );
+            let _ = DocumentController::opened(&mut app.application, doc_id, 20, 10_000);
+            app.first_page_dimensions = (600.0, 800.0);
+            app.page_dimensions = Arc::new(vec![(600.0, 800.0); 20]);
+
+            let window = barepdf_ui::AppWindow::new().expect("slint app window");
+            window.set_tools_open(true);
+            window.set_current_tool(5);
+            window.set_tool_thumbnail_first_visible(8);
+            window.set_tool_thumbnail_visible_count(6);
+            window.set_tool_thumbnail_scroll_y(420.0);
+
+            let scheduler =
+                RenderScheduler::spawn(MockBackend, barepdf_core::MemoryBudget::default());
+            let state = Rc::new(RefCell::new(app));
+
+            process_view_changes(&window, &state, &scheduler);
+            {
+                let mut app_guard = state.borrow_mut();
+                assert_eq!(app_guard.tools.last_tool_thumbnail_scroll_y, 420.0);
+                assert_eq!(app_guard.tools.last_tool_thumbnail_visible, Some((8, 6)));
+                assert_eq!(app_guard.tools.tool_thumbnail_window, Some((4, 17)));
+
+                request_crop_preview_render(&mut app_guard, &scheduler, &window, 3);
+                assert!(app_guard.tools.crop_preview.active);
+            }
+
+            let (req_id, generation) = {
+                let app_guard = state.borrow();
+                let pending = app_guard
+                    .tools
+                    .crop_preview
+                    .pending
+                    .expect("crop preview render should be pending");
+                assert_ne!(
+                    pending.request_id.get()
+                        & crate::presentation::state::CROP_PREVIEW_REQUEST_MASK,
+                    0
+                );
+                (pending.request_id, app_guard.generation)
+            };
+
+            let bitmap = Arc::new(RawBitmap::new(2, 2, vec![255; 16]).expect("2x2 bitmap"));
+            handle_render_event(
+                RenderEvent::PageRendered {
+                    request_id: req_id,
+                    generation,
+                    document_id: doc_id,
+                    page_index: PageIndex::from_raw(3),
+                    kind: RenderKind::Page,
+                    bitmap,
+                },
+                &window,
+                &state,
+                &scheduler,
+                &prefs_path,
+            );
+
+            assert!(window.get_crop_preview_has_image());
+            assert_eq!(window.get_crop_preview_image().size().width, 2);
+            assert!(
+                !state
+                    .borrow()
+                    .page_images
+                    .contains_key(doc_id, 3, RenderKind::Page),
+                "crop preview render must not pollute main page cache"
+            );
+
+            let _ = scheduler.shutdown();
         });
     }
 }

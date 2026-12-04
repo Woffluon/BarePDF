@@ -9,6 +9,7 @@ use barepdf_render::{RenderCommand, RenderScheduler};
 use barepdf_ui::AppWindow;
 use slint::{ComponentHandle, SharedString};
 use std::cell::RefCell;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -16,10 +17,10 @@ use std::time::{Duration, Instant};
 use super::super::models::refresh_page_model;
 use super::super::state::AppState;
 use super::super::ui::{
-    invalidate_layout_and_render, navigate_to_page, navigate_to_page_inner, pointer_to_pdf,
-    render_visible_pages, request_visible_thumbnails, save_zoom_preference, send_render_command,
-    sync_effective_zoom, update_zoom_ui, validated_page_input, view_mode_index, view_mode_label,
-    zoom_mode_index, zoom_percentage,
+    begin_open, invalidate_layout_and_render, is_pdf_path, navigate_to_page,
+    navigate_to_page_inner, pointer_to_pdf, render_visible_pages, request_visible_thumbnails,
+    save_zoom_preference, send_render_command, sync_effective_zoom, update_zoom_ui,
+    validated_page_input, view_mode_index, view_mode_label, zoom_mode_index, zoom_percentage,
 };
 
 pub(super) fn connect_navigation_callbacks(
@@ -317,17 +318,10 @@ pub(super) fn connect_view_callbacks(
     window.on_request_toggle_fullscreen(move || {
         if let Some(window) = weak.upgrade() {
             let mut app = state_fullscreen.borrow_mut();
-            if app.window_mode == WindowMode::Presentation {
-                app.window_mode = WindowMode::Normal;
-                window.set_window_mode(0);
-                window.window().set_fullscreen(false);
-            } else {
-                let new_mode = app.request_toggle_fullscreen();
-                let enabled = new_mode == WindowMode::FullScreen;
-                window.set_window_mode(if enabled { 1 } else { 0 });
-                window.window().set_fullscreen(enabled);
-            }
-            super::super::window_chrome::sync_window_maximized(&window);
+            let new_mode = app.request_toggle_fullscreen();
+            let enabled = new_mode == WindowMode::FullScreen;
+            window.set_window_mode(if enabled { 1 } else { 0 });
+            super::super::window_chrome::apply_fullscreen_state(&window, &mut app, enabled);
             window.invoke_focus_main();
         }
     });
@@ -340,8 +334,7 @@ pub(super) fn connect_view_callbacks(
             let mut app = state_presentation.borrow_mut();
             if app.request_presentation_mode() {
                 window.set_window_mode(2);
-                window.window().set_fullscreen(true);
-                super::super::window_chrome::sync_window_maximized(&window);
+                super::super::window_chrome::apply_fullscreen_state(&window, &mut app, true);
                 app.generation = scheduler_presentation.bump_generation();
                 render_visible_pages(&mut app, &scheduler_presentation, &window);
             }
@@ -356,8 +349,7 @@ pub(super) fn connect_view_callbacks(
             let mut app = state_exit.borrow_mut();
             if app.request_exit_special_mode() {
                 window.set_window_mode(0);
-                window.window().set_fullscreen(false);
-                super::super::window_chrome::sync_window_maximized(&window);
+                super::super::window_chrome::apply_fullscreen_state(&window, &mut app, false);
             }
             window.invoke_focus_main();
         }
@@ -371,6 +363,7 @@ pub(super) fn connect_selection_callbacks(
     clipboard: Arc<WindowsClipboard>,
 ) {
     let state_copy = state.clone();
+    let clipboard_copy = Arc::clone(&clipboard);
     window.on_request_copy(move || {
         let app = state_copy.borrow();
         if let (Some(selection), Some(document)) = (app.selection, app.active_document()) {
@@ -379,9 +372,41 @@ pub(super) fn connect_selection_callbacks(
                 geometries.iter().map(AsRef::as_ref).collect();
             let text = SelectionEngine::get_selected_text_in_page_order(&selection, &geom_refs);
             if !text.is_empty() {
-                if let Err(error) = clipboard.set_text(&text) {
+                if let Err(error) = clipboard_copy.set_text(&text) {
                     diagnostics::warn_redacted(DiagnosticEvent::ClipboardWrite, &error);
                 }
+            }
+        }
+    });
+
+    let weak = window.as_weak();
+    let state_paste = state.clone();
+    let scheduler_paste = scheduler.clone();
+    window.on_request_paste(move || {
+        let Some(window) = weak.upgrade() else {
+            return;
+        };
+        if paste_blocked_by_overlay(&window) {
+            return;
+        }
+        let Ok(raw_text) = clipboard.get_text() else {
+            return;
+        };
+        let (has_ready_document, current_page) = {
+            let app = state_paste.borrow();
+            (app.active_document().is_some(), app.current_page)
+        };
+        match classify_clipboard_paste(&raw_text, has_ready_document) {
+            ClipboardPasteAction::Ignore => {}
+            ClipboardPasteAction::OpenPdf(path) => {
+                begin_open(path, None, &state_paste, &scheduler_paste, &window);
+            }
+            ClipboardPasteAction::PrefillTextNote(text) => {
+                window.set_text_note_page_index(i32::try_from(current_page).unwrap_or(0));
+                window.set_text_note_norm_x(0.5);
+                window.set_text_note_norm_y(0.5);
+                window.set_text_note_content(SharedString::from(text));
+                window.set_text_note_dialog_open(true);
             }
         }
     });
@@ -567,4 +592,183 @@ pub(super) fn connect_selection_callbacks(
 pub(super) fn is_safe_external_link_url(url: &str) -> bool {
     let lower = url.trim().to_ascii_lowercase();
     lower.starts_with("https://") || lower.starts_with("http://") || lower.starts_with("mailto:")
+}
+
+pub(super) const MAX_PASTE_NOTE_CHARS: usize = 4000;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum ClipboardPasteAction {
+    Ignore,
+    OpenPdf(PathBuf),
+    PrefillTextNote(String),
+}
+
+fn paste_blocked_by_overlay(window: &AppWindow) -> bool {
+    window.get_tools_open()
+        || window.get_print_preview_open()
+        || window.get_settings_open()
+        || window.get_sign_modal_open()
+        || window.get_text_note_dialog_open()
+        || window.get_password_required()
+        || window.get_tool_password_prompt_open()
+        || window.get_command_palette_open()
+        || window.get_onboarding_open()
+        || window.get_unsaved_drawings_dialog_open()
+}
+
+pub(super) fn truncate_utf8_chars(text: &str, max_chars: usize) -> &str {
+    match text.char_indices().nth(max_chars) {
+        Some((byte_idx, _)) => &text[..byte_idx],
+        None => text,
+    }
+}
+
+fn strip_matching_quotes(text: &str) -> &str {
+    if text.len() >= 2
+        && ((text.starts_with('"') && text.ends_with('"'))
+            || (text.starts_with('\'') && text.ends_with('\'')))
+    {
+        &text[1..text.len() - 1]
+    } else {
+        text
+    }
+}
+
+pub(super) fn parse_clipboard_pdf_candidate(raw: &str) -> Option<PathBuf> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let unquoted = strip_matching_quotes(trimmed).trim();
+    if unquoted.is_empty() || unquoted.contains(['\r', '\n']) {
+        return None;
+    }
+    let candidate = if unquoted
+        .get(..8)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("file:///"))
+    {
+        let decoded = unquoted[8..].replace("%20", " ");
+        if cfg!(windows) {
+            decoded.replace('/', "\\")
+        } else {
+            format!("/{decoded}")
+        }
+    } else {
+        unquoted.to_owned()
+    };
+    let path = PathBuf::from(candidate);
+    is_pdf_path(&path).then_some(path)
+}
+
+pub(super) fn classify_clipboard_paste(
+    raw: &str,
+    has_ready_document: bool,
+) -> ClipboardPasteAction {
+    classify_clipboard_paste_with_exists(raw, has_ready_document, |path| path.is_file())
+}
+
+pub(super) fn classify_clipboard_paste_with_exists<F>(
+    raw: &str,
+    has_ready_document: bool,
+    file_exists: F,
+) -> ClipboardPasteAction
+where
+    F: FnOnce(&Path) -> bool,
+{
+    if let Some(path) = parse_clipboard_pdf_candidate(raw) {
+        if file_exists(&path) {
+            return ClipboardPasteAction::OpenPdf(path);
+        }
+    }
+    let trimmed = raw.trim();
+    if has_ready_document && !trimmed.is_empty() {
+        let truncated = truncate_utf8_chars(trimmed, MAX_PASTE_NOTE_CHARS).to_owned();
+        return ClipboardPasteAction::PrefillTextNote(truncated);
+    }
+    ClipboardPasteAction::Ignore
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn truncate_utf8_chars_respects_multibyte_boundaries() {
+        let sample = "ğüşöç📄".repeat(700); // 6 chars * 700 = 4200 chars, multi-byte UTF-8
+        let truncated = truncate_utf8_chars(&sample, MAX_PASTE_NOTE_CHARS);
+        assert_eq!(truncated.chars().count(), MAX_PASTE_NOTE_CHARS);
+        assert!(truncated.is_char_boundary(truncated.len()));
+
+        let short = "Merhaba dünya!";
+        assert_eq!(truncate_utf8_chars(short, MAX_PASTE_NOTE_CHARS), short);
+    }
+
+    #[test]
+    fn parse_clipboard_pdf_candidate_normalizes_quotes_and_file_uris() {
+        assert_eq!(
+            parse_clipboard_pdf_candidate("  \"C:\\docs\\report.pdf\" \r\n"),
+            Some(PathBuf::from("C:\\docs\\report.pdf"))
+        );
+        assert_eq!(
+            parse_clipboard_pdf_candidate("'C:\\docs\\book.PDF'"),
+            Some(PathBuf::from("C:\\docs\\book.PDF"))
+        );
+        let expected_uri_path = if cfg!(windows) {
+            PathBuf::from("C:\\docs\\my book.pdf")
+        } else {
+            PathBuf::from("/C:/docs/my book.pdf")
+        };
+        assert_eq!(
+            parse_clipboard_pdf_candidate("file:///C:/docs/my%20book.pdf"),
+            Some(expected_uri_path)
+        );
+        assert_eq!(parse_clipboard_pdf_candidate("C:\\docs\\notes.txt"), None);
+        assert_eq!(
+            parse_clipboard_pdf_candidate("C:\\docs\\one.pdf\nC:\\docs\\two.pdf"),
+            None
+        );
+        assert_eq!(parse_clipboard_pdf_candidate("   "), None);
+    }
+
+    #[test]
+    fn classify_clipboard_paste_routes_existing_pdf_or_prefills_note_or_ignores() {
+        // Existing PDF path opens document regardless of ready document state.
+        assert_eq!(
+            classify_clipboard_paste_with_exists("  \"C:\\book.pdf\" ", false, |_| true),
+            ClipboardPasteAction::OpenPdf(PathBuf::from("C:\\book.pdf"))
+        );
+
+        // Non-existent PDF path falls back to pre-filling note when a document is ready, or ignores when empty.
+        assert_eq!(
+            classify_clipboard_paste_with_exists("C:\\missing.pdf", false, |_| false),
+            ClipboardPasteAction::Ignore
+        );
+        assert_eq!(
+            classify_clipboard_paste_with_exists("C:\\missing.pdf", true, |_| false),
+            ClipboardPasteAction::PrefillTextNote("C:\\missing.pdf".to_string())
+        );
+
+        // Empty or whitespace-only clipboard is ignored even with a ready document.
+        assert_eq!(
+            classify_clipboard_paste_with_exists("   \t\n ", true, |_| false),
+            ClipboardPasteAction::Ignore
+        );
+
+        // Plain text without a ready document is ignored.
+        assert_eq!(
+            classify_clipboard_paste_with_exists("Plain text note", false, |_| false),
+            ClipboardPasteAction::Ignore
+        );
+
+        // Plain text with a ready document is trimmed and bounded to 4000 chars.
+        let long_text = format!("  {}  ", "ş".repeat(4500));
+        let action = classify_clipboard_paste_with_exists(&long_text, true, |_| false);
+        match action {
+            ClipboardPasteAction::PrefillTextNote(text) => {
+                assert_eq!(text.chars().count(), MAX_PASTE_NOTE_CHARS);
+                assert!(text.chars().all(|c| c == 'ş'));
+            }
+            other => panic!("expected PrefillTextNote, got {other:?}"),
+        }
+    }
 }

@@ -44,6 +44,38 @@ pub(crate) fn compute_overlay_dimensions(page_w_pt: f32, page_h_pt: f32) -> (u32
     (w as u32, h as u32)
 }
 
+pub(crate) fn apply_rotation_to_dimensions(
+    dimensions: (f32, f32),
+    rotation: barepdf_core::Rotation,
+) -> (f32, f32) {
+    let (w, h) = dimensions;
+    let pw = if w.is_finite() && w > 0.0 {
+        w.max(1.0)
+    } else {
+        612.0
+    };
+    let ph = if h.is_finite() && h > 0.0 {
+        h.max(1.0)
+    } else {
+        792.0
+    };
+    match rotation {
+        barepdf_core::Rotation::Degrees90 | barepdf_core::Rotation::Degrees270 => (ph, pw),
+        barepdf_core::Rotation::Degrees0 | barepdf_core::Rotation::Degrees180 => (pw, ph),
+    }
+}
+
+pub(crate) fn sync_presentation_page_dimensions(app: &AppState, window: &AppWindow) {
+    let raw_dims = app
+        .page_dimensions
+        .get(app.current_page as usize)
+        .copied()
+        .unwrap_or(app.first_page_dimensions);
+    let (pw, ph) = apply_rotation_to_dimensions(raw_dims, app.rotation);
+    window.set_presentation_page_width(pw);
+    window.set_presentation_page_height(ph);
+}
+
 pub(crate) fn refresh_page_model(app: &mut AppState, window: &AppWindow) {
     ensure_layout(app);
     let indices = visible_page_indices(app, window);
@@ -147,6 +179,7 @@ pub(crate) fn refresh_page_model(app: &mut AppState, window: &AppWindow) {
         }
     }
 
+    sync_presentation_page_dimensions(app, window);
     refresh_annotation_overlays(app, window);
 }
 
@@ -675,10 +708,37 @@ pub(crate) fn blend_pixel_safe(
 
 pub(crate) fn refresh_thumbnail_model(app: &mut AppState, window: &AppWindow) {
     let count = app.page_count() as usize;
+    let active_doc = app.active_document();
+    let existing_model = window.get_thumbnail_items();
+    if active_doc.is_some()
+        && app.tools.sidebar_thumbnails_document == active_doc
+        && existing_model.row_count() == count
+    {
+        for index in 0..app.page_count() {
+            let existing = existing_model.row_data(index as usize);
+            let item = build_thumbnail_item_preserving(
+                app,
+                index,
+                index == app.current_page,
+                existing.as_ref(),
+            );
+            if existing.as_ref().is_none_or(|prev| {
+                prev.is_selected != item.is_selected
+                    || prev.has_bitmap != item.has_bitmap
+                    || (prev.width - item.width).abs() > 0.01
+                    || (prev.height - item.height).abs() > 0.01
+                    || prev.page_number != item.page_number
+            }) {
+                existing_model.set_row_data(index as usize, item);
+            }
+        }
+        return;
+    }
     let mut items = Vec::with_capacity(count);
     for index in 0..app.page_count() {
         items.push(thumbnail_item(app, index));
     }
+    app.tools.sidebar_thumbnails_document = active_doc;
     window.set_thumbnail_items(ModelRc::new(VecModel::from(items)));
 }
 
@@ -687,32 +747,47 @@ pub(crate) fn refresh_tool_thumbnails(
     app: &mut AppState,
     selected_range: &str,
 ) {
-    let selected = super::callbacks::selected_tool_pages(selected_range, app.page_count());
+    let selected: std::collections::HashSet<u32> =
+        super::callbacks::selected_tool_pages(selected_range, app.page_count())
+            .into_iter()
+            .collect();
     let count = app.page_count() as usize;
+    let active_doc = app.active_document();
+    let existing_model = window.get_tool_thumbnails();
+    if active_doc.is_some()
+        && app.tools.tool_thumbnails_document == active_doc
+        && existing_model.row_count() == count
+    {
+        for index in 0..app.page_count() {
+            let existing = existing_model.row_data(index as usize);
+            let item = build_thumbnail_item_preserving(
+                app,
+                index,
+                selected.contains(&(index + 1)),
+                existing.as_ref(),
+            );
+            if existing.as_ref().is_none_or(|prev| {
+                prev.is_selected != item.is_selected
+                    || prev.has_bitmap != item.has_bitmap
+                    || (prev.width - item.width).abs() > 0.01
+                    || (prev.height - item.height).abs() > 0.01
+                    || prev.page_number != item.page_number
+            }) {
+                existing_model.set_row_data(index as usize, item);
+            }
+        }
+        return;
+    }
     let mut items = Vec::with_capacity(count);
     for index in 0..app.page_count() {
-        let (width, height) = app
-            .page_dimensions
-            .get(index as usize)
-            .copied()
-            .unwrap_or(app.first_page_dimensions);
-        let display_width = 140.0;
-        let display_height = (display_width * height / width.max(1.0)).min(150.0);
-        let image = app.active_document().and_then(|document| {
-            app.thumbnail_images
-                .get(document, index, RenderKind::Thumbnail)
-        });
-        items.push(ThumbnailItem {
-            page_index: index as i32,
-            page_number: thumbnail_page_label(app.preferences.language.resolve(), index),
-            width: display_width,
-            height: display_height,
-            bitmap: image.clone().unwrap_or_default(),
-            has_bitmap: image.is_some(),
-            is_selected: selected.contains(&(index + 1)),
-        });
+        items.push(build_thumbnail_item(
+            app,
+            index,
+            selected.contains(&(index + 1)),
+        ));
     }
-    window.set_thumbnail_items(ModelRc::new(VecModel::from(items)));
+    app.tools.tool_thumbnails_document = active_doc;
+    window.set_tool_thumbnails(ModelRc::new(VecModel::from(items)));
 }
 
 pub(crate) fn refresh_tab_model(app: &AppState, window: &AppWindow) {
@@ -756,7 +831,44 @@ pub(crate) fn refresh_bookmark_model(app: &AppState, window: &AppWindow) {
 pub(crate) fn refresh_thumbnail_row(app: &mut AppState, window: &AppWindow, index: u32) {
     let model = window.get_thumbnail_items();
     if index < app.page_count() && (index as usize) < model.row_count() {
-        model.set_row_data(index as usize, thumbnail_item(app, index));
+        let existing = model.row_data(index as usize);
+        let item = build_thumbnail_item_preserving(
+            app,
+            index,
+            index == app.current_page,
+            existing.as_ref(),
+        );
+        model.set_row_data(index as usize, item);
+    }
+}
+
+pub(crate) fn refresh_tool_thumbnail_row(app: &mut AppState, window: &AppWindow, index: u32) {
+    let tool_model = window.get_tool_thumbnails();
+    if index < app.page_count() && (index as usize) < tool_model.row_count() {
+        let existing = tool_model.row_data(index as usize);
+        let is_selected = existing.as_ref().is_some_and(|item| item.is_selected);
+        let item = build_thumbnail_item_preserving(app, index, is_selected, existing.as_ref());
+        tool_model.set_row_data(index as usize, item);
+    }
+
+    let reorder_model = window.get_reorder_items();
+    let reorder_len = reorder_model.row_count();
+    if reorder_len > 0 {
+        let image = app.active_document().and_then(|document| {
+            app.thumbnail_images
+                .get(document, index, RenderKind::Thumbnail)
+        });
+        if let Some(image) = image {
+            for row_idx in 0..reorder_len {
+                if let Some(mut item) = reorder_model.row_data(row_idx) {
+                    if item.page_index == index as i32 {
+                        item.bitmap = image.clone();
+                        item.has_bitmap = true;
+                        reorder_model.set_row_data(row_idx, item);
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -785,6 +897,28 @@ pub(crate) fn compute_thumbnail_dimensions(width: f32, height: f32) -> (f32, f32
 }
 
 fn thumbnail_item(app: &mut AppState, index: u32) -> ThumbnailItem {
+    build_thumbnail_item(app, index, index == app.current_page)
+}
+
+fn build_thumbnail_item_preserving(
+    app: &mut AppState,
+    index: u32,
+    is_selected: bool,
+    existing: Option<&ThumbnailItem>,
+) -> ThumbnailItem {
+    let mut item = build_thumbnail_item(app, index, is_selected);
+    if !item.has_bitmap {
+        if let Some(prev) =
+            existing.filter(|prev| prev.has_bitmap && prev.page_index == index as i32)
+        {
+            item.bitmap = prev.bitmap.clone();
+            item.has_bitmap = true;
+        }
+    }
+    item
+}
+
+fn build_thumbnail_item(app: &mut AppState, index: u32, is_selected: bool) -> ThumbnailItem {
     let (width, height) = app
         .page_dimensions
         .get(index as usize)
@@ -802,7 +936,7 @@ fn thumbnail_item(app: &mut AppState, index: u32) -> ThumbnailItem {
         height: display_height,
         bitmap: image.clone().unwrap_or_default(),
         has_bitmap: image.is_some(),
-        is_selected: index == app.current_page,
+        is_selected,
     }
 }
 
@@ -992,5 +1126,211 @@ mod tests {
 
         let outside_idx = 0;
         assert_eq!(pixels[outside_idx + 3], 0);
+    }
+
+    #[test]
+    fn refresh_tool_thumbnails_writes_tool_model_and_preserves_sidebar_selection() {
+        run_on_ui_thread(move || {
+            let mut app = AppState::new(barepdf_core::UserPreferences::default());
+            let doc_id = barepdf_core::DocumentId::new(77);
+            app.application
+                .tabs
+                .open(PathBuf::from("a4.pdf"), "a4.pdf".to_string());
+            if let Some(tab) = app.application.tabs.active_mut() {
+                tab.document = Some(DocumentState::Ready(ReadyDocument {
+                    id: doc_id,
+                    path: PathBuf::from("a4.pdf"),
+                    page_count: barepdf_core::PageCount::new(4).expect("4 pages"),
+                    started_at: Instant::now(),
+                }));
+            }
+            app.current_page = 0;
+            app.first_page_dimensions = (595.0, 842.0);
+            app.page_dimensions = std::sync::Arc::new(vec![(595.0, 842.0); 4]);
+
+            let window = barepdf_ui::AppWindow::new().expect("slint app window");
+            refresh_thumbnail_model(&mut app, &window);
+            refresh_tool_thumbnails(&window, &mut app, "3");
+
+            let sidebar = window.get_thumbnail_items();
+            let tools = window.get_tool_thumbnails();
+            assert_eq!(sidebar.row_count(), 4);
+            assert_eq!(tools.row_count(), 4);
+
+            // Sidebar stays selected on current_page (0), not overwritten by tool range "3".
+            assert!(sidebar.row_data(0).unwrap().is_selected);
+            assert!(!sidebar.row_data(2).unwrap().is_selected);
+
+            // Tool thumbnails select page 3 (index 2) and use compute_thumbnail_dimensions (~106x150).
+            assert!(!tools.row_data(0).unwrap().is_selected);
+            assert!(tools.row_data(2).unwrap().is_selected);
+            let (expected_w, expected_h) = compute_thumbnail_dimensions(595.0, 842.0);
+            let tool_row = tools.row_data(0).unwrap();
+            assert!((tool_row.width - expected_w).abs() < 1e-3);
+            assert!((tool_row.height - expected_h).abs() < 1e-3);
+            assert!(tool_row.width < 140.0);
+        });
+    }
+
+    #[test]
+    fn refresh_tool_thumbnail_row_preserves_selection_and_updates_reorder_items() {
+        run_on_ui_thread(move || {
+            let mut app = AppState::new(barepdf_core::UserPreferences::default());
+            let doc_id = barepdf_core::DocumentId::new(88);
+            app.application
+                .tabs
+                .open(PathBuf::from("doc.pdf"), "doc.pdf".to_string());
+            if let Some(tab) = app.application.tabs.active_mut() {
+                tab.document = Some(DocumentState::Ready(ReadyDocument {
+                    id: doc_id,
+                    path: PathBuf::from("doc.pdf"),
+                    page_count: barepdf_core::PageCount::new(3).expect("3 pages"),
+                    started_at: Instant::now(),
+                }));
+            }
+            app.first_page_dimensions = (612.0, 792.0);
+            app.page_dimensions = std::sync::Arc::new(vec![(612.0, 792.0); 3]);
+
+            let window = barepdf_ui::AppWindow::new().expect("slint app window");
+            refresh_tool_thumbnails(&window, &mut app, "3");
+            // Populate reorder_items with page 2 moved to row 0.
+            let reorder_seed = vec![
+                ThumbnailItem {
+                    page_index: 2,
+                    page_number: SharedString::from("Sayfa 3"),
+                    ..Default::default()
+                },
+                ThumbnailItem {
+                    page_index: 0,
+                    page_number: SharedString::from("Sayfa 1"),
+                    ..Default::default()
+                },
+            ];
+            window.set_reorder_items(ModelRc::new(VecModel::from(reorder_seed)));
+
+            let mut buf = SharedPixelBuffer::<Rgba8Pixel>::new(2, 2);
+            buf.make_mut_bytes().fill(200);
+            app.thumbnail_images.insert(
+                doc_id,
+                2,
+                RenderKind::Thumbnail,
+                Image::from_rgba8(buf),
+                16,
+            );
+
+            refresh_tool_thumbnail_row(&mut app, &window, 2);
+
+            let tool_row = window.get_tool_thumbnails().row_data(2).unwrap();
+            assert!(tool_row.has_bitmap);
+            assert!(tool_row.is_selected);
+
+            let reorder_row = window.get_reorder_items().row_data(0).unwrap();
+            assert_eq!(reorder_row.page_index, 2);
+            assert!(reorder_row.has_bitmap);
+            assert_eq!(reorder_row.bitmap.size().width, 2);
+        });
+    }
+
+    #[test]
+    fn refresh_thumbnail_selection_and_rows_preserve_existing_bitmap_on_cache_miss() {
+        run_on_ui_thread(move || {
+            let mut app = AppState::new(barepdf_core::UserPreferences::default());
+            let doc_id = barepdf_core::DocumentId::new(89);
+            app.application.tabs.open(
+                PathBuf::from("keep-bitmap.pdf"),
+                "keep-bitmap.pdf".to_string(),
+            );
+            if let Some(tab) = app.application.tabs.active_mut() {
+                tab.document = Some(DocumentState::Ready(ReadyDocument {
+                    id: doc_id,
+                    path: PathBuf::from("keep-bitmap.pdf"),
+                    page_count: barepdf_core::PageCount::new(3).expect("3 pages"),
+                    started_at: Instant::now(),
+                }));
+            }
+            app.first_page_dimensions = (612.0, 792.0);
+            app.page_dimensions = std::sync::Arc::new(vec![(612.0, 792.0); 3]);
+
+            let mut buf = SharedPixelBuffer::<Rgba8Pixel>::new(2, 2);
+            buf.make_mut_bytes().fill(180);
+            let image = Image::from_rgba8(buf);
+            for page in 0..3 {
+                app.thumbnail_images
+                    .insert(doc_id, page, RenderKind::Thumbnail, image.clone(), 16);
+            }
+
+            let window = barepdf_ui::AppWindow::new().expect("slint app window");
+            refresh_thumbnail_model(&mut app, &window);
+            refresh_tool_thumbnails(&window, &mut app, "");
+
+            // Evict page 1 from thumbnail_images, simulating transient resize/eviction miss.
+            app.thumbnail_images.remove_page(doc_id, 1);
+            assert!(!app
+                .thumbnail_images
+                .contains_key(doc_id, 1, RenderKind::Thumbnail));
+
+            app.current_page = 1;
+            refresh_thumbnail_selection(&mut app, &window, 0);
+            refresh_tool_thumbnails(&window, &mut app, "2");
+            refresh_tool_thumbnail_row(&mut app, &window, 1);
+
+            let sidebar_prev = window.get_thumbnail_items().row_data(0).unwrap();
+            assert!(!sidebar_prev.is_selected);
+            assert!(sidebar_prev.has_bitmap);
+
+            let sidebar_selected = window.get_thumbnail_items().row_data(1).unwrap();
+            assert!(sidebar_selected.is_selected);
+            assert!(sidebar_selected.has_bitmap);
+            assert_eq!(sidebar_selected.bitmap.size().width, 2);
+
+            let tool_selected = window.get_tool_thumbnails().row_data(1).unwrap();
+            assert!(tool_selected.is_selected);
+            assert!(tool_selected.has_bitmap);
+            assert_eq!(tool_selected.bitmap.size().width, 2);
+        });
+    }
+
+    #[test]
+    fn refresh_page_model_updates_presentation_page_dimensions_with_rotation() {
+        run_on_ui_thread(move || {
+            let mut app = AppState::new(barepdf_core::UserPreferences::default());
+            let doc_id = barepdf_core::DocumentId::new(90);
+            app.application
+                .tabs
+                .open(PathBuf::from("present.pdf"), "present.pdf".to_string());
+            if let Some(tab) = app.application.tabs.active_mut() {
+                tab.document = Some(DocumentState::Ready(ReadyDocument {
+                    id: doc_id,
+                    path: PathBuf::from("present.pdf"),
+                    page_count: barepdf_core::PageCount::new(2).expect("2 pages"),
+                    started_at: Instant::now(),
+                }));
+            }
+            app.first_page_dimensions = (600.0, 800.0);
+            app.page_dimensions = std::sync::Arc::new(vec![(600.0, 800.0), (400.0, 900.0)]);
+            let window = barepdf_ui::AppWindow::new().expect("slint app window");
+
+            app.current_page = 0;
+            app.rotation = barepdf_core::Rotation::Degrees0;
+            refresh_page_model(&mut app, &window);
+            assert!((window.get_presentation_page_width() - 600.0).abs() < 0.01);
+            assert!((window.get_presentation_page_height() - 800.0).abs() < 0.01);
+
+            app.rotation = barepdf_core::Rotation::Degrees90;
+            refresh_page_model(&mut app, &window);
+            assert!((window.get_presentation_page_width() - 800.0).abs() < 0.01);
+            assert!((window.get_presentation_page_height() - 600.0).abs() < 0.01);
+
+            app.current_page = 1;
+            app.rotation = barepdf_core::Rotation::Degrees270;
+            refresh_page_model(&mut app, &window);
+            assert!((window.get_presentation_page_width() - 900.0).abs() < 0.01);
+            assert!((window.get_presentation_page_height() - 400.0).abs() < 0.01);
+
+            app.rotation = barepdf_core::Rotation::Degrees180;
+            refresh_page_model(&mut app, &window);
+            assert!((window.get_presentation_page_width() - 400.0).abs() < 0.01);
+            assert!((window.get_presentation_page_height() - 900.0).abs() < 0.01);
+        });
     }
 }

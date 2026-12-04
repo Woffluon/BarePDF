@@ -78,6 +78,8 @@ export component Dialog inherits Rectangle {
                             source: @image-url("../../../../assets/icons/dismiss_20_regular.svg");
                             width: 16px;
                             height: 16px;
+                            x: (parent.width - self.width) / 2;
+                            y: (parent.height - self.height) / 2;
                             colorize: ThemeTokens.text;
                             image-fit: contain;
                         }

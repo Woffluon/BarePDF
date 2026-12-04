@@ -33,10 +33,30 @@ pub(crate) const PRINT_PREVIEW_REQUEST_MASK: u64 = 1 << 63;
 pub(crate) const PRINT_PREVIEW_MAX_EDGE: u32 = 960;
 static PRINT_PREVIEW_REQUEST_SEQUENCE: AtomicU64 = AtomicU64::new(1);
 
+pub(crate) const CROP_PREVIEW_REQUEST_MASK: u64 = 1 << 62;
+pub(crate) const CROP_PREVIEW_MAX_EDGE: u32 = 960;
+static CROP_PREVIEW_REQUEST_SEQUENCE: AtomicU64 = AtomicU64::new(1);
+
+pub(crate) const THUMBNAIL_RETRY_COOLDOWN: Duration = Duration::from_millis(300);
+pub(crate) const MAX_THUMBNAIL_RETRY_ATTEMPTS: u8 = 5;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ThumbnailAttempt {
+    pub(crate) last_attempt: Instant,
+    pub(crate) attempts: u8,
+}
+
 #[must_use]
 pub(crate) fn next_print_preview_request_id() -> RequestId {
     let sequence = PRINT_PREVIEW_REQUEST_SEQUENCE.fetch_add(1, Ordering::Relaxed);
     RequestId::new(PRINT_PREVIEW_REQUEST_MASK | (sequence & !PRINT_PREVIEW_REQUEST_MASK).max(1))
+}
+
+#[must_use]
+pub(crate) fn next_crop_preview_request_id() -> RequestId {
+    let sequence = CROP_PREVIEW_REQUEST_SEQUENCE.fetch_add(1, Ordering::Relaxed);
+    let reserved_masks = PRINT_PREVIEW_REQUEST_MASK | CROP_PREVIEW_REQUEST_MASK;
+    RequestId::new(CROP_PREVIEW_REQUEST_MASK | (sequence & !reserved_masks).max(1))
 }
 
 fn default_print_preview_range(page_count: PageCount) -> String {
@@ -176,6 +196,96 @@ impl PrintPreviewState {
         } else {
             None
         }
+    }
+}
+
+#[derive(Debug)]
+pub(crate) struct CropPreviewState {
+    pub(crate) active: bool,
+    pub(crate) document_id: Option<DocumentId>,
+    pub(crate) generation: u64,
+    pub(crate) page_index: PageIndex,
+    pub(crate) pending: Option<PendingPreviewRender>,
+    pub(crate) failed: bool,
+}
+
+impl Default for CropPreviewState {
+    fn default() -> Self {
+        Self {
+            active: false,
+            document_id: None,
+            generation: 0,
+            page_index: PageIndex::zero(),
+            pending: None,
+            failed: false,
+        }
+    }
+}
+
+impl CropPreviewState {
+    pub(crate) fn open(&mut self, document_id: DocumentId, generation: u64, page_index: PageIndex) {
+        self.active = true;
+        self.document_id = Some(document_id);
+        self.generation = generation;
+        self.page_index = page_index;
+        self.pending = None;
+        self.failed = false;
+    }
+
+    pub(crate) fn expect_render(&mut self, request_id: RequestId, page_index: PageIndex) {
+        self.page_index = page_index;
+        self.pending = Some(PendingPreviewRender {
+            request_id,
+            page_index,
+        });
+        self.failed = false;
+    }
+
+    pub(crate) fn accept_render(
+        &mut self,
+        request_id: RequestId,
+        document_id: DocumentId,
+        generation: u64,
+        page_index: PageIndex,
+    ) -> bool {
+        let matches = self.active
+            && self.document_id == Some(document_id)
+            && self.generation == generation
+            && self.pending.is_some_and(|pending| {
+                pending.request_id == request_id
+                    && pending.page_index == page_index
+                    && self.page_index == page_index
+            });
+        if matches {
+            self.pending = None;
+            self.failed = false;
+        }
+        matches
+    }
+
+    pub(crate) fn mark_failed(&mut self, request_id: Option<RequestId>) -> bool {
+        let Some(req_id) = request_id else {
+            return false;
+        };
+        if self
+            .pending
+            .is_some_and(|pending| pending.request_id == req_id)
+        {
+            self.pending = None;
+            self.failed = true;
+            true
+        } else {
+            false
+        }
+    }
+
+    pub(crate) fn reset(&mut self) {
+        self.active = false;
+        self.document_id = None;
+        self.generation = 0;
+        self.page_index = PageIndex::zero();
+        self.pending = None;
+        self.failed = false;
     }
 }
 
@@ -441,7 +551,23 @@ impl UiImageCache {
         keep_start: u32,
         keep_end: u32,
     ) -> usize {
-        self.remove_matching(|key| key.0 == document && !(keep_start..=keep_end).contains(&key.1))
+        self.evict_outside_windows(document, &[(keep_start, keep_end)])
+    }
+
+    pub(crate) fn evict_outside_windows(
+        &mut self,
+        document: DocumentId,
+        keep_ranges: &[(u32, u32)],
+    ) -> usize {
+        if keep_ranges.is_empty() {
+            return 0;
+        }
+        self.remove_matching(|key| {
+            key.0 == document
+                && !keep_ranges
+                    .iter()
+                    .any(|&(start, end)| start <= end && (start..=end).contains(&key.1))
+        })
     }
 
     pub(crate) fn evict_other_documents(&mut self, active_document: DocumentId) -> usize {
@@ -599,6 +725,14 @@ pub(crate) struct ToolsSession {
     pub(crate) next_tool_job_id: u64,
     pub(crate) active_tool_job: Option<ActiveToolJob>,
     pub(crate) tool_worker: Option<ToolWorker>,
+    pub(crate) sidebar_thumbnail_window: Option<(u32, u32)>,
+    pub(crate) tool_thumbnail_window: Option<(u32, u32)>,
+    pub(crate) last_tool_thumbnail_scroll_y: f32,
+    pub(crate) last_tool_thumbnail_visible: Option<(u32, u32)>,
+    pub(crate) last_tools_page_range: String,
+    pub(crate) sidebar_thumbnails_document: Option<DocumentId>,
+    pub(crate) tool_thumbnails_document: Option<DocumentId>,
+    pub(crate) crop_preview: CropPreviewState,
 }
 
 impl Default for ToolsSession {
@@ -611,6 +745,14 @@ impl Default for ToolsSession {
             next_tool_job_id: 1,
             active_tool_job: None,
             tool_worker: None,
+            sidebar_thumbnail_window: None,
+            tool_thumbnail_window: None,
+            last_tool_thumbnail_scroll_y: 0.0,
+            last_tool_thumbnail_visible: None,
+            last_tools_page_range: String::new(),
+            sidebar_thumbnails_document: None,
+            tool_thumbnails_document: None,
+            crop_preview: CropPreviewState::default(),
         }
     }
 }
@@ -693,6 +835,7 @@ impl DrawingSession {
 pub(crate) struct AppState {
     pub(crate) application: Application,
     pub(crate) current_page: u32,
+    pub(crate) previous_page: Option<u32>,
     pub(crate) viewing_mode: ViewingMode,
     pub(crate) zoom_mode: ZoomMode,
     pub(crate) zoom_factor: ZoomFactor,
@@ -709,6 +852,7 @@ pub(crate) struct AppState {
     pub(crate) status: DocumentStatus,
     pub(crate) open_started_at: Option<Instant>,
     pub(crate) window_mode: WindowMode,
+    pub(crate) pre_fullscreen_maximized: Option<bool>,
     pub(crate) preferences: UserPreferences,
     pub(crate) text_geometries: TextGeometryCache,
     pub(crate) selection: Option<TextSelection>,
@@ -720,6 +864,7 @@ pub(crate) struct AppState {
     pub(crate) last_user_scroll_at: Option<Instant>,
     pub(crate) viewport_width: u32,
     pub(crate) viewport_height: u32,
+    pub(crate) layout_viewport_height: u32,
     pub(crate) scale_factor: f32,
     pub(crate) resize_changed_at: Option<Instant>,
     pub(crate) outline: Arc<Vec<OutlineNode>>,
@@ -728,6 +873,9 @@ pub(crate) struct AppState {
     pub(crate) page_images: UiImageCache,
     pub(crate) thumbnail_images: UiImageCache,
     pub(crate) failed_pages: HashSet<(DocumentId, u32)>,
+    pub(crate) failed_thumbnails: HashSet<(DocumentId, u32)>,
+    pub(crate) thumbnail_attempts: HashMap<(DocumentId, u32), ThumbnailAttempt>,
+    pub(crate) thumbnail_request_pages: HashMap<RequestId, (u64, DocumentId, u32)>,
     pub(crate) budget_evicted_pages: HashSet<(DocumentId, u32)>,
     pub(crate) last_trimmed_cache: Option<(DocumentId, u32, u32, bool)>,
     pub(crate) update: UpdateController,
@@ -761,6 +909,7 @@ impl AppState {
         Self {
             application: Application::default(),
             current_page: 0,
+            previous_page: None,
             viewing_mode: preferences.viewing_mode,
             zoom_mode: preferences.zoom_mode,
             zoom_factor: initial_zoom,
@@ -777,6 +926,7 @@ impl AppState {
             status: DocumentStatus::default(),
             open_started_at: None,
             window_mode: WindowMode::Normal,
+            pre_fullscreen_maximized: None,
             preferences,
             text_geometries: TextGeometryCache::new(),
             selection: None,
@@ -788,6 +938,7 @@ impl AppState {
             last_user_scroll_at: None,
             viewport_width: 900,
             viewport_height: 700,
+            layout_viewport_height: 800,
             scale_factor: 1.0,
             resize_changed_at: None,
             outline: Arc::new(Vec::new()),
@@ -796,6 +947,9 @@ impl AppState {
             page_images: UiImageCache::new(adaptive_cache_budget(initial_zoom)),
             thumbnail_images: UiImageCache::new(THUMB_IMAGE_BUDGET),
             failed_pages: HashSet::new(),
+            failed_thumbnails: HashSet::new(),
+            thumbnail_attempts: HashMap::new(),
+            thumbnail_request_pages: HashMap::new(),
             budget_evicted_pages: HashSet::new(),
             last_trimmed_cache: None,
             update: UpdateController::default(),
@@ -973,6 +1127,36 @@ impl AppState {
         self.page_images.update_cache_budget_for_zoom(zoom);
     }
 
+    fn has_pending_thumbnail_work(&self) -> bool {
+        let Some(document_id) = self.active_document() else {
+            return false;
+        };
+        let page_count = self.page_count();
+        if page_count == 0 {
+            return false;
+        }
+        let max_page = page_count.saturating_sub(1);
+        let range_has_pending = |range: Option<(u32, u32)>| {
+            let Some((start, end)) = range else {
+                return false;
+            };
+            let start = start.min(max_page);
+            let end = end.min(max_page);
+            (start..=end).any(|page| {
+                !self
+                    .thumbnail_images
+                    .contains_key(document_id, page, RenderKind::Thumbnail)
+                    && !self.failed_thumbnails.contains(&(document_id, page))
+                    && self
+                        .thumbnail_attempts
+                        .get(&(document_id, page))
+                        .is_some_and(|attempt| attempt.attempts < MAX_THUMBNAIL_RETRY_ATTEMPTS)
+            })
+        };
+        (self.status.first_page_ready && range_has_pending(self.tools.sidebar_thumbnail_window))
+            || range_has_pending(self.tools.tool_thumbnail_window)
+    }
+
     pub(crate) fn pump_requires_active(&self, now: Instant) -> bool {
         self.kinetic_scroll.active
             || self.update.is_busy()
@@ -992,6 +1176,7 @@ impl AppState {
                         && !self.budget_evicted_pages.contains(&(document, *page))
                 })
             })
+            || self.has_pending_thumbnail_work()
             || DocumentController::pending_path(&self.application).is_some()
             || self
                 .last_user_scroll_at
@@ -1963,5 +2148,138 @@ mod tests {
         app.clear_all_document_passwords();
         assert!(app.pending_document_password(doc1).is_none());
         assert!(app.document_password(doc2).is_none());
+    }
+
+    #[test]
+    fn ui_image_cache_evict_outside_windows_keeps_disjoint_ranges_and_ignores_empty() {
+        let mut cache = UiImageCache::new(4096);
+        let doc1 = DocumentId::new(1);
+        let doc2 = DocumentId::new(2);
+
+        for page in 0..20 {
+            cache.insert(doc1, page, RenderKind::Thumbnail, Image::default(), 100);
+        }
+        cache.insert(doc2, 0, RenderKind::Thumbnail, Image::default(), 100);
+        assert_eq!(cache.bytes(), 2100);
+
+        // Empty keep_ranges deletes nothing.
+        assert_eq!(cache.evict_outside_windows(doc1, &[]), 0);
+        assert_eq!(cache.bytes(), 2100);
+
+        // Keep both sidebar window (0..=4) and PDF Tools window (14..=17) simultaneously.
+        let freed = cache.evict_outside_windows(doc1, &[(0, 4), (14, 17)]);
+        assert_eq!(freed, 1100);
+        assert_eq!(cache.bytes(), 1000);
+        for page in 0..20 {
+            let expected = (0..=4).contains(&page) || (14..=17).contains(&page);
+            assert_eq!(
+                cache.contains_key(doc1, page, RenderKind::Thumbnail),
+                expected,
+                "page {page}"
+            );
+        }
+        assert!(cache.contains_key(doc2, 0, RenderKind::Thumbnail));
+    }
+
+    #[test]
+    fn app_state_initializes_layout_viewport_height_and_thumbnail_windows() {
+        let app = AppState::new(UserPreferences::default());
+        assert_eq!(app.layout_viewport_height, 800);
+        assert_eq!(app.tools.sidebar_thumbnail_window, None);
+        assert_eq!(app.tools.tool_thumbnail_window, None);
+        assert_eq!(app.pre_fullscreen_maximized, None);
+        assert_eq!(app.previous_page, None);
+    }
+
+    #[test]
+    fn crop_preview_state_uses_isolated_mask_validates_renders_and_resets() {
+        let doc1 = DocumentId::new(11);
+        let doc2 = DocumentId::new(12);
+        let req1 = next_crop_preview_request_id();
+        let req2 = next_crop_preview_request_id();
+        assert_ne!(req1, req2);
+        assert_ne!(req1.get() & CROP_PREVIEW_REQUEST_MASK, 0);
+        assert_eq!(req1.get() & PRINT_PREVIEW_REQUEST_MASK, 0);
+
+        let mut crop = CropPreviewState::default();
+        crop.open(doc1, 5, PageIndex::from_raw(2));
+        crop.expect_render(req1, PageIndex::from_raw(2));
+        assert!(crop.active);
+        assert!(!crop.failed);
+
+        // Reject mismatched request id, document id, generation, or page index.
+        assert!(!crop.accept_render(req2, doc1, 5, PageIndex::from_raw(2)));
+        assert!(!crop.accept_render(req1, doc2, 5, PageIndex::from_raw(2)));
+        assert!(!crop.accept_render(req1, doc1, 4, PageIndex::from_raw(2)));
+        assert!(!crop.accept_render(req1, doc1, 5, PageIndex::from_raw(1)));
+        assert!(crop.pending.is_some());
+
+        // Accept exact match.
+        assert!(crop.accept_render(req1, doc1, 5, PageIndex::from_raw(2)));
+        assert!(crop.pending.is_none());
+
+        // Mark failure only for current pending request, then verify reset clears all fields.
+        crop.expect_render(req2, PageIndex::from_raw(3));
+        assert!(!crop.mark_failed(Some(req1)));
+        assert!(!crop.failed);
+        assert!(crop.mark_failed(Some(req2)));
+        assert!(crop.failed);
+        assert!(crop.pending.is_none());
+
+        crop.reset();
+        assert!(!crop.active);
+        assert_eq!(crop.document_id, None);
+        assert_eq!(crop.generation, 0);
+        assert_eq!(crop.page_index, PageIndex::zero());
+        assert!(crop.pending.is_none());
+        assert!(!crop.failed);
+    }
+
+    #[test]
+    fn has_pending_thumbnail_work_and_pump_requires_active_ignore_failed_and_exhausted_pages() {
+        let mut app = AppState::new(UserPreferences::default());
+        let doc_id = DocumentId::new(21);
+        DocumentController::begin_open(
+            &mut app.application,
+            doc_id,
+            PathBuf::from("thumbs.pdf"),
+            Instant::now(),
+        );
+        let _ = DocumentController::opened(&mut app.application, doc_id, 4, 10_000);
+        let now = Instant::now();
+        app.status.first_page_ready = true;
+        app.tools.sidebar_thumbnail_window = Some((0, 2));
+        app.thumbnail_images
+            .insert(doc_id, 0, RenderKind::Thumbnail, Image::default(), 64);
+        app.thumbnail_attempts.insert(
+            (doc_id, 1),
+            ThumbnailAttempt {
+                last_attempt: now,
+                attempts: 1,
+            },
+        );
+        app.thumbnail_attempts.insert(
+            (doc_id, 2),
+            ThumbnailAttempt {
+                last_attempt: now,
+                attempts: 1,
+            },
+        );
+
+        // Pages 1 and 2 are queued/pending -> keeps pump active.
+        assert!(app.has_pending_thumbnail_work());
+        assert!(app.pump_requires_active(now));
+
+        // Exhaust retries on page 1 and mark page 2 failed -> pump becomes idle.
+        app.thumbnail_attempts.insert(
+            (doc_id, 1),
+            ThumbnailAttempt {
+                last_attempt: now,
+                attempts: MAX_THUMBNAIL_RETRY_ATTEMPTS,
+            },
+        );
+        app.failed_thumbnails.insert((doc_id, 2));
+        assert!(!app.has_pending_thumbnail_work());
+        assert!(!app.pump_requires_active(now));
     }
 }

@@ -10,6 +10,7 @@ use std::sync::Arc;
 
 use super::super::models::{
     refresh_bookmark_model, refresh_page_model, refresh_tab_model, refresh_thumbnail_model,
+    refresh_tool_thumbnails,
 };
 use super::super::state::AppState;
 use super::super::ui::{
@@ -268,6 +269,10 @@ fn restore_ready_tab_ui(
     app.layout_key = None;
     ensure_layout(&mut app);
     refresh_thumbnail_model(&mut app, window);
+    if window.get_tools_open() && app.tools.tools_source_path.is_none() {
+        let range = window.get_tools_page_range().to_string();
+        refresh_tool_thumbnails(window, &mut app, &range);
+    }
     refresh_page_model(&mut app, window);
     refresh_tab_model(&app, window);
     refresh_generation_bound_views(&mut app, scheduler, window);
@@ -397,6 +402,8 @@ pub(super) fn reset_empty_document(app: &mut AppState, window: &AppWindow) {
     app.visible_page_indices.clear();
     app.page_dimensions = Arc::new(Vec::new());
     app.selection = None;
+    app.tools.sidebar_thumbnail_window = None;
+    app.tools.tool_thumbnail_window = None;
     window.set_has_document(false);
     clear_document_password_ui(window);
     window.set_password_required(false);
@@ -406,6 +413,7 @@ pub(super) fn reset_empty_document(app: &mut AppState, window: &AppWindow) {
     window.set_page_bitmap(Image::default());
     window.set_visible_pages(ModelRc::new(VecModel::default()));
     window.set_thumbnail_items(ModelRc::new(VecModel::default()));
+    window.set_tool_thumbnails(ModelRc::new(VecModel::default()));
 }
 
 pub(super) fn close_worker_document(
@@ -428,12 +436,15 @@ pub(crate) fn clear_document_transients(app: &mut AppState, window: &AppWindow) 
     app.flat_outline.clear();
     app.visible_page_indices.clear();
     app.failed_pages.clear();
+    app.tools.sidebar_thumbnail_window = None;
+    app.tools.tool_thumbnail_window = None;
     window.set_has_selection(false);
     clear_document_password_ui(window);
     window.set_password_required(false);
     window.set_password_error(SharedString::default());
     window.set_outline_items(ModelRc::new(VecModel::default()));
     window.set_visible_pages(ModelRc::new(VecModel::default()));
+    window.set_tool_thumbnails(ModelRc::new(VecModel::default()));
 }
 
 #[cfg(test)]
@@ -445,6 +456,7 @@ mod tests {
         UserPreferences,
     };
     use barepdf_pdf::{OutlineNode, PdfBackend, PdfDocument, TextSpan};
+    use slint::Model;
     use std::time::Instant;
 
     struct MockPdfDoc;
@@ -653,6 +665,96 @@ mod tests {
             close_tab_internal(tab1.to_slint_id(), &window, &state, &scheduler);
             assert!(state.borrow().document_password(doc1).is_none());
             assert!(!window.get_has_document());
+
+            let _ = scheduler.shutdown();
+        });
+    }
+
+    #[test]
+    fn tab_switch_and_close_reset_tool_thumbnail_window_and_preserve_separation() {
+        crate::presentation::test_support::run_on_ui_thread(|| {
+            let state = Rc::new(RefCell::new(AppState::new(UserPreferences::default())));
+            let window = AppWindow::new().expect("slint window");
+            let scheduler = Rc::new(RenderScheduler::spawn(
+                MockBackend,
+                barepdf_core::MemoryBudget::new(1024 * 1024),
+            ));
+            connect_tab_callbacks(&window, &state, &scheduler);
+
+            let OpenTab::Created(tab1) = state
+                .borrow_mut()
+                .application
+                .tabs
+                .open(PathBuf::from("a.pdf"), "a".into())
+            else {
+                panic!("expected tab1");
+            };
+            let doc1 = DocumentId::new(tab1.get());
+            {
+                let mut app = state.borrow_mut();
+                if let Some(tab) = app.application.tabs.active_mut() {
+                    tab.document = Some(DocumentState::Ready(ReadyDocument {
+                        id: doc1,
+                        path: PathBuf::from("a.pdf"),
+                        page_count: PageCount::new(3).expect("3 pages"),
+                        started_at: Instant::now(),
+                    }));
+                }
+                app.first_page_dimensions = (595.0, 842.0);
+                app.page_dimensions = Arc::new(vec![(595.0, 842.0); 3]);
+                app.tools.tool_thumbnail_window = Some((0, 2));
+                app.tools.sidebar_thumbnail_window = Some((0, 2));
+            }
+
+            let OpenTab::Created(tab2) = state
+                .borrow_mut()
+                .application
+                .tabs
+                .open(PathBuf::from("b.pdf"), "b".into())
+            else {
+                panic!("expected tab2");
+            };
+            let doc2 = DocumentId::new(tab2.get());
+            {
+                let mut app = state.borrow_mut();
+                if let Some(tab) = app.application.tabs.active_mut() {
+                    tab.document = Some(DocumentState::Ready(ReadyDocument {
+                        id: doc2,
+                        path: PathBuf::from("b.pdf"),
+                        page_count: PageCount::new(2).expect("2 pages"),
+                        started_at: Instant::now(),
+                    }));
+                }
+                app.first_page_dimensions = (612.0, 792.0);
+                app.page_dimensions = Arc::new(vec![(612.0, 792.0); 2]);
+            }
+
+            window.set_tools_open(true);
+            window.set_tools_page_range(SharedString::from("2"));
+            window.invoke_request_activate_tab(tab1.to_slint_id());
+            assert_eq!(state.borrow().tools.tool_thumbnail_window, None);
+            assert_eq!(window.get_thumbnail_items().row_count(), 3);
+            assert_eq!(window.get_tool_thumbnails().row_count(), 3);
+            assert!(
+                window
+                    .get_thumbnail_items()
+                    .row_data(0)
+                    .unwrap()
+                    .is_selected
+            );
+            assert!(
+                window
+                    .get_tool_thumbnails()
+                    .row_data(1)
+                    .unwrap()
+                    .is_selected
+            );
+
+            state.borrow_mut().tools.tool_thumbnail_window = Some((0, 2));
+            close_tab_internal(tab1.to_slint_id(), &window, &state, &scheduler);
+            assert_eq!(state.borrow().tools.tool_thumbnail_window, None);
+            assert_eq!(window.get_thumbnail_items().row_count(), 2);
+            assert_eq!(window.get_tool_thumbnails().row_count(), 2);
 
             let _ = scheduler.shutdown();
         });

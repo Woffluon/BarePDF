@@ -44,6 +44,8 @@ pub struct UserPreferences {
     pub max_recent_files: usize,
     #[serde(deserialize_with = "deserialize_recent_files")]
     pub recent_files: Vec<String>,
+    pub last_window_x: Option<i32>,
+    pub last_window_y: Option<i32>,
     pub last_window_width: u32,
     pub last_window_height: u32,
     pub sidebar_visible: bool,
@@ -55,6 +57,7 @@ pub struct UserPreferences {
     pub paper_tint: u8,
     pub invert_colors: bool,
     pub welcome_manifesto_seen: bool,
+    pub onboarding_tour_seen: bool,
     pub window_maximized: bool,
 }
 
@@ -70,6 +73,8 @@ impl Default for UserPreferences {
             zoom_mode: ZoomMode::FitWidth,
             max_recent_files: MAX_RECENT_FILES,
             recent_files: Vec::new(),
+            last_window_x: None,
+            last_window_y: None,
             last_window_width: 1100,
             last_window_height: 800,
             sidebar_visible: true,
@@ -80,6 +85,7 @@ impl Default for UserPreferences {
             paper_tint: 0,
             invert_colors: false,
             welcome_manifesto_seen: false,
+            onboarding_tour_seen: false,
             window_maximized: true,
         }
     }
@@ -245,5 +251,48 @@ mod tests {
         };
         let json = serde_json::to_string(&prefs).unwrap();
         assert!(json.contains(r#""window_maximized":false"#));
+    }
+
+    #[test]
+    fn window_position_and_onboarding_tour_default_and_round_trip() {
+        let defaults = UserPreferences::default();
+        assert_eq!(defaults.last_window_x, None);
+        assert_eq!(defaults.last_window_y, None);
+        assert!(!defaults.onboarding_tour_seen);
+
+        // Legacy JSON missing new fields deserializes cleanly via #[serde(default)].
+        let legacy_json = r#"{
+            "last_window_width": 1280,
+            "last_window_height": 720,
+            "window_maximized": false,
+            "welcome_manifesto_seen": true
+        }"#;
+        let legacy: UserPreferences = serde_json::from_str(legacy_json).unwrap();
+        assert_eq!(legacy.last_window_x, None);
+        assert_eq!(legacy.last_window_y, None);
+        assert_eq!(legacy.last_window_width, 1280);
+        assert_eq!(legacy.last_window_height, 720);
+        assert!(!legacy.window_maximized);
+        assert!(legacy.welcome_manifesto_seen);
+        assert!(!legacy.onboarding_tour_seen);
+
+        // Round-trip including negative multi-monitor coordinates and onboarding_tour_seen = true.
+        let custom = UserPreferences {
+            last_window_x: Some(-1440),
+            last_window_y: Some(120),
+            last_window_width: 1040,
+            last_window_height: 720,
+            window_maximized: false,
+            onboarding_tour_seen: true,
+            ..UserPreferences::default()
+        };
+        let serialized = serde_json::to_string(&custom).unwrap();
+        let restored: UserPreferences = serde_json::from_str(&serialized).unwrap();
+        assert_eq!(restored.last_window_x, Some(-1440));
+        assert_eq!(restored.last_window_y, Some(120));
+        assert_eq!(restored.last_window_width, 1040);
+        assert_eq!(restored.last_window_height, 720);
+        assert!(!restored.window_maximized);
+        assert!(restored.onboarding_tour_seen);
     }
 }

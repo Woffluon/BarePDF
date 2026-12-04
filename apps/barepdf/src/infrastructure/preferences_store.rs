@@ -198,6 +198,10 @@ mod tests {
 
         assert_eq!(preferences.update_checks_enabled, None);
         assert_eq!(preferences.last_update_check_unix, None);
+        assert_eq!(preferences.last_window_x, None);
+        assert_eq!(preferences.last_window_y, None);
+        assert!(!preferences.onboarding_tour_seen);
+        assert!(preferences.window_maximized);
 
         save_to_file(&preferences, &path).expect("resave old preferences");
         let resaved = fs::read_to_string(&path).expect("read resaved preferences");
@@ -256,5 +260,43 @@ mod tests {
         assert!(try_save_to_file(&prefs, &path).is_ok());
         let loaded = try_load_from_file(&path).expect("load saved preferences");
         assert_eq!(loaded.theme, ThemeMode::Dark);
+    }
+
+    #[test]
+    fn window_placement_and_onboarding_round_trip_and_legacy_load() {
+        let directory = tempfile::tempdir().expect("create temp directory");
+        let path = directory.path().join("window_prefs.json");
+        let prefs = UserPreferences {
+            last_window_x: Some(-320),
+            last_window_y: Some(84),
+            last_window_width: 1040,
+            last_window_height: 720,
+            window_maximized: false,
+            onboarding_tour_seen: true,
+            ..UserPreferences::default()
+        };
+
+        save_to_file(&prefs, &path).expect("save window preferences");
+        let loaded = try_load_from_file(&path).expect("load window preferences");
+        assert_eq!(loaded.last_window_x, Some(-320));
+        assert_eq!(loaded.last_window_y, Some(84));
+        assert_eq!(loaded.last_window_width, 1040);
+        assert_eq!(loaded.last_window_height, 720);
+        assert!(!loaded.window_maximized);
+        assert!(loaded.onboarding_tour_seen);
+
+        // Legacy JSON without coordinates or onboarding flag still loads cleanly.
+        fs::write(
+            &path,
+            r#"{"last_window_width":960,"last_window_height":640}"#,
+        )
+        .expect("write legacy config");
+        let legacy = try_load_from_file(&path).expect("load legacy config");
+        assert_eq!(legacy.last_window_x, None);
+        assert_eq!(legacy.last_window_y, None);
+        assert_eq!(legacy.last_window_width, 960);
+        assert_eq!(legacy.last_window_height, 640);
+        assert!(legacy.window_maximized);
+        assert!(!legacy.onboarding_tour_seen);
     }
 }

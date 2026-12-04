@@ -3,10 +3,13 @@ use barepdf_core::{
     Rotation, SecretPassword,
 };
 use barepdf_pdf::conversion::{
-    convert_pdf, CancellationToken, ConversionDpi, ConversionFormat, ConversionReport,
-    ConversionRequest, JobPassword,
+    convert_pdf_with_progress, CancellationToken, ConversionDpi, ConversionFormat,
+    ConversionReport, ConversionRequest, JobPassword,
 };
-use barepdf_pdf::{PdfBackend, PdfOperationInput, PdfOperations, PdfiumEngine};
+use barepdf_pdf::{
+    PdfBackend, PdfOperationInput, PdfOperationProgress, PdfOperationStage, PdfOperations,
+    PdfiumEngine, ProgressCallback,
+};
 use barepdf_platform_windows::WindowsImageEncoder;
 use crossbeam_channel::{bounded, Receiver, RecvTimeoutError, Sender, TryRecvError, TrySendError};
 use std::path::{Path, PathBuf};
@@ -185,6 +188,13 @@ pub(crate) enum ToolOutcome {
 
 #[derive(Debug)]
 pub(crate) enum ToolEvent {
+    Progress {
+        key: ToolJobKey,
+        stage: PdfOperationStage,
+        current: u32,
+        total: u32,
+        detail: String,
+    },
     Completed {
         key: ToolJobKey,
         outcome: ToolOutcome,
@@ -207,7 +217,8 @@ impl ToolEvent {
     #[must_use]
     pub(crate) const fn key(&self) -> ToolJobKey {
         match self {
-            Self::Completed { key, .. }
+            Self::Progress { key, .. }
+            | Self::Completed { key, .. }
             | Self::PasswordRequired { key, .. }
             | Self::Cancelled { key }
             | Self::Failed { key, .. } => *key,
@@ -216,7 +227,7 @@ impl ToolEvent {
 
     #[must_use]
     pub(crate) const fn is_terminal(&self) -> bool {
-        !matches!(self, Self::PasswordRequired { .. })
+        !matches!(self, Self::Progress { .. } | Self::PasswordRequired { .. })
     }
 }
 
@@ -255,7 +266,9 @@ pub(crate) enum ToolWorkerError {
     Panicked,
 }
 
-type ToolExecutor = Box<dyn FnMut(&mut ToolRequest) -> ExecutionResult + Send + 'static>;
+type ToolExecutor = Box<
+    dyn FnMut(&mut ToolRequest, Option<ProgressCallback<'_>>) -> ExecutionResult + Send + 'static,
+>;
 
 pub(crate) struct ToolWorker {
     command_sender: Option<Sender<ToolCommand>>,
@@ -271,11 +284,20 @@ pub(crate) struct ToolWorker {
 
 impl ToolWorker {
     pub(crate) fn spawn() -> Result<Self, ToolWorkerError> {
-        Self::spawn_with_executor(execute_request)
+        Self::spawn_with_progress_executor(execute_request)
     }
 
+    #[cfg(test)]
     fn spawn_with_executor(
-        executor: impl FnMut(&mut ToolRequest) -> ExecutionResult + Send + 'static,
+        mut executor: impl FnMut(&mut ToolRequest) -> ExecutionResult + Send + 'static,
+    ) -> Result<Self, ToolWorkerError> {
+        Self::spawn_with_progress_executor(move |request, _progress| executor(request))
+    }
+
+    fn spawn_with_progress_executor(
+        executor: impl FnMut(&mut ToolRequest, Option<ProgressCallback<'_>>) -> ExecutionResult
+            + Send
+            + 'static,
     ) -> Result<Self, ToolWorkerError> {
         let (command_sender, command_receiver) = bounded(COMMAND_CAPACITY);
         let (event_sender, event_receiver) = bounded(EVENT_CAPACITY);
@@ -462,6 +484,30 @@ impl Drop for ToolWorker {
     }
 }
 
+fn send_progress(
+    events: &Sender<ToolEvent>,
+    shutdown: &AtomicBool,
+    key: ToolJobKey,
+    progress: PdfOperationProgress,
+) {
+    if shutdown.load(Ordering::Acquire) {
+        return;
+    }
+    if events
+        .capacity()
+        .is_some_and(|cap| cap > 1 && events.len().saturating_add(1) >= cap)
+    {
+        return;
+    }
+    let _ = events.try_send(ToolEvent::Progress {
+        key,
+        stage: progress.stage,
+        current: progress.current,
+        total: progress.total,
+        detail: progress.detail,
+    });
+}
+
 fn send_event(
     events: &Sender<ToolEvent>,
     event: ToolEvent,
@@ -592,8 +638,12 @@ fn run_and_emit(
     *guard = Some(request.cancellation());
     drop(guard);
     let key = request.key;
-    let execution_result =
-        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| executor(&mut request)));
+    let mut emit = |progress: PdfOperationProgress| {
+        send_progress(events, shutdown, key, progress);
+    };
+    let execution_result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        executor(&mut request, Some(&mut emit))
+    }));
     let execution = match execution_result {
         Ok(exec) => exec,
         Err(_) => {
@@ -661,11 +711,14 @@ fn clear_rejected_password(mut password: SecretPassword) {
     password.clear();
 }
 
-fn execute_request(request: &mut ToolRequest) -> ExecutionResult {
+fn execute_request(
+    request: &mut ToolRequest,
+    progress: Option<ProgressCallback<'_>>,
+) -> ExecutionResult {
     if request.is_cancelled() {
         return ExecutionResult::Cancelled;
     }
-    match execute_request_inner(request) {
+    match execute_request_inner(request, progress) {
         Ok(outcome) if request.is_cancelled() => {
             drop(outcome);
             ExecutionResult::Cancelled
@@ -706,7 +759,10 @@ fn format_error_with_source(error: &(impl std::error::Error + ?Sized)) -> String
     message
 }
 
-fn execute_request_inner(request: &ToolRequest) -> Result<ToolOutcome, ToolFailure> {
+fn execute_request_inner(
+    request: &ToolRequest,
+    progress: Option<ProgressCallback<'_>>,
+) -> Result<ToolOutcome, ToolFailure> {
     match &request.operation {
         ToolOperation::Merge { inputs, output } => {
             let backend = new_backend()?;
@@ -720,8 +776,12 @@ fn execute_request_inner(request: &ToolRequest) -> Result<ToolOutcome, ToolFailu
                 .iter()
                 .map(|source| PdfOperationInput::new(source, request.password_for(source)))
                 .collect::<Vec<_>>();
-            PdfOperations::merge_files_with_passwords(&entries, staged.path())
-                .map_err(|error| operation_error(inputs.first().map(PathBuf::as_path), error))?;
+            PdfOperations::merge_files_with_passwords_and_progress(
+                &entries,
+                staged.path(),
+                progress,
+            )
+            .map_err(|error| operation_error(inputs.first().map(PathBuf::as_path), error))?;
             check_cancel(request)?;
             persist_file(staged, output)?;
             Ok(ToolOutcome::Pdf {
@@ -739,11 +799,12 @@ fn execute_request_inner(request: &ToolRequest) -> Result<ToolOutcome, ToolFailu
                 .map_err(|error| ToolFailure::Failed(format_error_with_source(&error)))?;
             let staged = tempfile::NamedTempFile::new_in(parent_directory(output))
                 .map_err(|error| ToolFailure::Failed(format_error_with_source(&error)))?;
-            PdfOperations::extract_pages_with_password(
+            PdfOperations::extract_pages_with_password_and_progress(
                 source,
                 &pages,
                 staged.path(),
                 request.password_for(source),
+                progress,
             )
             .map_err(|error| operation_error(Some(source), error))?;
             check_cancel(request)?;
@@ -763,11 +824,12 @@ fn execute_request_inner(request: &ToolRequest) -> Result<ToolOutcome, ToolFailu
                 .prefix(".barepdf-split-")
                 .tempdir_in(output_parent)
                 .map_err(|error| ToolFailure::Failed(format_error_with_source(&error)))?;
-            let paths = PdfOperations::split_into_single_pages_with_password(
+            let paths = PdfOperations::split_into_single_pages_with_password_and_progress(
                 source,
                 staging.path(),
                 base_name,
                 request.password_for(source),
+                progress,
             )
             .map_err(|error| operation_error(Some(source), error))?;
             check_cancel(request)?;
@@ -790,11 +852,12 @@ fn execute_request_inner(request: &ToolRequest) -> Result<ToolOutcome, ToolFailu
                 .map_err(|error| ToolFailure::Failed(format_error_with_source(&error)))?;
             let staged = tempfile::NamedTempFile::new_in(parent_directory(output))
                 .map_err(|error| ToolFailure::Failed(format_error_with_source(&error)))?;
-            PdfOperations::delete_pages_with_password(
+            PdfOperations::delete_pages_with_password_and_progress(
                 source,
                 &pages,
                 staged.path(),
                 request.password_for(source),
+                progress,
             )
             .map_err(|error| operation_error(Some(source), error))?;
             check_cancel(request)?;
@@ -818,11 +881,12 @@ fn execute_request_inner(request: &ToolRequest) -> Result<ToolOutcome, ToolFailu
                 .collect::<Vec<_>>();
             let staged = tempfile::NamedTempFile::new_in(parent_directory(output))
                 .map_err(|error| ToolFailure::Failed(format_error_with_source(&error)))?;
-            PdfOperations::rotate_pages_with_password(
+            PdfOperations::rotate_pages_with_password_and_progress(
                 source,
                 &rotations,
                 staged.path(),
                 request.password_for(source),
+                progress,
             )
             .map_err(|error| operation_error(Some(source), error))?;
             check_cancel(request)?;
@@ -848,7 +912,7 @@ fn execute_request_inner(request: &ToolRequest) -> Result<ToolOutcome, ToolFailu
             if let Some(password) = request.password_for(source) {
                 conversion = conversion.with_password(JobPassword::new(password.to_owned()));
             }
-            convert_pdf(&backend, Some(&WindowsImageEncoder), conversion)
+            convert_pdf_with_progress(&backend, Some(&WindowsImageEncoder), conversion, progress)
                 .map(ToolOutcome::Conversion)
                 .map_err(|error| match error {
                     barepdf_pdf::conversion::ConversionError::Pdf(pdf_error) => {
@@ -867,11 +931,12 @@ fn execute_request_inner(request: &ToolRequest) -> Result<ToolOutcome, ToolFailu
             preflight(&backend, source, request.password_for(source))?;
             let staged = tempfile::NamedTempFile::new_in(parent_directory(output))
                 .map_err(|error| ToolFailure::Failed(format_error_with_source(&error)))?;
-            PdfOperations::crop_pages_with_password(
+            PdfOperations::crop_pages_with_password_and_progress(
                 source,
                 crops,
                 staged.path(),
                 request.password_for(source),
+                progress,
             )
             .map_err(|error| operation_error(Some(source), error))?;
             check_cancel(request)?;
@@ -889,11 +954,12 @@ fn execute_request_inner(request: &ToolRequest) -> Result<ToolOutcome, ToolFailu
             preflight(&backend, source, request.password_for(source))?;
             let staged = tempfile::NamedTempFile::new_in(parent_directory(output))
                 .map_err(|error| ToolFailure::Failed(format_error_with_source(&error)))?;
-            PdfOperations::reorder_pages_with_password(
+            PdfOperations::reorder_pages_with_password_and_progress(
                 source,
                 new_order,
                 staged.path(),
                 request.password_for(source),
+                progress,
             )
             .map_err(|error| operation_error(Some(source), error))?;
             check_cancel(request)?;
@@ -912,11 +978,12 @@ fn execute_request_inner(request: &ToolRequest) -> Result<ToolOutcome, ToolFailu
             check_cancel(request)?;
             let staged = tempfile::NamedTempFile::new_in(parent_directory(output))
                 .map_err(|error| ToolFailure::Failed(format_error_with_source(&error)))?;
-            let report = PdfOperations::compress_pdf_with_password(
+            let report = PdfOperations::compress_pdf_with_password_and_progress(
                 source,
                 *mode,
                 staged.path(),
                 request.password_for(source),
+                progress,
             )
             .map_err(|error| operation_error(Some(source), error))?;
             check_cancel(request)?;
@@ -1286,5 +1353,174 @@ mod tests {
             output: PathBuf::from("compressed.pdf"),
         };
         assert!(matches!(compress_op, ToolOperation::Compress { .. }));
+    }
+
+    #[test]
+    fn progress_event_reports_key_and_is_not_terminal() {
+        let key = ToolJobKey::new(9, 2, 5);
+        let progress = ToolEvent::Progress {
+            key,
+            stage: super::PdfOperationStage::ProcessingPage,
+            current: 2,
+            total: 4,
+            detail: "page 2/4".into(),
+        };
+        assert_eq!(progress.key(), key);
+        assert!(!progress.is_terminal());
+
+        let password_required = ToolEvent::PasswordRequired {
+            key,
+            source: PathBuf::from("locked.pdf"),
+            wrong_password: false,
+        };
+        assert!(!password_required.is_terminal());
+
+        assert!(ToolEvent::Completed {
+            key,
+            outcome: super::ToolOutcome::Test,
+        }
+        .is_terminal());
+        assert!(ToolEvent::Cancelled { key }.is_terminal());
+        assert!(ToolEvent::Failed {
+            key,
+            message: "boom".into(),
+        }
+        .is_terminal());
+    }
+
+    #[test]
+    fn worker_streams_progress_events_and_completes() {
+        let worker = ToolWorker::spawn_with_progress_executor(|_request, mut progress| {
+            if let Some(cb) = progress.as_mut() {
+                cb(super::PdfOperationProgress {
+                    stage: super::PdfOperationStage::Preparing,
+                    current: 0,
+                    total: 2,
+                    detail: "preparing".into(),
+                });
+                cb(super::PdfOperationProgress {
+                    stage: super::PdfOperationStage::ProcessingPage,
+                    current: 1,
+                    total: 2,
+                    detail: "page 1".into(),
+                });
+                cb(super::PdfOperationProgress {
+                    stage: super::PdfOperationStage::ProcessingPage,
+                    current: 2,
+                    total: 2,
+                    detail: "page 2".into(),
+                });
+                cb(super::PdfOperationProgress {
+                    stage: super::PdfOperationStage::Finalizing,
+                    current: 2,
+                    total: 2,
+                    detail: "done".into(),
+                });
+            }
+            ExecutionResult::Completed(super::ToolOutcome::Test)
+        })
+        .expect("test worker starts");
+
+        let key = ToolJobKey::new(42, 1, 1);
+        worker.submit_test_job(key).expect("job queues");
+
+        let mut received = Vec::new();
+        loop {
+            let event = worker
+                .recv_event_timeout(Duration::from_secs(1))
+                .expect("expected worker event");
+            let terminal = event.is_terminal();
+            received.push(event);
+            if terminal {
+                break;
+            }
+        }
+
+        assert_eq!(received.len(), 5);
+        assert!(matches!(
+            &received[0],
+            ToolEvent::Progress {
+                key: k,
+                stage: super::PdfOperationStage::Preparing,
+                current: 0,
+                total: 2,
+                detail,
+            } if *k == key && detail == "preparing"
+        ));
+        assert!(matches!(
+            &received[1],
+            ToolEvent::Progress {
+                stage: super::PdfOperationStage::ProcessingPage,
+                current: 1,
+                total: 2,
+                ..
+            }
+        ));
+        assert!(matches!(
+            &received[2],
+            ToolEvent::Progress {
+                stage: super::PdfOperationStage::ProcessingPage,
+                current: 2,
+                total: 2,
+                ..
+            }
+        ));
+        assert!(matches!(
+            &received[3],
+            ToolEvent::Progress {
+                stage: super::PdfOperationStage::Finalizing,
+                current: 2,
+                total: 2,
+                ..
+            }
+        ));
+        assert!(matches!(
+            &received[4],
+            ToolEvent::Completed { key: k, .. } if *k == key
+        ));
+    }
+
+    #[test]
+    fn progress_burst_never_blocks_and_preserves_terminal_event() {
+        let worker = ToolWorker::spawn_with_progress_executor(|_request, mut progress| {
+            if let Some(cb) = progress.as_mut() {
+                for step in 1..=(super::EVENT_CAPACITY as u32 * 4) {
+                    cb(super::PdfOperationProgress {
+                        stage: super::PdfOperationStage::ProcessingPage,
+                        current: step,
+                        total: super::EVENT_CAPACITY as u32 * 4,
+                        detail: format!("step {step}"),
+                    });
+                }
+            }
+            ExecutionResult::Completed(super::ToolOutcome::Test)
+        })
+        .expect("test worker starts");
+
+        let key = ToolJobKey::new(77, 1, 1);
+        worker.submit_test_job(key).expect("job queues");
+
+        // Wait briefly without draining to ensure the burst doesn't deadlock or drop Completed.
+        std::thread::sleep(Duration::from_millis(50));
+
+        let mut progress_count = 0usize;
+        let mut saw_completed = false;
+        while let Some(event) = worker.recv_event_timeout(Duration::from_millis(200)) {
+            match event {
+                ToolEvent::Progress { key: k, .. } => {
+                    assert_eq!(k, key);
+                    progress_count += 1;
+                }
+                ToolEvent::Completed { key: k, .. } => {
+                    assert_eq!(k, key);
+                    saw_completed = true;
+                    break;
+                }
+                other => panic!("unexpected event: {other:?}"),
+            }
+        }
+
+        assert!(progress_count > 0 && progress_count < super::EVENT_CAPACITY);
+        assert!(saw_completed);
     }
 }

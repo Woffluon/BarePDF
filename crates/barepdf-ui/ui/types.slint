@@ -62,3 +62,9 @@ export struct RecentFileItem {
     name: string,
     path: string,
 }
+
+export struct ToolLogItem {
+    timestamp: string,
+    level: int, // 0: Info, 1: Success, 2: Warning, 3: Error
+    message: string,
+}

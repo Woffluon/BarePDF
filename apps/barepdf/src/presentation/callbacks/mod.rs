@@ -34,7 +34,7 @@ use crate::application::{DocumentController, PrintController};
 use crate::diagnostics::{self, DiagnosticEvent};
 use crate::infrastructure::{UpdateCheckCanceller, UpdateCommand};
 use barepdf_core::{SecretPassword, MAX_PASSWORD_BYTES};
-use barepdf_i18n::{Language, ResolvedLanguage};
+use barepdf_i18n::{t, Language, ResolvedLanguage};
 use barepdf_platform_windows::{
     is_installed_build, open_url, WindowsClipboard, WindowsFileDialogs,
 };
@@ -70,6 +70,11 @@ impl ToolKind {
     }
 }
 
+pub(super) fn sync_shell_i18n(window: &AppWindow, language: ResolvedLanguage) {
+    window.set_text_capsule_dock_align(SharedString::from(t(language, "capsule.dock_align")));
+    window.set_text_loading_short(SharedString::from(t(language, "status.loading")));
+}
+
 pub(super) fn wire_callbacks(
     window: &AppWindow,
     state: &Rc<RefCell<AppState>>,
@@ -83,6 +88,7 @@ pub(super) fn wire_callbacks(
         Option<Rc<RefCell<PrintController>>>,
     ),
 ) {
+    sync_shell_i18n(window, state.borrow().preferences.language.resolve());
     let (update_sender, update_check_canceller, print_controller) = background;
     let weak = window.as_weak();
     let state_open = state.clone();
@@ -165,15 +171,22 @@ pub(super) fn wire_callbacks(
             window.as_ref(),
         );
         if let Some(window) = window {
+            let resolved = language.resolve();
             window.set_current_language(index);
             window.set_view_mode_label(SharedString::from(view_mode_label(
                 app.viewing_mode,
-                language.resolve(),
+                resolved,
             )));
-            update_ui_strings(&window, language.resolve());
-            sync_tools_i18n(&window, language.resolve());
+            update_ui_strings(&window, resolved);
+            sync_tools_i18n(&window, resolved);
+            features::sync_onboarding_i18n(&window, resolved);
+            sync_shell_i18n(&window, resolved);
             refresh_thumbnail_model(&mut app, &window);
-            render_update_ui(&window, &app);
+            if !window.get_tools_running_in_background()
+                && window.get_tools_background_output_path().is_empty()
+            {
+                render_update_ui(&window, &app);
+            }
         }
     });
 
@@ -310,6 +323,43 @@ pub(super) fn wire_callbacks(
             window.set_banner_action_label(SharedString::default());
             window.set_banner_action_enabled(false);
         }
+    });
+
+    let weak = window.as_weak();
+    window.on_request_dismiss_toast(move || {
+        if let Some(window) = weak.upgrade() {
+            window.set_toast_visible(false);
+            window.set_toast_show_progress(false);
+            if !window.get_tools_running_in_background() {
+                window.set_tools_background_output_path(SharedString::default());
+            }
+        }
+    });
+
+    let weak = window.as_weak();
+    let state_toast = state.clone();
+    let scheduler_toast = scheduler.clone();
+    window.on_request_toast_action(move || {
+        let Some(window) = weak.upgrade() else {
+            return;
+        };
+        if window.get_tools_working() && window.get_tools_running_in_background() {
+            window.invoke_request_cancel_tools();
+            return;
+        }
+        let bg_output = window.get_tools_background_output_path().to_string();
+        if !bg_output.is_empty() {
+            window.set_tools_background_output_path(SharedString::default());
+            window.set_toast_visible(false);
+            let output_path = PathBuf::from(&bg_output);
+            if output_path.is_dir() {
+                let _ = open_url(&bg_output);
+            } else {
+                begin_open(output_path, None, &state_toast, &scheduler_toast, &window);
+            }
+            return;
+        }
+        window.invoke_request_update_action();
     });
 
     let weak = window.as_weak();
