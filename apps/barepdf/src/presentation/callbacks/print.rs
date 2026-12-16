@@ -1,11 +1,13 @@
 use crate::application::{PrintController, PrintControllerError};
+use crate::infrastructure::platform::{
+    enumerate_installed_printers, InstalledPrinter, PlatformPrinterSink,
+};
 use crate::infrastructure::PrintEvent;
 use barepdf_core::{PageCount, PageIndex, Rotation};
 use barepdf_platform::printing::{
-    Copies, InstalledPrinter, PrintDuplex, PrintError, PrintJobId, PrintOrientation, PrintPage,
-    PrintRange, PrinterSink,
+    Copies, PrintDuplex, PrintError, PrintJobId, PrintOrientation, PrintPage, PrintRange,
+    PrinterSink,
 };
-use barepdf_platform_windows::{enumerate_installed_printers, WindowsPrinterSink};
 use barepdf_render::{Priority, RenderCommand, RenderJob, RenderKind, RenderScheduler};
 use barepdf_ui::AppWindow;
 use slint::{ComponentHandle, Image, Model, ModelRc, SharedString, Timer, VecModel};
@@ -24,7 +26,10 @@ pub(super) fn parse_print_preview_pages(
 ) -> Result<Vec<PageIndex>, &'static str> {
     let input = input.trim();
     if input.is_empty() {
-        return Ok((0..page_count.get()).map(PageIndex::from_raw).collect());
+        return (0..page_count.get())
+            .map(PageIndex::try_from_raw)
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|_| "out_of_bounds");
     }
     let mut pages = Vec::new();
     for segment in input.split(',') {
@@ -53,7 +58,8 @@ pub(super) fn parse_print_preview_pages(
             return Err("out_of_bounds");
         }
         for p in first..=last {
-            pages.push(PageIndex::from_raw(p - 1));
+            let page_index = PageIndex::try_from_raw(p - 1).map_err(|_| "out_of_bounds")?;
+            pages.push(page_index);
         }
     }
     pages.sort_unstable();
@@ -291,7 +297,7 @@ pub(super) fn connect_print_callbacks(
         let doc_id = document.id();
         let page_count = document.page_count();
         let generation = app.generation;
-        let current_page = PageIndex::from_raw(app.current_page);
+        let current_page = PageIndex::clamped_from_raw(app.current_page);
         app.print
             .print_preview
             .open(doc_id, generation, page_count, current_page);
@@ -486,7 +492,9 @@ pub(super) fn connect_print_callbacks(
             1 => {
                 let cur = {
                     let app = state_confirm.borrow();
-                    PageIndex::from_raw(app.current_page.min(page_count.get().saturating_sub(1)))
+                    PageIndex::clamped_from_raw(
+                        app.current_page.min(page_count.get().saturating_sub(1)),
+                    )
                 };
                 PrintRange::new(cur, cur, page_count)
                     .unwrap_or_else(|_| PrintRange::all(page_count))
@@ -536,7 +544,7 @@ pub(super) fn connect_print_callbacks(
 
         let target_dpi = 300;
         let sink = DeferredPrinterSink::new(job_id, target_dpi, move || {
-            let sink = WindowsPrinterSink::direct(
+            let sink = PlatformPrinterSink::direct(
                 job_id,
                 target_dpi,
                 &printer_name,

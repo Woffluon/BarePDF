@@ -20,8 +20,11 @@ pub fn calculate_page_pairings(
     match viewing_mode {
         ViewingMode::SinglePage | ViewingMode::ContinuousVertical => {
             for i in 0..count {
+                let Some(page) = PageIndex::checked_new(i) else {
+                    break;
+                };
                 pairings.push(PagePairing {
-                    left: Some(PageIndex::from_raw(i)),
+                    left: Some(page),
                     right: None,
                 });
             }
@@ -29,9 +32,11 @@ pub fn calculate_page_pairings(
         ViewingMode::TwoPageSpread => {
             let mut i = 0;
             while i < count {
-                let p1 = PageIndex::from_raw(i);
+                let Some(p1) = PageIndex::checked_new(i) else {
+                    break;
+                };
                 let p2 = if i + 1 < count {
-                    Some(PageIndex::from_raw(i + 1))
+                    PageIndex::checked_new(i + 1)
                 } else {
                     None
                 };
@@ -48,8 +53,8 @@ pub fn calculate_page_pairings(
         ViewingMode::BookMode => {
             // First page is cover page standing alone (on the right in LTR, on the left in RTL)
             let (cover_left, cover_right) = match reading_direction {
-                ReadingDirection::LeftToRight => (None, Some(PageIndex::from_raw(0))),
-                ReadingDirection::RightToLeft => (Some(PageIndex::from_raw(0)), None),
+                ReadingDirection::LeftToRight => (None, Some(PageIndex::zero())),
+                ReadingDirection::RightToLeft => (Some(PageIndex::zero()), None),
             };
             pairings.push(PagePairing {
                 left: cover_left,
@@ -58,9 +63,11 @@ pub fn calculate_page_pairings(
 
             let mut i = 1;
             while i < count {
-                let p1 = PageIndex::from_raw(i);
+                let Some(p1) = PageIndex::checked_new(i) else {
+                    break;
+                };
                 let p2 = if i + 1 < count {
-                    Some(PageIndex::from_raw(i + 1))
+                    PageIndex::checked_new(i + 1)
                 } else {
                     None
                 };
@@ -176,7 +183,7 @@ impl ContinuousLayout {
         let mut max_w = 0u32;
 
         for (idx, &(pw, ph)) in page_dimensions.iter().enumerate() {
-            let Ok(page_index) = u32::try_from(idx) else {
+            let Some(page_index) = u32::try_from(idx).ok().and_then(PageIndex::checked_new) else {
                 break;
             };
             let dims = compute_target_dimensions(
@@ -189,7 +196,7 @@ impl ContinuousLayout {
             );
 
             pages.push(PageLayoutBox {
-                page_index: PageIndex::from_raw(page_index),
+                page_index,
                 y_offset: current_y as f32,
                 width: dims.width,
                 height: dims.height,
@@ -343,6 +350,7 @@ impl ContinuousLayout {
 }
 
 #[cfg(test)]
+#[allow(deprecated)]
 mod tests {
     use super::*;
 
@@ -582,5 +590,24 @@ mod tests {
         let restored_compact = small_layout.restore_anchor(anchor_before);
         let anchor_compact = small_layout.compute_anchor(restored_compact, 240.0);
         assert_eq!(anchor_compact.page_index, PageIndex::from_raw(4));
+    }
+
+    #[test]
+    fn layout_and_pairings_bound_pages_beyond_max_document_pages_without_panicking() {
+        let oversized_count =
+            PageCount::new(crate::limits::MAX_DOCUMENT_PAGES + 5).expect("valid count");
+        let pairings = calculate_page_pairings(
+            ViewingMode::SinglePage,
+            ReadingDirection::LeftToRight,
+            oversized_count,
+        );
+        assert_eq!(pairings.len(), crate::limits::MAX_DOCUMENT_PAGES as usize);
+
+        let dims = vec![(100.0, 100.0); (crate::limits::MAX_DOCUMENT_PAGES + 3) as usize];
+        let layout = ContinuousLayout::compute(&dims, 800, 600, ZoomMode::ActualSize, 1.0, 8.0);
+        assert_eq!(
+            layout.pages.len(),
+            crate::limits::MAX_DOCUMENT_PAGES as usize
+        );
     }
 }

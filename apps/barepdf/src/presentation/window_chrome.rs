@@ -1,11 +1,10 @@
 use super::state::AppState;
-use barepdf_core::UserPreferences;
-use barepdf_platform_windows::set_fullscreen_window_bounds;
 #[cfg(windows)]
-use barepdf_platform_windows::{
+use crate::infrastructure::platform::{
     apply_frameless_style, apply_window_placement, capture_window_placement, is_window_maximized,
-    is_window_minimized, send_window_command, WindowCommand,
+    is_window_minimized, send_window_command, set_fullscreen_window_bounds, WindowCommand,
 };
+use barepdf_core::UserPreferences;
 use barepdf_ui::AppWindow;
 use i_slint_backend_winit::WinitWindowAccessor;
 use raw_window_handle::HasWindowHandle;
@@ -208,9 +207,18 @@ pub(crate) fn apply_fullscreen_state(window: &AppWindow, app: &mut AppState, ena
     } else {
         app.pre_fullscreen_maximized.take().unwrap_or(false)
     };
-    let window_handle = window.window().window_handle();
-    if let Ok(handle) = window_handle.window_handle() {
-        let _ = set_fullscreen_window_bounds(handle, enabled, restore_maximized);
+    #[cfg(windows)]
+    {
+        let window_handle = window.window().window_handle();
+        if let Ok(handle) = window_handle.window_handle() {
+            let _ = set_fullscreen_window_bounds(handle, enabled, restore_maximized);
+        }
+    }
+    #[cfg(not(windows))]
+    if !enabled && restore_maximized {
+        window.window().with_winit_window(|w| {
+            w.set_maximized(true);
+        });
     }
     if enabled {
         window.set_window_maximized(false);

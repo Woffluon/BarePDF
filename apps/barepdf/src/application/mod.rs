@@ -1,6 +1,8 @@
+pub mod bookmark_controller;
 mod document_controller;
 mod print_controller;
 mod render_controller;
+pub mod search_controller;
 mod state;
 mod tabs;
 mod update_controller;

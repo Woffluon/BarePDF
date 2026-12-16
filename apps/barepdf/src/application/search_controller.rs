@@ -2,7 +2,7 @@ use std::collections::HashMap;
 
 use barepdf_core::layout::ContinuousLayout;
 use barepdf_core::search::{SearchMatch, SearchQuery};
-use barepdf_core::types::{PageIndex, PageTextGeometry};
+use barepdf_core::types::PageTextGeometry;
 
 #[must_use]
 pub fn execute_search_in_geometries<G: std::borrow::Borrow<PageTextGeometry>>(
@@ -14,7 +14,6 @@ pub fn execute_search_in_geometries<G: std::borrow::Borrow<PageTextGeometry>>(
 
     for item in geometries {
         let geom = item.borrow();
-        let page_idx = geom.page_index.get();
         let ranges = query.find_in_geometry(geom);
         for range in ranges {
             let mut glyph_boxes = Vec::new();
@@ -26,7 +25,7 @@ pub fn execute_search_in_geometries<G: std::borrow::Borrow<PageTextGeometry>>(
             }
 
             all_matches.push(SearchMatch {
-                page_index: PageIndex::from_raw(page_idx),
+                page_index: geom.page_index,
                 match_index_in_doc: global_index,
                 char_range: range,
                 glyph_boxes,
@@ -97,10 +96,12 @@ pub fn get_scroll_target_for_match(
 }
 
 #[cfg(test)]
+#[allow(deprecated)]
 mod tests {
     use super::*;
     use barepdf_core::layout::PageLayoutBox;
     use barepdf_core::types::GlyphRect;
+    use barepdf_core::types::PageIndex;
 
     #[test]
     fn execute_search_finds_matches_across_pages() {

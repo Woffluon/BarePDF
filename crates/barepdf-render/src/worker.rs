@@ -545,7 +545,17 @@ impl<B: PdfBackend> RenderWorker<B> {
             if !matches!(self.shutdown_receiver.try_recv(), Err(TryRecvError::Empty)) {
                 return false;
             }
-            match document.page_dimensions(PageIndex::from_raw(index)) {
+            let Some(page_index) = PageIndex::checked_new(index) else {
+                return self.emit_error(
+                    None,
+                    document_id,
+                    None,
+                    barepdf_core::PdfError::InvalidPdfReason(format!(
+                        "Page index {index} exceeds maximum supported document pages"
+                    )),
+                );
+            };
+            match document.page_dimensions(page_index) {
                 Ok(dim) => dimensions.push(dim),
                 Err(error) => return self.emit_error(None, document_id, None, error),
             }
@@ -621,7 +631,9 @@ impl<B: PdfBackend> RenderWorker<B> {
                 return true;
             };
 
-            let page_index = PageIndex::from_raw(page_raw);
+            let Some(page_index) = PageIndex::checked_new(page_raw) else {
+                continue;
+            };
             if let Ok(geometry) = document.get_page_text_geometry(page_index) {
                 let ranges = search_query.find_in_geometry(&geometry);
                 for char_range in ranges {
@@ -709,6 +721,7 @@ impl<B: PdfBackend> RenderWorker<B> {
 }
 
 #[cfg(test)]
+#[allow(deprecated)]
 mod tests {
     use super::*;
     use crate::protocol::{Priority, RenderKind};

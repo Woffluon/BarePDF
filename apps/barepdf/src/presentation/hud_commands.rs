@@ -1,81 +1,114 @@
 use crate::presentation::state::AppState;
 
 use crate::presentation::ui::{invalidate_layout_and_render, zoom_mode_index};
+use barepdf_i18n::{t, LanguageExt as _, ResolvedLanguage};
 use barepdf_render::RenderScheduler;
 use barepdf_ui::AppWindow;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct HudCommandItem {
     pub id: &'static str,
     pub title: &'static str,
     pub subtitle: &'static str,
 }
 
-pub const ALL_HUD_COMMANDS: &[HudCommandItem] = &[
-    HudCommandItem {
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct HudCommandDef {
+    pub id: &'static str,
+    pub title_key: &'static str,
+    pub subtitle_key: &'static str,
+    pub action: HudAction,
+}
+
+impl HudCommandDef {
+    #[must_use]
+    pub fn resolve(self, lang: ResolvedLanguage) -> HudCommandItem {
+        HudCommandItem {
+            id: self.id,
+            title: t(lang, self.title_key),
+            subtitle: t(lang, self.subtitle_key),
+        }
+    }
+}
+
+pub const HUD_COMMAND_DEFS: &[HudCommandDef] = &[
+    HudCommandDef {
         id: "zen",
-        title: "Toggle Full Screen (F11)",
-        subtitle: "Focus view without distractions",
+        title_key: "hud.cmd.zen.title",
+        subtitle_key: "hud.cmd.zen.subtitle",
+        action: HudAction::ToggleFullscreen,
     },
-    HudCommandItem {
+    HudCommandDef {
         id: "invert_colors",
-        title: "Toggle Inverted Page Colors (Ctrl+I)",
-        subtitle: "High contrast inverted reading mode",
+        title_key: "hud.cmd.invert_colors.title",
+        subtitle_key: "hud.cmd.invert_colors.subtitle",
+        action: HudAction::ToggleInvertColors,
     },
-    HudCommandItem {
+    HudCommandDef {
         id: "tint_sepia",
-        title: "Paper Tint: Warm Sepia",
-        subtitle: "Eye comfort mode for book reading",
+        title_key: "hud.cmd.tint_sepia.title",
+        subtitle_key: "hud.cmd.tint_sepia.subtitle",
+        action: HudAction::SetPaperTint(1),
     },
-    HudCommandItem {
+    HudCommandDef {
         id: "tint_night",
-        title: "Paper Tint: Dark Invert",
-        subtitle: "Inverted high contrast night reading",
+        title_key: "hud.cmd.tint_night.title",
+        subtitle_key: "hud.cmd.tint_night.subtitle",
+        action: HudAction::SetPaperTint(2),
     },
-    HudCommandItem {
+    HudCommandDef {
         id: "tint_amber",
-        title: "Paper Tint: OLED Amber",
-        subtitle: "Warm amber glow on deep black",
+        title_key: "hud.cmd.tint_amber.title",
+        subtitle_key: "hud.cmd.tint_amber.subtitle",
+        action: HudAction::SetPaperTint(3),
     },
-    HudCommandItem {
+    HudCommandDef {
         id: "tint_normal",
-        title: "Paper Tint: Original",
-        subtitle: "Standard PDF colors",
+        title_key: "hud.cmd.tint_normal.title",
+        subtitle_key: "hud.cmd.tint_normal.subtitle",
+        action: HudAction::SetPaperTint(0),
     },
-    HudCommandItem {
+    HudCommandDef {
         id: "print",
-        title: "Print Document (Ctrl+P)",
-        subtitle: "Open native Windows print preview",
+        title_key: "hud.cmd.print.title",
+        subtitle_key: "hud.cmd.print.subtitle",
+        action: HudAction::RequestPrint,
     },
-    HudCommandItem {
+    HudCommandDef {
         id: "fit_width",
-        title: "Zoom: Fit to Width",
-        subtitle: "Scale document page to window width",
+        title_key: "hud.cmd.fit_width.title",
+        subtitle_key: "hud.cmd.fit_width.subtitle",
+        action: HudAction::SetZoomMode(barepdf_core::ZoomMode::FitWidth),
     },
-    HudCommandItem {
+    HudCommandDef {
         id: "fit_page",
-        title: "Zoom: Fit Entire Page",
-        subtitle: "Scale document page to fit window",
+        title_key: "hud.cmd.fit_page.title",
+        subtitle_key: "hud.cmd.fit_page.subtitle",
+        action: HudAction::SetZoomMode(barepdf_core::ZoomMode::FitPage),
     },
-    HudCommandItem {
+    HudCommandDef {
         id: "view_book",
-        title: "View Mode: Book Mode",
-        subtitle: "Two pages with first page as cover",
+        title_key: "hud.cmd.view_book.title",
+        subtitle_key: "hud.cmd.view_book.subtitle",
+        action: HudAction::SetViewingMode(barepdf_core::ViewingMode::BookMode),
     },
-    HudCommandItem {
+    HudCommandDef {
         id: "view_continuous",
-        title: "View Mode: Continuous",
-        subtitle: "Scroll pages vertically",
+        title_key: "hud.cmd.view_continuous.title",
+        subtitle_key: "hud.cmd.view_continuous.subtitle",
+        action: HudAction::SetViewingMode(barepdf_core::ViewingMode::ContinuousVertical),
     },
-    HudCommandItem {
+    HudCommandDef {
         id: "view_single",
-        title: "View Mode: Single Page",
-        subtitle: "Display one page at a time",
+        title_key: "hud.cmd.view_single.title",
+        subtitle_key: "hud.cmd.view_single.subtitle",
+        action: HudAction::SetViewingMode(barepdf_core::ViewingMode::SinglePage),
     },
-    HudCommandItem {
+    HudCommandDef {
         id: "view_two_page",
-        title: "View Mode: Two Pages",
-        subtitle: "Side-by-side spread view",
+        title_key: "hud.cmd.view_two_page.title",
+        subtitle_key: "hud.cmd.view_two_page.subtitle",
+        action: HudAction::SetViewingMode(barepdf_core::ViewingMode::TwoPageSpread),
     },
 ];
 
@@ -84,26 +117,42 @@ fn contains_ignore_ascii_case(haystack: &str, needle: &str) -> bool {
         return true;
     }
     haystack
-        .to_ascii_lowercase()
-        .contains(&needle.to_ascii_lowercase())
+        .as_bytes()
+        .windows(needle.len())
+        .any(|window| window.eq_ignore_ascii_case(needle.as_bytes()))
 }
 
 #[must_use]
-pub fn filter_hud_commands(query: &str) -> Vec<HudCommandItem> {
+pub fn filter_hud_commands(lang: ResolvedLanguage, query: &str) -> Vec<HudCommandItem> {
     let q = query.trim();
-    if q.is_empty() {
-        return ALL_HUD_COMMANDS.to_vec();
-    }
-
-    ALL_HUD_COMMANDS
+    HUD_COMMAND_DEFS
         .iter()
-        .filter(|cmd| {
-            contains_ignore_ascii_case(cmd.title, q)
-                || contains_ignore_ascii_case(cmd.subtitle, q)
-                || contains_ignore_ascii_case(cmd.id, q)
+        .map(|def| def.resolve(lang))
+        .filter(|item| {
+            q.is_empty()
+                || contains_ignore_ascii_case(item.title, q)
+                || contains_ignore_ascii_case(item.subtitle, q)
+                || contains_ignore_ascii_case(item.id, q)
         })
-        .cloned()
         .collect()
+}
+
+pub(crate) fn refresh_command_palette_model(
+    window: &AppWindow,
+    lang: ResolvedLanguage,
+    query: &str,
+) {
+    let matching = filter_hud_commands(lang, query);
+    let titles: Vec<slint::SharedString> = matching
+        .iter()
+        .map(|c| slint::SharedString::from(c.title))
+        .collect();
+    let subtitles: Vec<slint::SharedString> = matching
+        .iter()
+        .map(|c| slint::SharedString::from(c.subtitle))
+        .collect();
+    window.set_command_palette_titles(slint::ModelRc::new(slint::VecModel::from(titles)));
+    window.set_command_palette_subtitles(slint::ModelRc::new(slint::VecModel::from(subtitles)));
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -119,56 +168,63 @@ pub enum HudAction {
 }
 
 #[must_use]
-pub fn parse_hud_action(query: &str) -> HudAction {
+pub fn parse_hud_action(lang: ResolvedLanguage, query: &str) -> HudAction {
     let trimmed = query.trim();
+    if trimmed.is_empty() {
+        return HudAction::None;
+    }
     if let Ok(page_num) = trimmed.parse::<u32>() {
         if page_num >= 1 {
             return HudAction::NavigateToPage(page_num - 1);
         }
     }
 
+    for def in HUD_COMMAND_DEFS {
+        if trimmed.eq_ignore_ascii_case(def.id)
+            || trimmed.eq_ignore_ascii_case(t(lang, def.title_key))
+        {
+            return def.action;
+        }
+    }
+
     let lower = trimmed.to_lowercase();
-    if lower == "zen" || lower.contains("zen") || lower.contains("fullscreen") || lower == "f11" {
+    if lower.contains("zen")
+        || lower.contains("fullscreen")
+        || lower.contains("full screen")
+        || lower.contains("tam ekran")
+        || lower.contains("f11")
+    {
         HudAction::ToggleFullscreen
-    } else if lower == "invert_colors" || lower.contains("invert") || lower.contains("ters") {
-        HudAction::ToggleInvertColors
-    } else if lower == "tint_sepia" || lower.contains("sepia") || lower.contains("sepya") {
-        HudAction::SetPaperTint(1)
-    } else if lower == "tint_night"
-        || lower.contains("night")
-        || lower.contains("gece")
-        || lower.contains("dark")
-    {
+    } else if lower.contains("night") || lower.contains("gece") || lower.contains("dark") {
         HudAction::SetPaperTint(2)
-    } else if lower == "tint_amber" || lower.contains("amber") || lower.contains("kehribar") {
+    } else if lower.contains("invert") || lower.contains("ters") {
+        HudAction::ToggleInvertColors
+    } else if lower.contains("sepia") || lower.contains("sepya") {
+        HudAction::SetPaperTint(1)
+    } else if lower.contains("amber") || lower.contains("kehribar") {
         HudAction::SetPaperTint(3)
-    } else if lower == "tint_normal"
-        || lower.contains("normal")
-        || lower.contains("orijinal")
-        || lower.contains("original")
-    {
+    } else if lower.contains("normal") || lower.contains("orijinal") || lower.contains("original") {
         HudAction::SetPaperTint(0)
     } else if lower.contains("print") || lower.contains("yazd") {
         HudAction::RequestPrint
-    } else if lower == "fit_width" || lower.contains("fit width") || lower.contains("geni") {
+    } else if lower.contains("fit width")
+        || lower.contains("fit to width")
+        || lower.contains("geni")
+    {
         HudAction::SetZoomMode(barepdf_core::ZoomMode::FitWidth)
-    } else if lower == "fit_page" || lower.contains("fit page") || lower.contains("sayfa s") {
+    } else if lower.contains("fit page")
+        || lower.contains("fit entire page")
+        || lower.contains("sayfa s")
+        || lower.contains("tam sayfa")
+    {
         HudAction::SetZoomMode(barepdf_core::ZoomMode::FitPage)
-    } else if lower == "view_book" || lower.contains("book") || lower.contains("kitap") {
+    } else if lower.contains("book") || lower.contains("kitap") {
         HudAction::SetViewingMode(barepdf_core::ViewingMode::BookMode)
-    } else if lower == "view_two_page"
-        || lower.contains("two page")
-        || lower.contains("çift")
-        || lower.contains("spread")
-    {
+    } else if lower.contains("two page") || lower.contains("çift") || lower.contains("spread") {
         HudAction::SetViewingMode(barepdf_core::ViewingMode::TwoPageSpread)
-    } else if lower == "view_single" || lower.contains("single page") || lower.contains("tek sayfa")
-    {
+    } else if lower.contains("single page") || lower.contains("tek sayfa") {
         HudAction::SetViewingMode(barepdf_core::ViewingMode::SinglePage)
-    } else if lower == "view_continuous"
-        || lower.contains("continuous")
-        || lower.contains("sürekli")
-    {
+    } else if lower.contains("continuous") || lower.contains("sürekli") {
         HudAction::SetViewingMode(barepdf_core::ViewingMode::ContinuousVertical)
     } else {
         HudAction::None
@@ -246,7 +302,8 @@ pub fn handle_hud_query(
     window: &AppWindow,
     query: &str,
 ) -> HudAction {
-    let action = parse_hud_action(query);
+    let lang = app.preferences.language.resolve();
+    let action = parse_hud_action(lang, query);
     window.set_command_palette_open(false);
 
     if action == HudAction::None {
@@ -274,27 +331,65 @@ mod tests {
 
     #[test]
     fn parse_hud_action_identifies_all_commands() {
-        assert_eq!(parse_hud_action("print"), HudAction::RequestPrint);
-        assert_eq!(parse_hud_action("PRINT"), HudAction::RequestPrint);
-        assert_eq!(parse_hud_action("  print  "), HudAction::RequestPrint);
-        assert_eq!(parse_hud_action("yazdır"), HudAction::RequestPrint);
+        for lang in [ResolvedLanguage::English, ResolvedLanguage::Turkish] {
+            assert_eq!(parse_hud_action(lang, "print"), HudAction::RequestPrint);
+            assert_eq!(parse_hud_action(lang, "PRINT"), HudAction::RequestPrint);
+            assert_eq!(parse_hud_action(lang, "  print  "), HudAction::RequestPrint);
+            assert_eq!(parse_hud_action(lang, "yazdır"), HudAction::RequestPrint);
+            assert_eq!(parse_hud_action(lang, "zen"), HudAction::ToggleFullscreen);
+            assert_eq!(
+                parse_hud_action(lang, "invert"),
+                HudAction::ToggleInvertColors
+            );
+            assert_eq!(parse_hud_action(lang, "42"), HudAction::NavigateToPage(41));
+            assert_eq!(parse_hud_action(lang, ""), HudAction::None);
+
+            for def in HUD_COMMAND_DEFS {
+                let item = def.resolve(lang);
+                assert_eq!(parse_hud_action(lang, item.id), def.action);
+                assert_eq!(parse_hud_action(lang, item.title), def.action);
+            }
+        }
+
         assert_eq!(
-            parse_hud_action("Print Document (Ctrl+P)"),
+            parse_hud_action(ResolvedLanguage::English, "Print Document (Ctrl+P)"),
             HudAction::RequestPrint
         );
-        assert_eq!(parse_hud_action("zen"), HudAction::ToggleFullscreen);
-        assert_eq!(parse_hud_action("invert"), HudAction::ToggleInvertColors);
-        assert_eq!(parse_hud_action("42"), HudAction::NavigateToPage(41));
-        assert_eq!(parse_hud_action(""), HudAction::None);
+        assert_eq!(
+            parse_hud_action(ResolvedLanguage::Turkish, "Belgeyi Yazdır (Ctrl+P)"),
+            HudAction::RequestPrint
+        );
     }
 
     #[test]
     fn all_hud_commands_contain_valid_print_item() {
-        let print_item = ALL_HUD_COMMANDS.iter().find(|cmd| cmd.id == "print");
-        assert!(print_item.is_some());
-        let print_item = print_item.unwrap();
-        assert_eq!(parse_hud_action(print_item.id), HudAction::RequestPrint);
-        assert_eq!(parse_hud_action(print_item.title), HudAction::RequestPrint);
+        for (lang, expected_subtitle, filter_query) in [
+            (ResolvedLanguage::English, "Open print preview", "preview"),
+            (
+                ResolvedLanguage::Turkish,
+                "Yazdırma önizlemesini aç",
+                "önizleme",
+            ),
+        ] {
+            let items = filter_hud_commands(lang, "");
+            assert_eq!(items.len(), HUD_COMMAND_DEFS.len());
+            let print_item = items.iter().find(|cmd| cmd.id == "print");
+            assert!(print_item.is_some());
+            let print_item = print_item.unwrap();
+            assert_eq!(print_item.subtitle, expected_subtitle);
+            assert!(!print_item.subtitle.contains("Windows"));
+            assert_eq!(
+                parse_hud_action(lang, print_item.id),
+                HudAction::RequestPrint
+            );
+            assert_eq!(
+                parse_hud_action(lang, print_item.title),
+                HudAction::RequestPrint
+            );
+
+            let filtered = filter_hud_commands(lang, filter_query);
+            assert!(filtered.iter().any(|cmd| cmd.id == "print"));
+        }
     }
 
     #[test]
@@ -314,7 +409,7 @@ mod tests {
         let state_cmd = state.clone();
         let action = {
             let mut _app = state_cmd.borrow_mut();
-            parse_hud_action("print")
+            parse_hud_action(ResolvedLanguage::English, "print")
         };
 
         if action == HudAction::RequestPrint {
@@ -328,12 +423,13 @@ mod tests {
     fn hud_commands_all_registered_ids_execute_cleanly() {
         crate::presentation::test_support::run_on_ui_thread(|| {
             let mut app = AppState::new(barepdf_core::UserPreferences::default());
-            let engine = barepdf_pdf::PdfiumEngine::new().expect("pdf engine");
+            let engine =
+                crate::infrastructure::pdf_runtime::TestPdfiumEngine::new().expect("pdf engine");
             let scheduler =
                 RenderScheduler::spawn(engine, barepdf_core::MemoryBudget::new(1024 * 1024));
             let window = AppWindow::new().expect("slint app window");
 
-            for item in ALL_HUD_COMMANDS {
+            for item in HUD_COMMAND_DEFS {
                 let action = execute_hud_command(&mut app, &scheduler, &window, item.id);
                 assert_ne!(
                     action,

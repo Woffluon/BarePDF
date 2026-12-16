@@ -132,7 +132,7 @@ pub(super) fn connect_tab_callbacks(
                     ) => active.as_ref().is_some_and(|d| d.id == doc_id),
                     _ => false,
                 });
-            let raw_id = tab.map(|t| t.id.to_slint_id());
+            let raw_id = tab.and_then(|t| t.id.to_slint_id());
             drop(app);
             if let Some(raw_id) = raw_id {
                 close_tab_internal(raw_id, &window, &state_confirm, &scheduler_confirm);
@@ -382,7 +382,7 @@ pub(crate) fn snapshot_active_view(app: &mut AppState, window: &AppWindow) {
     app.capture_active_tab_view(
         window.get_current_scroll_y(),
         window.get_sidebar_visible(),
-        window.get_sidebar_tab(),
+        barepdf_core::SidebarTab::from_slint_index(window.get_sidebar_tab()).unwrap_or_default(),
     );
 }
 
@@ -392,7 +392,7 @@ pub(crate) fn restore_active_view(app: &mut AppState, window: &AppWindow) {
     };
     window.set_current_scroll_y(view.scroll_y);
     window.set_sidebar_visible(view.sidebar_visible);
-    window.set_sidebar_tab(view.sidebar_tab);
+    window.set_sidebar_tab(view.sidebar_tab.to_slint_index());
     update_zoom_ui(window, app.zoom_mode, app.zoom_factor);
 }
 
@@ -451,11 +451,11 @@ pub(crate) fn clear_document_transients(app: &mut AppState, window: &AppWindow) 
 mod tests {
     use super::*;
     use crate::application::{DocumentState, OpenTab, ReadyDocument};
+    use crate::infrastructure::pdf_runtime::{OutlineNode, PdfBackend, PdfDocument, TextSpan};
     use barepdf_core::{
         PageCount, PageIndex, PageTextGeometry, PdfError, RawBitmap, Rotation, SecretPassword,
         UserPreferences,
     };
-    use barepdf_pdf::{OutlineNode, PdfBackend, PdfDocument, TextSpan};
     use slint::Model;
     use std::time::Instant;
 
@@ -599,7 +599,7 @@ mod tests {
             }
 
             // Switching to tab1 preserves passwords of all open tabs.
-            window.invoke_request_activate_tab(tab1.to_slint_id());
+            window.invoke_request_activate_tab(tab1.to_slint_id().unwrap_or(i32::MAX));
             assert!(!window.get_password_required());
             assert_eq!(
                 state
@@ -624,7 +624,12 @@ mod tests {
             );
 
             // Closing background tab3 clears doc3's pending password while keeping doc1 and doc2.
-            close_tab_internal(tab3.to_slint_id(), &window, &state, &scheduler);
+            close_tab_internal(
+                tab3.to_slint_id().unwrap_or(i32::MAX),
+                &window,
+                &state,
+                &scheduler,
+            );
             assert!(state.borrow().pending_document_password(doc3).is_none());
             assert!(state.borrow().document_password(doc3).is_none());
             assert_eq!(
@@ -643,8 +648,13 @@ mod tests {
             );
 
             // Activate tab2 then close it -> switches back to ready tab1 without losing doc1's password.
-            window.invoke_request_activate_tab(tab2.to_slint_id());
-            close_tab_internal(tab2.to_slint_id(), &window, &state, &scheduler);
+            window.invoke_request_activate_tab(tab2.to_slint_id().unwrap_or(i32::MAX));
+            close_tab_internal(
+                tab2.to_slint_id().unwrap_or(i32::MAX),
+                &window,
+                &state,
+                &scheduler,
+            );
             assert!(state.borrow().document_password(doc2).is_none());
             assert_eq!(
                 state.borrow().application.tabs.active_id(),
@@ -662,7 +672,12 @@ mod tests {
             );
 
             // Closing the last tab clears doc1's password too.
-            close_tab_internal(tab1.to_slint_id(), &window, &state, &scheduler);
+            close_tab_internal(
+                tab1.to_slint_id().unwrap_or(i32::MAX),
+                &window,
+                &state,
+                &scheduler,
+            );
             assert!(state.borrow().document_password(doc1).is_none());
             assert!(!window.get_has_document());
 
@@ -731,7 +746,7 @@ mod tests {
 
             window.set_tools_open(true);
             window.set_tools_page_range(SharedString::from("2"));
-            window.invoke_request_activate_tab(tab1.to_slint_id());
+            window.invoke_request_activate_tab(tab1.to_slint_id().unwrap_or(i32::MAX));
             assert_eq!(state.borrow().tools.tool_thumbnail_window, None);
             assert_eq!(window.get_thumbnail_items().row_count(), 3);
             assert_eq!(window.get_tool_thumbnails().row_count(), 3);
@@ -751,7 +766,12 @@ mod tests {
             );
 
             state.borrow_mut().tools.tool_thumbnail_window = Some((0, 2));
-            close_tab_internal(tab1.to_slint_id(), &window, &state, &scheduler);
+            close_tab_internal(
+                tab1.to_slint_id().unwrap_or(i32::MAX),
+                &window,
+                &state,
+                &scheduler,
+            );
             assert_eq!(state.borrow().tools.tool_thumbnail_window, None);
             assert_eq!(window.get_thumbnail_items().row_count(), 2);
             assert_eq!(window.get_tool_thumbnails().row_count(), 2);

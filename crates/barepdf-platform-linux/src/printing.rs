@@ -1,9 +1,12 @@
+use crate::png_stream::{
+    flush_deflate_block, write_streamed_chunk, StreamingAdler32, StreamingCrc32, MAX_DEFLATE_BLOCK,
+};
 use barepdf_core::PageCount;
 use barepdf_platform::printing::{
     Copies, InstalledPrinter, PrintDuplex, PrintError, PrintJobId, PrintOrientation, PrintPage,
     PrintRange, PrintSelection, PrinterDialog, PrinterSink,
 };
-use std::io;
+use std::io::{self, Write as _};
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -113,50 +116,15 @@ pub fn parse_lpstat_printers(output_a: &str, default_dest: Option<&str>) -> Vec<
     printers
 }
 
-fn adler32(data: &[u8]) -> u32 {
-    let mut s1: u32 = 1;
-    let mut s2: u32 = 0;
-    for &byte in data {
-        s1 = (s1 + u32::from(byte)) % 65521;
-        s2 = (s2 + s1) % 65521;
-    }
-    (s2 << 16) | s1
-}
-
-fn crc32(data: &[u8]) -> u32 {
-    let mut crc = 0xFFFF_FFFF_u32;
-    for &byte in data {
-        crc ^= u32::from(byte);
-        for _ in 0..8 {
-            if crc & 1 != 0 {
-                crc = (crc >> 1) ^ 0xEDB8_8320;
-            } else {
-                crc >>= 1;
-            }
-        }
-    }
-    !crc
-}
-
-fn write_png_chunk(out: &mut Vec<u8>, chunk_type: &[u8; 4], data: &[u8]) {
-    let len = u32::try_from(data.len()).unwrap_or(u32::MAX);
-    out.extend_from_slice(&len.to_be_bytes());
-    out.extend_from_slice(chunk_type);
-    out.extend_from_slice(data);
-
-    let mut crc_input = Vec::with_capacity(4 + data.len());
-    crc_input.extend_from_slice(chunk_type);
-    crc_input.extend_from_slice(data);
-    let crc = crc32(&crc_input);
-    out.extend_from_slice(&crc.to_be_bytes());
-}
-
-/// Encodes a tightly packed 32-bit BGRA [`PrintPage`] into a valid standard PNG byte vector.
+/// Streams a 32-bit BGRA [`PrintPage`] directly into a PNG writer using `O(width)` scratch RAM.
 ///
 /// # Errors
 ///
-/// Returns [`PrintError::InvalidPage`] if page dimensions or byte length are invalid.
-pub fn encode_print_page_to_png(page: PrintPage<'_>) -> Result<Vec<u8>, PrintError> {
+/// Returns [`PrintError::InvalidPage`] for invalid dimensions or [`PrintError::Platform`] on I/O failure.
+pub fn write_print_page_png_to_writer<W: std::io::Write + std::io::Seek>(
+    page: PrintPage<'_>,
+    writer: &mut W,
+) -> Result<(), PrintError> {
     let width = page.width();
     let height = page.height();
     let bgra = page.bgra();
@@ -171,65 +139,131 @@ pub fn encode_print_page_to_png(page: PrintPage<'_>) -> Result<Vec<u8>, PrintErr
         .and_then(|h| h.checked_mul(filtered_row_len))
         .ok_or(PrintError::InvalidPage)?;
 
-    let mut raw_filtered = Vec::with_capacity(total_filtered_len);
-    for row in 0..height as usize {
-        raw_filtered.push(0_u8);
-        let row_start = row * row_bytes;
-        let row_end = row_start + row_bytes;
-        let row_bgra = &bgra[row_start..row_end];
-        for pixel in row_bgra.as_chunks::<4>().0 {
-            raw_filtered.push(pixel[2]);
-            raw_filtered.push(pixel[1]);
-            raw_filtered.push(pixel[0]);
-            raw_filtered.push(pixel[3]);
+    let io_err = |_: std::io::Error| PrintError::Platform {
+        operation: "write page png",
+        code: 0,
+    };
+
+    writer
+        .write_all(&[0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A])
+        .map_err(io_err)?;
+
+    let mut ihdr = [0_u8; 13];
+    ihdr[0..4].copy_from_slice(&width.to_be_bytes());
+    ihdr[4..8].copy_from_slice(&height.to_be_bytes());
+    ihdr[8] = 8;
+    ihdr[9] = 6;
+    write_streamed_chunk(writer, *b"IHDR", &ihdr).map_err(io_err)?;
+
+    let idat_len_pos = writer.stream_position().map_err(io_err)?;
+    writer.write_all(&[0_u8; 4]).map_err(io_err)?;
+    writer.write_all(b"IDAT").map_err(io_err)?;
+
+    let mut idat_crc = StreamingCrc32::new();
+    idat_crc.update(b"IDAT");
+    let mut adler = StreamingAdler32::new();
+    let mut idat_len = 0_u64;
+
+    let zlib_header = [0x78_u8, 0x01_u8];
+    writer.write_all(&zlib_header).map_err(io_err)?;
+    idat_crc.update(&zlib_header);
+    idat_len += 2;
+
+    let mut block_buf = Vec::new();
+    block_buf
+        .try_reserve_exact(MAX_DEFLATE_BLOCK)
+        .map_err(|_| PrintError::InvalidPage)?;
+    let mut row_rgba = Vec::new();
+    row_rgba
+        .try_reserve_exact(filtered_row_len)
+        .map_err(|_| PrintError::InvalidPage)?;
+
+    let mut emitted_filtered = 0_usize;
+    let height_usize = usize::try_from(height).map_err(|_| PrintError::InvalidPage)?;
+    for row in 0..height_usize {
+        row_rgba.clear();
+        row_rgba.push(0_u8);
+        let start = row * row_bytes;
+        for pixel in bgra[start..start + row_bytes].as_chunks::<4>().0 {
+            row_rgba.extend_from_slice(&[pixel[2], pixel[1], pixel[0], pixel[3]]);
+        }
+        adler.update(&row_rgba);
+
+        let mut slice = row_rgba.as_slice();
+        while !slice.is_empty() {
+            let space = MAX_DEFLATE_BLOCK - block_buf.len();
+            let take = space.min(slice.len());
+            block_buf.extend_from_slice(&slice[..take]);
+            slice = &slice[take..];
+            emitted_filtered += take;
+            if block_buf.len() == MAX_DEFLATE_BLOCK {
+                let is_last = emitted_filtered == total_filtered_len;
+                flush_deflate_block(
+                    &mut block_buf,
+                    is_last,
+                    writer,
+                    &mut idat_crc,
+                    &mut idat_len,
+                )
+                .map_err(io_err)?;
+            }
         }
     }
+    flush_deflate_block(&mut block_buf, true, writer, &mut idat_crc, &mut idat_len)
+        .map_err(io_err)?;
 
-    let adler = adler32(&raw_filtered);
+    let adler_bytes = adler.finalize().to_be_bytes();
+    writer.write_all(&adler_bytes).map_err(io_err)?;
+    idat_crc.update(&adler_bytes);
+    idat_len += 4;
 
-    let mut zlib_data = Vec::new();
-    zlib_data.push(0x78);
-    zlib_data.push(0x01);
+    let idat_crc_bytes = idat_crc.finalize().to_be_bytes();
+    writer.write_all(&idat_crc_bytes).map_err(io_err)?;
 
-    const MAX_DEFLATE_BLOCK: usize = 65535;
-    let mut offset = 0;
-    while offset < raw_filtered.len() {
-        let remaining = raw_filtered.len() - offset;
-        let chunk_len = remaining.min(MAX_DEFLATE_BLOCK);
-        let is_last = offset + chunk_len == raw_filtered.len();
+    let end_pos = writer.stream_position().map_err(io_err)?;
+    let idat_len_u32 = u32::try_from(idat_len).map_err(|_| PrintError::InvalidPage)?;
+    writer
+        .seek(std::io::SeekFrom::Start(idat_len_pos))
+        .map_err(io_err)?;
+    writer
+        .write_all(&idat_len_u32.to_be_bytes())
+        .map_err(io_err)?;
+    writer
+        .seek(std::io::SeekFrom::Start(end_pos))
+        .map_err(io_err)?;
 
-        let header_byte = if is_last { 0x01 } else { 0x00 };
-        zlib_data.push(header_byte);
+    write_streamed_chunk(writer, *b"IEND", &[]).map_err(io_err)?;
+    Ok(())
+}
 
-        #[allow(clippy::cast_possible_truncation)]
-        let len_u16 = chunk_len as u16;
-        let nlen_u16 = !len_u16;
-        zlib_data.extend_from_slice(&len_u16.to_le_bytes());
-        zlib_data.extend_from_slice(&nlen_u16.to_le_bytes());
-
-        zlib_data.extend_from_slice(&raw_filtered[offset..offset + chunk_len]);
-        offset += chunk_len;
-    }
-
-    zlib_data.extend_from_slice(&adler.to_be_bytes());
+/// Encodes a tightly packed 32-bit BGRA [`PrintPage`] into a valid standard PNG byte vector.
+///
+/// # Errors
+///
+/// Returns [`PrintError::InvalidPage`] if page dimensions or byte length are invalid.
+pub fn encode_print_page_to_png(page: PrintPage<'_>) -> Result<Vec<u8>, PrintError> {
+    let row_bytes = usize::try_from(page.width())
+        .ok()
+        .and_then(|w| w.checked_mul(4))
+        .ok_or(PrintError::InvalidPage)?;
+    let filtered_row_len = row_bytes.checked_add(1).ok_or(PrintError::InvalidPage)?;
+    let total_filtered_len = usize::try_from(page.height())
+        .ok()
+        .and_then(|h| h.checked_mul(filtered_row_len))
+        .ok_or(PrintError::InvalidPage)?;
+    let deflate_blocks = total_filtered_len.div_ceil(MAX_DEFLATE_BLOCK);
+    let exact_png_len = 8_usize
+        .checked_add(25) // IHDR
+        .and_then(|n| n.checked_add(12 + 2 + total_filtered_len + deflate_blocks * 5 + 4)) // IDAT
+        .and_then(|n| n.checked_add(12)) // IEND
+        .ok_or(PrintError::InvalidPage)?;
 
     let mut png = Vec::new();
-    png.extend_from_slice(&[0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]);
-
-    let mut ihdr_data = Vec::with_capacity(13);
-    ihdr_data.extend_from_slice(&width.to_be_bytes());
-    ihdr_data.extend_from_slice(&height.to_be_bytes());
-    ihdr_data.push(8);
-    ihdr_data.push(6);
-    ihdr_data.push(0);
-    ihdr_data.push(0);
-    ihdr_data.push(0);
-
-    write_png_chunk(&mut png, b"IHDR", &ihdr_data);
-    write_png_chunk(&mut png, b"IDAT", &zlib_data);
-    write_png_chunk(&mut png, b"IEND", &[]);
-
-    Ok(png)
+    png.try_reserve_exact(exact_png_len)
+        .map_err(|_| PrintError::InvalidPage)?;
+    let mut cursor = std::io::Cursor::new(png);
+    write_print_page_png_to_writer(page, &mut cursor)?;
+    Ok(cursor.into_inner())
 }
 
 /// Linux printer spooling sink that writes rendered pages as PNG files and spools them via CUPS `lp`/`lpr`.
@@ -368,11 +402,20 @@ impl PrinterSink for LinuxPrinterSink {
         }
         let temp_dir = self.temp_dir.as_ref().ok_or(PrintError::InvalidState)?;
 
-        let png_bytes = encode_print_page_to_png(page)?;
         let page_filename = format!("page_{:04}.png", self.page_files.len());
         let page_path = temp_dir.path().join(page_filename);
-        std::fs::write(&page_path, &png_bytes).map_err(|_| PrintError::Platform {
-            operation: "write page file",
+        let file = std::fs::File::create(&page_path).map_err(|_| PrintError::Platform {
+            operation: "create page file",
+            code: 0,
+        })?;
+        let mut writer = std::io::BufWriter::with_capacity(64 * 1024, file);
+        if let Err(err) = write_print_page_png_to_writer(page, &mut writer) {
+            drop(writer);
+            let _ = std::fs::remove_file(&page_path);
+            return Err(err);
+        }
+        writer.flush().map_err(|_| PrintError::Platform {
+            operation: "flush page file",
             code: 0,
         })?;
 

@@ -4,7 +4,7 @@ use std::marker::PhantomData;
 use std::os::windows::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
-use barepdf_core::{EncodedImageFormat, ImageEncodeError, ImageEncoder, RawBitmap};
+use barepdf_core::{EncodedImageFormat, ImageDecoder, ImageEncodeError, ImageEncoder, RawBitmap};
 use windows::core::{PCWSTR, PWSTR, VARIANT};
 use windows::Win32::Foundation::{GENERIC_READ, GENERIC_WRITE, RPC_E_CHANGED_MODE};
 use windows::Win32::Graphics::Imaging::{
@@ -22,6 +22,15 @@ use windows::Win32::System::Variant::VT_R4;
 
 #[derive(Debug, Clone, Copy, Default)]
 pub struct WindowsImageEncoder;
+
+#[derive(Debug, Clone, Copy, Default)]
+pub struct WindowsImageDecoder;
+
+impl ImageDecoder for WindowsImageDecoder {
+    fn decode_rgba(&self, path: &Path) -> Result<RawBitmap, ImageEncodeError> {
+        decode_image_rgba(path)
+    }
+}
 
 impl ImageEncoder for WindowsImageEncoder {
     fn encode_rgba(
@@ -365,6 +374,40 @@ impl Drop for ComApartment {
     }
 }
 
+const MAX_DECODE_IMAGE_FILE_BYTES: u64 = 64 * 1024 * 1024;
+const MAX_DECODED_RGBA_BYTES: usize = 64 * 1024 * 1024;
+
+fn allocate_decoded_rgba_buffer(
+    width: u32,
+    height: u32,
+) -> Result<(u32, Vec<u8>), ImageEncodeError> {
+    if width == 0 || height == 0 || width > 8192 || height > 8192 {
+        return Err(ImageEncodeError::new(
+            "decoded image dimensions are invalid or exceed 8192x8192",
+        ));
+    }
+
+    let stride = width
+        .checked_mul(4)
+        .ok_or_else(|| ImageEncodeError::new("decoded image row stride overflow"))?;
+    let total_bytes = usize::try_from(stride)
+        .ok()
+        .and_then(|s| usize::try_from(height).ok()?.checked_mul(s))
+        .ok_or_else(|| ImageEncodeError::new("decoded image buffer size overflow"))?;
+    if total_bytes > MAX_DECODED_RGBA_BYTES {
+        return Err(ImageEncodeError::new(
+            "decoded RGBA image exceeds the 64 MiB memory limit",
+        ));
+    }
+
+    let mut rgba_pixels = Vec::new();
+    rgba_pixels.try_reserve_exact(total_bytes).map_err(|_| {
+        ImageEncodeError::new("insufficient memory to allocate decoded image buffer")
+    })?;
+    rgba_pixels.resize(total_bytes, 0_u8);
+    Ok((stride, rgba_pixels))
+}
+
 /// Decodes a PNG or JPEG image file into a 32-bit RGBA [`RawBitmap`] using Windows WIC.
 ///
 /// # Errors
@@ -372,6 +415,18 @@ impl Drop for ComApartment {
 /// Returns [`ImageEncodeError`] when COM/WIC initialization, image decoding, pixel format
 /// conversion, or buffer allocation fails.
 pub fn decode_image_rgba(path: &Path) -> Result<RawBitmap, ImageEncodeError> {
+    let file = fs::File::open(path)
+        .map_err(|error| ImageEncodeError::new(format!("could not open image file: {error}")))?;
+    let metadata = file
+        .metadata()
+        .map_err(|error| ImageEncodeError::new(format!("could not inspect image file: {error}")))?;
+    if !metadata.is_file() || metadata.len() > MAX_DECODE_IMAGE_FILE_BYTES {
+        return Err(ImageEncodeError::new(
+            "image file is not a regular file or exceeds the 64 MiB limit",
+        ));
+    }
+    drop(file);
+
     let _apartment = ComApartment::initialize()?;
     let factory: IWICImagingFactory = unsafe {
         // SAFETY: COM is initialized for this thread; CLSID and interface match in-process WIC.
@@ -424,21 +479,7 @@ pub fn decode_image_rgba(path: &Path) -> Result<RawBitmap, ImageEncodeError> {
     }
     .map_err(|error| wic_error("could not read decoded image dimensions", error))?;
 
-    if width == 0 || height == 0 || width > 8192 || height > 8192 {
-        return Err(ImageEncodeError::new(
-            "decoded image dimensions are invalid or exceed 8192x8192",
-        ));
-    }
-
-    let stride = width
-        .checked_mul(4)
-        .ok_or_else(|| ImageEncodeError::new("decoded image row stride overflow"))?;
-    let total_bytes = usize::try_from(stride)
-        .ok()
-        .and_then(|s| usize::try_from(height).ok()?.checked_mul(s))
-        .ok_or_else(|| ImageEncodeError::new("decoded image buffer size overflow"))?;
-
-    let mut rgba_pixels = vec![0_u8; total_bytes];
+    let (stride, mut rgba_pixels) = allocate_decoded_rgba_buffer(width, height)?;
     unsafe {
         // SAFETY: `rgba_pixels` has exact capacity `stride * height` for all rows of the frame.
         converter.CopyPixels(std::ptr::null(), stride, &mut rgba_pixels)
@@ -500,5 +541,26 @@ mod tests {
         // Dropping uncommitted reservation removes the file
         drop(reservation);
         assert!(!reserved_path.exists());
+    }
+
+    #[test]
+    fn decode_image_rgba_rejects_files_exceeding_64_mib() {
+        let dir = tempdir().unwrap();
+        let oversized_path = dir.path().join("oversized.png");
+        let file = fs::File::create(&oversized_path).unwrap();
+        file.set_len(MAX_DECODE_IMAGE_FILE_BYTES + 1).unwrap();
+        drop(file);
+
+        let err = decode_image_rgba(&oversized_path).unwrap_err();
+        assert!(err.to_string().contains("64 MiB"));
+    }
+
+    #[test]
+    fn allocate_decoded_rgba_buffer_enforces_64_mib_cap() {
+        assert!(allocate_decoded_rgba_buffer(8192, 8192).is_err());
+        assert!(allocate_decoded_rgba_buffer(4097, 4096).is_err());
+        let (stride, pixels) = allocate_decoded_rgba_buffer(16, 16).unwrap();
+        assert_eq!(stride, 64);
+        assert_eq!(pixels.len(), 1024);
     }
 }

@@ -2,7 +2,7 @@ use crate::infrastructure::PreferencesLoadError;
 use barepdf_core::PdfError;
 
 #[derive(Debug, thiserror::Error)]
-pub(crate) enum AppError {
+pub enum AppError {
     #[error(transparent)]
     Pdf(#[from] PdfError),
     #[error(transparent)]

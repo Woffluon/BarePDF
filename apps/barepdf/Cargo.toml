@@ -13,7 +13,6 @@ barepdf-core = { path = "../../crates/barepdf-core" }
 barepdf-pdf = { path = "../../crates/barepdf-pdf" }
 barepdf-render = { path = "../../crates/barepdf-render" }
 barepdf-platform = { path = "../../crates/barepdf-platform" }
-barepdf-platform-windows = { path = "../../crates/barepdf-platform-windows" }
 barepdf-i18n = { path = "../../crates/barepdf-i18n" }
 barepdf-ui = { path = "../../crates/barepdf-ui" }
 crossbeam-channel.workspace = true
@@ -31,11 +30,14 @@ tracing.workspace = true
 tempfile.workspace = true
 ureq.workspace = true
 uuid = { workspace = true, features = ["v4"] }
-i-slint-backend-winit = { version = "1.18.1", default-features = false }
-winit = { version = "0.30", default-features = false }
+i-slint-backend-winit.workspace = true
+winit.workspace = true
 
 [target.'cfg(windows)'.build-dependencies]
 winres.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+barepdf-platform-windows = { path = "../../crates/barepdf-platform-windows" }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 barepdf-platform-linux = { path = "../../crates/barepdf-platform-linux" }

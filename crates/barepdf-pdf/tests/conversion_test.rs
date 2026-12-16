@@ -176,6 +176,7 @@ impl ImageEncoder for RecordingEncoder {
     }
 }
 
+#[allow(deprecated)]
 fn idx(raw: u32) -> PageIndex {
     PageIndex::from_raw(raw)
 }
@@ -439,4 +440,64 @@ fn password_debug_output_is_redacted() {
 
     assert_eq!(debug, "JobPassword([REDACTED])");
     assert!(!debug.contains("never-log-me"));
+}
+
+#[test]
+fn conversion_error_maps_losslessly_to_pdf_error_and_preserves_source_chain() {
+    use std::error::Error as _;
+    use std::io;
+
+    assert!(matches!(
+        PdfError::from(ConversionError::Cancelled),
+        PdfError::Cancelled
+    ));
+    assert!(matches!(
+        PdfError::from(ConversionError::InvalidPageSelection("bad range".into())),
+        PdfError::InvalidPdfReason(ref msg) if msg == "bad range"
+    ));
+    assert!(matches!(
+        PdfError::from(ConversionError::DuplicatePage(idx(2))),
+        PdfError::InvalidPdfReason(ref msg) if msg.contains('3')
+    ));
+    assert!(matches!(
+        PdfError::from(ConversionError::OcrNotSupported {
+            pages: vec![idx(0)]
+        }),
+        PdfError::UnsupportedCapability { capability: "ocr" }
+    ));
+    assert!(matches!(
+        PdfError::from(ConversionError::ImageEncoderUnavailable),
+        PdfError::UnsupportedCapability {
+            capability: "image_encoder"
+        }
+    ));
+
+    let pdf_err = ConversionError::from(PdfError::IncorrectPassword);
+    assert!(pdf_err.source().is_some());
+    assert!(matches!(
+        pdf_err.source().and_then(|s| s.downcast_ref::<PdfError>()),
+        Some(PdfError::IncorrectPassword)
+    ));
+
+    let encode_err = ConversionError::ImageEncoding {
+        page_index: idx(1),
+        source: ImageEncodeError::from_io(io::Error::other("encode failed")),
+    };
+    assert!(encode_err.source().is_some());
+
+    let io_err = ConversionError::Io {
+        operation: "write output",
+        source: io::Error::new(io::ErrorKind::PermissionDenied, "denied"),
+    };
+    assert!(io_err.source().is_some());
+
+    assert!(ConversionError::Cancelled.source().is_none());
+    assert!(ConversionError::InvalidPageSelection("bad".into())
+        .source()
+        .is_none());
+    assert!(ConversionError::DuplicatePage(idx(0)).source().is_none());
+    assert!(ConversionError::OcrNotSupported { pages: Vec::new() }
+        .source()
+        .is_none());
+    assert!(ConversionError::ImageEncoderUnavailable.source().is_none());
 }

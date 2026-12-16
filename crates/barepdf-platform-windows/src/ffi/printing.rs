@@ -10,7 +10,7 @@ use windows_sys::Win32::Graphics::Gdi::{
 };
 use windows_sys::Win32::Graphics::Printing::{ClosePrinter, DocumentPropertiesW, OpenPrinterW};
 use windows_sys::Win32::Storage::Xps::{AbortDoc, EndDoc, EndPage, StartDocW, StartPage, DOCINFOW};
-use windows_sys::Win32::System::Memory::{GlobalLock, GlobalUnlock};
+use windows_sys::Win32::System::Memory::{GlobalLock, GlobalSize, GlobalUnlock};
 use windows_sys::Win32::UI::Controls::Dialogs::{
     CommDlgExtendedError, PrintDlgW, PD_ALLPAGES, PD_NOSELECTION, PD_PAGENUMS, PD_RETURNDC,
     PD_RETURNDEFAULT, PRINTDLGW,
@@ -244,51 +244,77 @@ fn dialog_printer_from_dialog(dialog: &PRINTDLGW) -> DialogPrinter {
     }
 }
 
-fn apply_orientation(dev_mode: HGLOBAL, orientation: PrintOrientation) {
-    if dev_mode.is_null() {
-        return;
+struct LockedDevMode {
+    handle: HGLOBAL,
+    ptr: *mut DEVMODEW,
+}
+
+impl LockedDevMode {
+    fn lock(dev_mode: HGLOBAL) -> Option<Self> {
+        if dev_mode.is_null() {
+            return None;
+        }
+        // SAFETY: `GlobalSize` accepts a valid `HGLOBAL` and returns 0 on failure.
+        let byte_len = unsafe { GlobalSize(dev_mode) };
+        if byte_len < std::mem::size_of::<DEVMODEW>() {
+            return None;
+        }
+        // SAFETY: `dev_mode` is non-null and its allocation covers at least `DEVMODEW`.
+        let ptr = unsafe { GlobalLock(dev_mode) }.cast::<DEVMODEW>();
+        if ptr.is_null() {
+            return None;
+        }
+        Some(Self {
+            handle: dev_mode,
+            ptr,
+        })
     }
+}
+
+impl Drop for LockedDevMode {
+    fn drop(&mut self) {
+        // SAFETY: `self.handle` was locked successfully in `LockedDevMode::lock`.
+        let _ = unsafe { GlobalUnlock(self.handle) };
+    }
+}
+
+fn apply_orientation(dev_mode: HGLOBAL, orientation: PrintOrientation) {
     let orientation = match orientation {
-        PrintOrientation::Portrait => i16::try_from(DMORIENT_PORTRAIT).unwrap_or(1),
-        PrintOrientation::Landscape => i16::try_from(DMORIENT_LANDSCAPE).unwrap_or(2),
+        PrintOrientation::Portrait => match i16::try_from(DMORIENT_PORTRAIT) {
+            Ok(v) => v,
+            Err(_) => return,
+        },
+        PrintOrientation::Landscape => match i16::try_from(DMORIENT_LANDSCAPE) {
+            Ok(v) => v,
+            Err(_) => return,
+        },
         PrintOrientation::Auto => return,
     };
-    // SAFETY: PrintDlgW returned a movable global-memory handle containing DEVMODEW. The pointer is
-    // used only while locked and no other thread can access this private dialog setup structure.
-    let pointer = unsafe { GlobalLock(dev_mode) }.cast::<DEVMODEW>();
-    if pointer.is_null() {
+    let Some(locked) = LockedDevMode::lock(dev_mode) else {
         return;
-    }
-    // SAFETY: `pointer` is non-null, locked from `PrintDlgW`'s `DEVMODEW` allocation, and unlocked
-    // immediately after updating the orientation fields.
+    };
+    // SAFETY: `LockedDevMode::lock` verified `GlobalSize >= size_of::<DEVMODEW>()` and
+    // exclusively locks the dialog-private `DEVMODEW` until `locked` drops.
     unsafe {
-        (*pointer).dmFields |= DM_ORIENTATION;
-        (*pointer).Anonymous1.Anonymous1.dmOrientation = orientation;
-        let _ = GlobalUnlock(dev_mode);
+        (*locked.ptr).dmFields |= DM_ORIENTATION;
+        (*locked.ptr).Anonymous1.Anonymous1.dmOrientation = orientation;
     }
 }
 
 fn apply_duplex(dev_mode: HGLOBAL, duplex: PrintDuplex) {
-    if dev_mode.is_null() {
-        return;
-    }
     let duplex_val = match duplex {
         PrintDuplex::OneSided => DMDUP_SIMPLEX,
         PrintDuplex::TwoSidedLongEdge => DMDUP_VERTICAL,
         PrintDuplex::TwoSidedShortEdge => DMDUP_HORIZONTAL,
     };
-    // SAFETY: PrintDlgW returned a movable global-memory handle containing DEVMODEW. The pointer is
-    // used only while locked and no other thread can access this private dialog setup structure.
-    let pointer = unsafe { GlobalLock(dev_mode) }.cast::<DEVMODEW>();
-    if pointer.is_null() {
+    let Some(locked) = LockedDevMode::lock(dev_mode) else {
         return;
-    }
-    // SAFETY: `pointer` is non-null, locked from `PrintDlgW`'s `DEVMODEW` allocation, and unlocked
-    // immediately after updating the duplex fields.
+    };
+    // SAFETY: `LockedDevMode::lock` verified `GlobalSize >= size_of::<DEVMODEW>()` and
+    // exclusively locks the dialog-private `DEVMODEW` until `locked` drops.
     unsafe {
-        (*pointer).dmFields |= DM_DUPLEX;
-        (*pointer).dmDuplex = duplex_val;
-        let _ = GlobalUnlock(dev_mode);
+        (*locked.ptr).dmFields |= DM_DUPLEX;
+        (*locked.ptr).dmDuplex = duplex_val;
     }
 }
 
@@ -303,6 +329,7 @@ pub(crate) fn create_direct_printer_device(
     duplex: PrintDuplex,
     copies: u16,
 ) -> Result<PrinterDevice, PrintError> {
+    let copies_i16 = i16::try_from(copies).map_err(|_| PrintError::InvalidCopies(copies))?;
     if printer_name.trim().is_empty() {
         return Err(PrintError::Platform {
             operation: "create_direct_printer_device empty name",
@@ -370,24 +397,26 @@ pub(crate) fn create_direct_printer_device(
                     // SAFETY: Pointer is within allocated devmode buffer.
                     unsafe {
                         (*devmode).dmFields |= DM_COPIES;
-                        (*devmode).Anonymous1.Anonymous1.dmCopies = copies as i16;
+                        (*devmode).Anonymous1.Anonymous1.dmCopies = copies_i16;
                     }
                 }
                 match orientation {
                     PrintOrientation::Portrait => {
-                        // SAFETY: Pointer is within allocated devmode buffer.
-                        unsafe {
-                            (*devmode).dmFields |= DM_ORIENTATION;
-                            (*devmode).Anonymous1.Anonymous1.dmOrientation =
-                                DMORIENT_PORTRAIT as i16;
+                        if let Ok(portrait) = i16::try_from(DMORIENT_PORTRAIT) {
+                            // SAFETY: Pointer is within allocated devmode buffer.
+                            unsafe {
+                                (*devmode).dmFields |= DM_ORIENTATION;
+                                (*devmode).Anonymous1.Anonymous1.dmOrientation = portrait;
+                            }
                         }
                     }
                     PrintOrientation::Landscape => {
-                        // SAFETY: Pointer is within allocated devmode buffer.
-                        unsafe {
-                            (*devmode).dmFields |= DM_ORIENTATION;
-                            (*devmode).Anonymous1.Anonymous1.dmOrientation =
-                                DMORIENT_LANDSCAPE as i16;
+                        if let Ok(landscape) = i16::try_from(DMORIENT_LANDSCAPE) {
+                            // SAFETY: Pointer is within allocated devmode buffer.
+                            unsafe {
+                                (*devmode).dmFields |= DM_ORIENTATION;
+                                (*devmode).Anonymous1.Anonymous1.dmOrientation = landscape;
+                            }
                         }
                     }
                     PrintOrientation::Auto => {}
@@ -697,6 +726,7 @@ fn wide_null(value: &OsStr) -> Vec<u16> {
 }
 
 #[cfg(test)]
+#[allow(deprecated)]
 mod tests {
     use super::{dialog_initial_values, fit_dimensions};
     use crate::printing::{PrintDialogOptions, PrintDuplex, PrintOrientation};
@@ -824,5 +854,51 @@ mod tests {
         let mut allocs = DialogAllocations::new();
         allocs.set(mem2, mem2); // Both point to the same memory
         drop(allocs); // Must not double-free
+    }
+
+    #[test]
+    fn locked_devmode_rejects_null_and_undersized_hglobal() {
+        use super::{apply_duplex, apply_orientation, LockedDevMode, SafeGlobalHandle};
+        use crate::printing::PrintOrientation;
+        use barepdf_platform::printing::PrintDuplex;
+        use windows_sys::Win32::Graphics::Gdi::DEVMODEW;
+        use windows_sys::Win32::System::Memory::{GlobalAlloc, GMEM_FIXED, GMEM_ZEROINIT};
+
+        assert!(LockedDevMode::lock(std::ptr::null_mut()).is_none());
+
+        // SAFETY: `GlobalAlloc` allocates 16 bytes (< `size_of::<DEVMODEW>()`) from the process heap.
+        let small = SafeGlobalHandle::new(unsafe { GlobalAlloc(GMEM_FIXED | GMEM_ZEROINIT, 16) });
+        assert!(!small.get().is_null());
+        assert!(LockedDevMode::lock(small.get()).is_none());
+        // Must safely no-op without out-of-bounds writes
+        apply_orientation(small.get(), PrintOrientation::Landscape);
+        apply_duplex(small.get(), PrintDuplex::TwoSidedLongEdge);
+
+        // SAFETY: `GlobalAlloc` allocates a full zero-initialized `DEVMODEW` buffer.
+        let valid = SafeGlobalHandle::new(unsafe {
+            GlobalAlloc(GMEM_FIXED | GMEM_ZEROINIT, std::mem::size_of::<DEVMODEW>())
+        });
+        assert!(!valid.get().is_null());
+        {
+            let locked = LockedDevMode::lock(valid.get()).expect("full DEVMODEW handle locks");
+            assert!(!locked.ptr.is_null());
+        }
+        apply_orientation(valid.get(), PrintOrientation::Landscape);
+        apply_duplex(valid.get(), PrintDuplex::TwoSidedLongEdge);
+    }
+
+    #[test]
+    fn create_direct_printer_device_rejects_copies_exceeding_i16_max() {
+        use super::create_direct_printer_device;
+        use crate::printing::PrintOrientation;
+        use barepdf_platform::printing::{PrintDuplex, PrintError};
+
+        let result = create_direct_printer_device(
+            "AnyPrinter",
+            PrintOrientation::Auto,
+            PrintDuplex::OneSided,
+            u16::MAX,
+        );
+        assert!(matches!(result, Err(PrintError::InvalidCopies(u16::MAX))));
     }
 }

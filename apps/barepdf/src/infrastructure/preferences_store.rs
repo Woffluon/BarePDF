@@ -1,12 +1,15 @@
+use crate::diagnostics::{self, DiagnosticEvent};
 use barepdf_core::UserPreferences;
 use std::fs;
-use std::io::{BufWriter, Write};
+use std::io::{BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::{mpsc, OnceLock};
+use std::time::Duration;
 
 const MAX_PREFERENCES_FILE_BYTES: u64 = 1024 * 1024; // 1 MiB limit
 
 #[derive(Debug, thiserror::Error)]
-pub(crate) enum PreferencesLoadError {
+pub enum PreferencesLoadError {
     #[error("failed to read preferences: {0}")]
     Read(#[from] std::io::Error),
     #[error("failed to parse preferences: {0}")]
@@ -15,12 +18,58 @@ pub(crate) enum PreferencesLoadError {
     Oversized { size: u64 },
 }
 
+#[cfg(any(not(windows), test))]
+fn is_absolute_xdg_path(path: &Path) -> bool {
+    #[cfg(windows)]
+    {
+        path.to_str().is_some_and(|text| text.starts_with('/')) || path.is_absolute()
+    }
+    #[cfg(not(windows))]
+    {
+        path.is_absolute()
+    }
+}
+
+#[cfg(any(not(windows), test))]
+fn resolve_xdg_config_path(
+    xdg_config_home: Option<&std::ffi::OsStr>,
+    home: Option<&std::ffi::OsStr>,
+) -> PathBuf {
+    if let Some(xdg) = xdg_config_home.filter(|value| !value.is_empty()) {
+        let path = PathBuf::from(xdg);
+        if is_absolute_xdg_path(&path) {
+            return path.join("barepdf").join("config.json");
+        }
+    }
+    if let Some(home_dir) = home.filter(|value| !value.is_empty()) {
+        return PathBuf::from(home_dir)
+            .join(".config")
+            .join("barepdf")
+            .join("config.json");
+    }
+    PathBuf::from("config.json")
+}
+
 #[must_use]
 pub(crate) fn default_config_path() -> PathBuf {
-    std::env::var_os("APPDATA").map_or_else(
-        || PathBuf::from("config.json"),
-        |app_data| PathBuf::from(app_data).join("BarePDF").join("config.json"),
-    )
+    #[cfg(windows)]
+    {
+        std::env::var_os("APPDATA")
+            .filter(|value| !value.is_empty())
+            .or_else(|| std::env::var_os("LOCALAPPDATA").filter(|value| !value.is_empty()))
+            .map_or_else(
+                || PathBuf::from("config.json"),
+                |app_data| PathBuf::from(app_data).join("BarePDF").join("config.json"),
+            )
+    }
+
+    #[cfg(not(windows))]
+    {
+        resolve_xdg_config_path(
+            std::env::var_os("XDG_CONFIG_HOME").as_deref(),
+            std::env::var_os("HOME").as_deref(),
+        )
+    }
 }
 
 /// Reads preferences while enforcing size bounds and sanitizing values.
@@ -29,14 +78,38 @@ pub(crate) fn default_config_path() -> PathBuf {
 ///
 /// Returns an error when the preference file cannot be read, exceeds size limits, or cannot be parsed.
 pub(crate) fn try_load_from_file(path: &Path) -> Result<UserPreferences, PreferencesLoadError> {
-    let metadata = fs::metadata(path)?;
+    let file = fs::File::open(path)?;
+    let metadata = file.metadata()?;
+    if !metadata.is_file() {
+        return Err(PreferencesLoadError::Read(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "preferences path is not a regular file",
+        )));
+    }
     if metadata.len() > MAX_PREFERENCES_FILE_BYTES {
         return Err(PreferencesLoadError::Oversized {
             size: metadata.len(),
         });
     }
-    let content = fs::read_to_string(path)?;
-    let mut prefs: UserPreferences = serde_json::from_str(&content)?;
+
+    let initial_cap = usize::try_from(metadata.len().min(MAX_PREFERENCES_FILE_BYTES)).unwrap_or(0);
+    let mut bytes = Vec::new();
+    bytes
+        .try_reserve_exact(initial_cap)
+        .map_err(|_| std::io::Error::from(std::io::ErrorKind::OutOfMemory))?;
+
+    file.take(MAX_PREFERENCES_FILE_BYTES + 1)
+        .read_to_end(&mut bytes)?;
+    if u64::try_from(bytes.len()).is_ok_and(|len| len > MAX_PREFERENCES_FILE_BYTES) {
+        return Err(PreferencesLoadError::Oversized {
+            size: u64::try_from(bytes.len()).unwrap_or(u64::MAX),
+        });
+    }
+
+    let content = std::str::from_utf8(&bytes).map_err(|error| {
+        PreferencesLoadError::Read(std::io::Error::new(std::io::ErrorKind::InvalidData, error))
+    })?;
+    let mut prefs: UserPreferences = serde_json::from_str(content)?;
     prefs.sanitize_bounds();
     Ok(prefs)
 }
@@ -94,6 +167,119 @@ pub(crate) fn save_to_file(
     path: &Path,
 ) -> Result<(), std::io::Error> {
     try_save_to_file(preferences, path)
+}
+
+struct PrefsSaveRequest {
+    preferences: UserPreferences,
+    path: PathBuf,
+    done: Option<mpsc::SyncSender<bool>>,
+}
+
+fn get_prefs_sender() -> Option<&'static mpsc::Sender<PrefsSaveRequest>> {
+    static SENDER: OnceLock<Option<mpsc::Sender<PrefsSaveRequest>>> = OnceLock::new();
+    SENDER
+        .get_or_init(|| {
+            let (sender, receiver) = mpsc::channel();
+            match std::thread::Builder::new()
+                .name("barepdf-prefs-io".into())
+                .spawn(move || run_prefs_worker(receiver))
+            {
+                Ok(_) => Some(sender),
+                Err(error) => {
+                    diagnostics::warn_redacted(DiagnosticEvent::PreferencesSave, &error);
+                    None
+                }
+            }
+        })
+        .as_ref()
+}
+
+fn run_prefs_worker(receiver: mpsc::Receiver<PrefsSaveRequest>) {
+    while let Ok(mut request) = receiver.recv() {
+        let mut done_senders = Vec::new();
+        if let Some(done) = request.done.take() {
+            done_senders.push(done);
+        }
+
+        while let Ok(next) = receiver.try_recv() {
+            if next.path == request.path {
+                request.preferences = next.preferences;
+                if let Some(done) = next.done {
+                    done_senders.push(done);
+                }
+            } else {
+                let res = save_to_file(&request.preferences, &request.path);
+                let ok = res.is_ok();
+                if let Err(ref error) = res {
+                    diagnostics::warn_redacted(DiagnosticEvent::PreferencesSave, error);
+                }
+                for tx in done_senders.drain(..) {
+                    let _ = tx.send(ok);
+                }
+
+                request = next;
+                if let Some(done) = request.done.take() {
+                    done_senders.push(done);
+                }
+            }
+        }
+
+        let res = save_to_file(&request.preferences, &request.path);
+        let ok = res.is_ok();
+        if let Err(ref error) = res {
+            diagnostics::warn_redacted(DiagnosticEvent::PreferencesSave, error);
+        }
+        for tx in done_senders {
+            let _ = tx.send(ok);
+        }
+    }
+}
+
+pub(crate) fn persist_preferences_async(
+    preferences: &UserPreferences,
+    preferences_path: &Path,
+) -> bool {
+    if let Some(sender) = get_prefs_sender() {
+        let req = PrefsSaveRequest {
+            preferences: preferences.clone(),
+            path: preferences_path.to_path_buf(),
+            done: None,
+        };
+        if sender.send(req).is_ok() {
+            return true;
+        }
+    }
+
+    if let Err(error) = save_to_file(preferences, preferences_path) {
+        diagnostics::warn_redacted(DiagnosticEvent::PreferencesSave, &error);
+        return false;
+    }
+    true
+}
+
+pub(crate) fn persist_preferences_sync(
+    preferences: &UserPreferences,
+    preferences_path: &Path,
+) -> bool {
+    if let Some(sender) = get_prefs_sender() {
+        let (tx, rx) = mpsc::sync_channel(1);
+        let req = PrefsSaveRequest {
+            preferences: preferences.clone(),
+            path: preferences_path.to_path_buf(),
+            done: Some(tx),
+        };
+        if sender.send(req).is_ok() {
+            if let Ok(ok) = rx.recv_timeout(Duration::from_secs(5)) {
+                return ok;
+            }
+        }
+    }
+
+    if let Err(error) = save_to_file(preferences, preferences_path) {
+        diagnostics::warn_redacted(DiagnosticEvent::PreferencesSave, &error);
+        return false;
+    }
+    true
 }
 
 #[cfg(test)]
@@ -298,5 +484,135 @@ mod tests {
         assert_eq!(legacy.last_window_height, 640);
         assert!(legacy.window_maximized);
         assert!(!legacy.onboarding_tour_seen);
+    }
+
+    #[test]
+    fn resolve_xdg_config_path_honors_absolute_xdg_then_home_then_fallback() {
+        use std::ffi::OsStr;
+
+        assert_eq!(
+            resolve_xdg_config_path(Some(OsStr::new("/xdg/config")), Some(OsStr::new("/home/u"))),
+            PathBuf::from("/xdg/config")
+                .join("barepdf")
+                .join("config.json")
+        );
+        // Relative or empty XDG_CONFIG_HOME falls back to HOME/.config
+        assert_eq!(
+            resolve_xdg_config_path(
+                Some(OsStr::new("relative/config")),
+                Some(OsStr::new("/home/u")),
+            ),
+            PathBuf::from("/home/u")
+                .join(".config")
+                .join("barepdf")
+                .join("config.json")
+        );
+        assert_eq!(
+            resolve_xdg_config_path(Some(OsStr::new("")), Some(OsStr::new("/home/u"))),
+            PathBuf::from("/home/u")
+                .join(".config")
+                .join("barepdf")
+                .join("config.json")
+        );
+        assert_eq!(
+            resolve_xdg_config_path(None, None),
+            PathBuf::from("config.json")
+        );
+        assert_eq!(
+            resolve_xdg_config_path(Some(OsStr::new("")), Some(OsStr::new(""))),
+            PathBuf::from("config.json")
+        );
+    }
+
+    #[test]
+    fn try_load_from_file_enforces_exact_byte_bound_and_regular_file_check() {
+        let directory = tempfile::tempdir().expect("create temp directory");
+
+        // Directory is rejected (PermissionDenied on Windows File::open, InvalidInput on Unix !is_file)
+        let dir_err = try_load_from_file(directory.path()).expect_err("directory must be rejected");
+        assert!(matches!(
+            dir_err,
+            PreferencesLoadError::Read(ref io_err)
+                if matches!(
+                    io_err.kind(),
+                    std::io::ErrorKind::InvalidInput | std::io::ErrorKind::PermissionDenied
+                )
+        ));
+
+        // Exactly MAX_PREFERENCES_FILE_BYTES valid JSON succeeds
+        let exact_path = directory.path().join("exact.json");
+        let prefix = b"{\"theme\":\"Dark\"}";
+        let mut exact_bytes = Vec::with_capacity(MAX_PREFERENCES_FILE_BYTES as usize);
+        exact_bytes.extend_from_slice(prefix);
+        exact_bytes.resize(MAX_PREFERENCES_FILE_BYTES as usize, b' ');
+        fs::write(&exact_path, &exact_bytes).expect("write exact-limit file");
+        let loaded = try_load_from_file(&exact_path).expect("exact limit should succeed");
+        assert_eq!(loaded.theme, ThemeMode::Dark);
+
+        // MAX_PREFERENCES_FILE_BYTES + 1 is rejected as Oversized
+        let over_path = directory.path().join("over.json");
+        exact_bytes.push(b' ');
+        fs::write(&over_path, &exact_bytes).expect("write over-limit file");
+        let over_err = try_load_from_file(&over_path).expect_err("over-limit must fail");
+        assert!(matches!(
+            over_err,
+            PreferencesLoadError::Oversized { size } if size == MAX_PREFERENCES_FILE_BYTES + 1
+        ));
+
+        // Invalid UTF-8 returns Read(InvalidData)
+        let utf8_path = directory.path().join("bad_utf8.json");
+        fs::write(&utf8_path, [0xFF_u8, 0xFE_u8]).expect("write invalid utf8");
+        let utf8_err = try_load_from_file(&utf8_path).expect_err("invalid utf8 must fail");
+        assert!(matches!(
+            utf8_err,
+            PreferencesLoadError::Read(ref io_err)
+                if io_err.kind() == std::io::ErrorKind::InvalidData
+        ));
+    }
+
+    #[test]
+    fn persist_preferences_synchronously_saves_when_window_is_none() {
+        let temp_dir = tempfile::tempdir().expect("create temp dir");
+        let path = temp_dir.path().join("config.json");
+        let prefs = UserPreferences {
+            last_window_width: 1234,
+            last_window_height: 5678,
+            ..UserPreferences::default()
+        };
+
+        assert!(persist_preferences_sync(&prefs, &path));
+
+        let loaded = load(&path);
+        assert_eq!(loaded.last_window_width, 1234);
+        assert_eq!(loaded.last_window_height, 5678);
+    }
+
+    #[test]
+    fn persist_preferences_coalesces_rapid_updates() {
+        let temp_dir = tempfile::tempdir().expect("create temp dir");
+        let path = temp_dir.path().join("config_coalesce.json");
+
+        if let Some(sender) = get_prefs_sender() {
+            for i in 1..=20 {
+                let prefs = UserPreferences {
+                    last_window_width: 1000 + i,
+                    ..UserPreferences::default()
+                };
+                let _ = sender.send(PrefsSaveRequest {
+                    preferences: prefs,
+                    path: path.clone(),
+                    done: None,
+                });
+            }
+        }
+
+        let prefs = UserPreferences {
+            last_window_width: 9999,
+            ..UserPreferences::default()
+        };
+        assert!(persist_preferences_sync(&prefs, &path));
+
+        let loaded = load(&path);
+        assert_eq!(loaded.last_window_width, 9999);
     }
 }

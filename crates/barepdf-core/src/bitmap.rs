@@ -155,6 +155,16 @@ pub trait ImageEncoder: Send + Sync {
     ) -> Result<(), ImageEncodeError>;
 }
 
+pub trait ImageDecoder: Send + Sync {
+    /// Decodes an image file at `path` into a tightly packed RGBA [`RawBitmap`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ImageEncodeError`] if the file cannot be read, format is unsupported,
+    /// or image dimensions exceed safe limits.
+    fn decode_rgba(&self, path: &Path) -> Result<RawBitmap, ImageEncodeError>;
+}
+
 #[cfg(test)]
 mod tests {
     use super::RawBitmap;

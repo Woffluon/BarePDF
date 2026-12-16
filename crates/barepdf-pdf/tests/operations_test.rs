@@ -69,6 +69,7 @@ fn inspect_pdf(path: &Path) -> (usize, Vec<(f32, f32)>, Vec<PdfPageRenderRotatio
     (count, dimensions, rotations)
 }
 
+#[allow(deprecated)]
 fn idx(i: u32) -> PageIndex {
     PageIndex::from_raw(i)
 }
@@ -985,14 +986,14 @@ fn test_crop_pages_modifies_page_dimensions() {
 
     let crops = vec![
         PageCropRect {
-            page_index: 0,
+            page_index: idx(0),
             left: 10.0,
             bottom: 20.0,
             right: 80.0,
             top: 120.0,
         },
         PageCropRect {
-            page_index: 1,
+            page_index: idx(1),
             left: 20.0,
             bottom: 40.0,
             right: 150.0,
@@ -1035,7 +1036,7 @@ fn test_crop_pages_out_of_bounds_fails() {
     create_test_pdf(&src, 2);
 
     let crops = vec![PageCropRect {
-        page_index: 5,
+        page_index: idx(5),
         left: 10.0,
         bottom: 20.0,
         right: 80.0,
@@ -1058,7 +1059,7 @@ fn test_crop_pages_invalid_box_fails() {
     create_test_pdf(&src, 2);
 
     let invalid_horizontal = vec![PageCropRect {
-        page_index: 0,
+        page_index: idx(0),
         left: 80.0,
         bottom: 20.0,
         right: 10.0,
@@ -1068,7 +1069,7 @@ fn test_crop_pages_invalid_box_fails() {
     assert!(!output.exists());
 
     let invalid_vertical = vec![PageCropRect {
-        page_index: 0,
+        page_index: idx(0),
         left: 10.0,
         bottom: 120.0,
         right: 80.0,
@@ -1087,7 +1088,7 @@ fn test_crop_pages_non_existent_source_fails() {
     let output = dir.path().join("cropped.pdf");
 
     let crops = vec![PageCropRect {
-        page_index: 0,
+        page_index: idx(0),
         left: 10.0,
         bottom: 20.0,
         right: 80.0,
@@ -1107,7 +1108,7 @@ fn test_crop_pages_in_place_succeeds() {
     create_test_pdf(&src, 1);
 
     let crops = vec![PageCropRect {
-        page_index: 0,
+        page_index: idx(0),
         left: 10.0,
         bottom: 10.0,
         right: 60.0,
@@ -1136,7 +1137,7 @@ fn test_save_with_annotations_flattens_free_text() {
     let mut annotations = DocumentAnnotations::default();
     annotations.free_texts.push(FreeTextAnnotation {
         id: uuid::Uuid::new_v4(),
-        page_index: 0,
+        page_index: idx(0),
         x: 5.0,
         y: 50.0,
         text: "Hello BarePDF FreeText".to_string(),
@@ -1173,7 +1174,7 @@ fn test_save_with_annotations_flattens_multiline_free_text() {
     let mut annotations = DocumentAnnotations::default();
     annotations.free_texts.push(FreeTextAnnotation {
         id: uuid::Uuid::new_v4(),
-        page_index: 0,
+        page_index: idx(0),
         x: 20.0,
         y: 100.0,
         text: "Line One\nLine Two".to_string(),
@@ -1657,4 +1658,205 @@ fn test_split_concurrent_with_interactive_pdfium_render_and_reads() {
         .expect("background split thread joined")
         .expect("background split succeeded");
     assert_eq!(split_files.len(), 16);
+}
+
+#[test]
+fn test_operation_context_cancellation_stops_batch_operations_and_cleans_temps() {
+    use barepdf_core::{CancellationToken, CompressionMode};
+    use barepdf_pdf::OperationContext;
+
+    let dir = tempdir().expect("tempdir");
+    let src = dir.path().join("ten_pages.pdf");
+    create_test_pdf(&src, 10);
+
+    // Pre-cancelled token stops immediately before creating output
+    let pre_cancelled = CancellationToken::new();
+    pre_cancelled.cancel();
+    let merge_out = dir.path().join("cancelled_merge.pdf");
+    let res = PdfOperations::merge_files_with_context(
+        &[PdfOperationInput::new(&src, None)],
+        &merge_out,
+        OperationContext::new(Some(&pre_cancelled), None),
+    );
+    assert!(matches!(res, Err(PdfError::Cancelled)));
+    assert!(!merge_out.exists());
+
+    // Cancel mid-operation via progress callback during compress
+    let mid_token = CancellationToken::new();
+    let token_clone = mid_token.clone();
+    let mut cb = |progress: barepdf_pdf::PdfOperationProgress| {
+        if progress.stage == barepdf_pdf::PdfOperationStage::ReadingSource && progress.current >= 2
+        {
+            token_clone.cancel();
+        }
+    };
+    let compress_out = dir.path().join("cancelled_compress.pdf");
+    let compress_res = PdfOperations::compress_pdf_with_context(
+        &src,
+        CompressionMode::Balanced,
+        &compress_out,
+        None,
+        OperationContext::new(Some(&mid_token), Some(&mut cb)),
+    );
+    assert!(matches!(compress_res, Err(PdfError::Cancelled)));
+    assert!(!compress_out.exists());
+
+    let leftover_temps: Vec<_> = std::fs::read_dir(dir.path())
+        .expect("read dir")
+        .filter_map(|e| e.ok())
+        .filter(|e| e.file_name().to_string_lossy().contains(".tmp-"))
+        .collect();
+    assert!(leftover_temps.is_empty());
+}
+
+#[test]
+fn test_split_by_ranges_splits_expected_page_counts_and_cleans_up_on_cancel() {
+    use barepdf_core::CancellationToken;
+    use barepdf_pdf::OperationContext;
+
+    let dir = tempdir().expect("tempdir");
+    let src = dir.path().join("ten_pages.pdf");
+    let out_dir = dir.path().join("range_split");
+    std::fs::create_dir_all(&out_dir).expect("create out_dir");
+    create_test_pdf(&src, 10);
+
+    let files = PdfOperations::split_by_ranges_with_context(
+        &src,
+        &["1-3", "4-7", "8-10"],
+        &out_dir,
+        "chapter",
+        None,
+        OperationContext::default(),
+    )
+    .expect("range split succeeds");
+    assert_eq!(files.len(), 3);
+    let counts: Vec<usize> = files.iter().map(|p| inspect_pdf(p).0).collect();
+    assert_eq!(counts, vec![3, 4, 3]);
+
+    // Cancel after first part is processed; all partial files must be rolled back
+    let cancel_dir = dir.path().join("range_cancel");
+    std::fs::create_dir_all(&cancel_dir).expect("create cancel_dir");
+    let token = CancellationToken::new();
+    let token_clone = token.clone();
+    let mut cb = |progress: barepdf_pdf::PdfOperationProgress| {
+        if progress.stage == barepdf_pdf::PdfOperationStage::ProcessingPage && progress.current >= 4
+        {
+            token_clone.cancel();
+        }
+    };
+    let cancel_res = PdfOperations::split_by_ranges_with_context(
+        &src,
+        &["1-3", "4-7", "8-10"],
+        &cancel_dir,
+        "chapter",
+        None,
+        OperationContext::new(Some(&token), Some(&mut cb)),
+    );
+    assert!(matches!(cancel_res, Err(PdfError::Cancelled)));
+
+    let remaining: Vec<_> = std::fs::read_dir(&cancel_dir)
+        .expect("read cancel_dir")
+        .filter_map(|e| e.ok())
+        .collect();
+    assert!(
+        remaining.is_empty(),
+        "no partial split files or temp files should remain after cancel"
+    );
+}
+
+#[test]
+fn test_images_to_pdf_with_decoder_and_direct_jpeg() {
+    use barepdf_core::{ImageDecoder, ImageEncodeError, RawBitmap};
+    use barepdf_pdf::{ImagePageSizing, OperationContext, PdfBackend};
+    use std::collections::HashMap;
+
+    struct FakeImageDecoder {
+        images: HashMap<PathBuf, (u32, u32, [u8; 4])>,
+    }
+
+    impl ImageDecoder for FakeImageDecoder {
+        fn decode_rgba(&self, path: &Path) -> Result<RawBitmap, ImageEncodeError> {
+            let (w, h, px) = self
+                .images
+                .get(path)
+                .copied()
+                .ok_or_else(|| ImageEncodeError::new("unknown fake image"))?;
+            let pixels = px.repeat((w as usize) * (h as usize));
+            RawBitmap::new(w, h, pixels).map_err(|e| ImageEncodeError::new(e.to_string()))
+        }
+    }
+
+    let dir = tempdir().expect("tempdir");
+    let img1 = dir.path().join("page1.png");
+    let img2 = dir.path().join("page2.png");
+    std::fs::write(&img1, b"fake-png-1").expect("write fake png 1");
+    std::fs::write(&img2, b"fake-png-2").expect("write fake png 2");
+
+    let mut map = HashMap::new();
+    map.insert(img1.clone(), (144, 72, [255, 0, 0, 255]));
+    map.insert(img2.clone(), (288, 144, [0, 128, 255, 255]));
+    let decoder = FakeImageDecoder { images: map };
+
+    let out_dpi = dir.path().join("from_images_dpi.pdf");
+    PdfOperations::images_to_pdf_with_context(
+        &[img1.clone(), img2.clone()],
+        &out_dpi,
+        ImagePageSizing::FitImagePixelsAtDpi { dpi: 72.0 },
+        Some(&decoder),
+        OperationContext::default(),
+    )
+    .expect("images_to_pdf with DPI sizing succeeds");
+
+    let engine = PdfiumEngine::new().expect("PDFiumEngine initializes");
+    let doc_dpi = engine
+        .open_path(&out_dpi, None)
+        .expect("open generated pdf");
+    assert_eq!(doc_dpi.page_count().expect("page count").get(), 2);
+    let (w0, h0) = doc_dpi
+        .page_dimensions(PageIndex::zero())
+        .expect("page 0 dims");
+    let (w1, h1) = doc_dpi
+        .page_dimensions(PageIndex::try_from_raw(1).expect("p1"))
+        .expect("page 1 dims");
+    assert!((w0 - 144.0).abs() < 0.5 && (h0 - 72.0).abs() < 0.5);
+    assert!((w1 - 288.0).abs() < 0.5 && (h1 - 144.0).abs() < 0.5);
+
+    // FitA4PreserveAspect
+    let out_a4 = dir.path().join("from_images_a4.pdf");
+    PdfOperations::images_to_pdf_with_context(
+        &[img1, img2],
+        &out_a4,
+        ImagePageSizing::FitA4PreserveAspect,
+        Some(&decoder),
+        OperationContext::default(),
+    )
+    .expect("images_to_pdf with A4 sizing succeeds");
+    let doc_a4 = engine.open_path(&out_a4, None).expect("open A4 pdf");
+    let (a4_w, a4_h) = doc_a4
+        .page_dimensions(PageIndex::zero())
+        .expect("a4 page 0 dims");
+    assert!((a4_w - 595.28).abs() < 1.0 && (a4_h - 841.89).abs() < 1.0);
+
+    // Direct JPEG path without ImageDecoder
+    let jpeg_path = dir.path().join("direct.jpg");
+    let rgb = vec![120_u8; 64 * 48 * 3];
+    let jpeg_bytes =
+        barepdf_pdf::jpeg_encoder::encode_rgb_jpeg(&rgb, 64, 48, 80).expect("encode jpeg");
+    std::fs::write(&jpeg_path, jpeg_bytes).expect("write jpeg");
+
+    let out_jpeg = dir.path().join("from_jpeg.pdf");
+    PdfOperations::images_to_pdf_with_context(
+        &[jpeg_path],
+        &out_jpeg,
+        ImagePageSizing::FitImagePixelsAtDpi { dpi: 72.0 },
+        None,
+        OperationContext::default(),
+    )
+    .expect("direct JPEG embedding succeeds without decoder");
+    let doc_jpeg = engine.open_path(&out_jpeg, None).expect("open jpeg pdf");
+    assert_eq!(doc_jpeg.page_count().expect("page count").get(), 1);
+    let (jw, jh) = doc_jpeg
+        .page_dimensions(PageIndex::zero())
+        .expect("jpeg page dims");
+    assert!((jw - 64.0).abs() < 0.5 && (jh - 48.0).abs() < 0.5);
 }

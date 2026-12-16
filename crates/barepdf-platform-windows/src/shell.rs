@@ -1,53 +1,6 @@
 use crate::ffi;
+pub use barepdf_platform::validate_external_url as validate_url;
 use barepdf_platform::PlatformError;
-
-/// Validates that a URL strictly uses http or https scheme and contains no control characters,
-/// whitespace, quotes, backslashes, or shell metacharacters.
-///
-/// # Errors
-///
-/// Returns [`PlatformError::InvalidData`] if validation fails.
-pub fn validate_url(url: &str) -> Result<(), PlatformError> {
-    let is_https = url
-        .get(..8)
-        .is_some_and(|s| s.eq_ignore_ascii_case("https://"));
-    let is_http = url
-        .get(..7)
-        .is_some_and(|s| s.eq_ignore_ascii_case("http://"));
-    if !is_https && !is_http {
-        return Err(PlatformError::InvalidData {
-            operation: "Could not open URL",
-            reason: "URL must use http or https scheme",
-        });
-    }
-
-    for ch in url.chars() {
-        if ch.is_ascii_control() || ch.is_ascii_whitespace() {
-            return Err(PlatformError::InvalidData {
-                operation: "Could not open URL",
-                reason: "URL contains control characters or whitespace",
-            });
-        }
-        if matches!(ch, '"' | '\'' | '`' | '^' | '<' | '>' | '|' | '\\') {
-            return Err(PlatformError::InvalidData {
-                operation: "Could not open URL",
-                reason: "URL contains disallowed characters or shell metacharacters",
-            });
-        }
-    }
-
-    let scheme_len = if is_https { 8 } else { 7 };
-    let rest = &url[scheme_len..];
-    let host = rest.split(['/', '?', '#']).next().unwrap_or("");
-    if host.is_empty() || host.starts_with(':') || host.starts_with('@') {
-        return Err(PlatformError::InvalidData {
-            operation: "Could not open URL",
-            reason: "URL host is missing or invalid",
-        });
-    }
-
-    Ok(())
-}
 
 /// Opens a trusted URL in the user's default browser.
 ///

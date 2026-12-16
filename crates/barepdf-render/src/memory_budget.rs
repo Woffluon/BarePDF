@@ -7,11 +7,20 @@ pub struct SystemHardwareProfile {
 }
 
 impl SystemHardwareProfile {
+    /// Detects the hardware profile using `BAREPDF_TOTAL_RAM_MB` or `/proc/meminfo` (on Linux),
+    /// falling back to `4096` MiB when no platform RAM measurement is supplied.
+    ///
+    /// On Windows, `barepdf-render` intentionally avoids a `windows-sys` dependency; application
+    /// entry points on Windows should call `SystemHardwareProfile::detect_with_platform_ram(detect_total_ram_mb())`
+    /// using `barepdf_platform_windows::detect_total_ram_mb()` instead of this method.
     #[must_use]
     pub fn detect() -> Self {
         Self::detect_with_platform_ram(None)
     }
 
+    /// Detects the hardware profile using an optional platform-supplied physical RAM size in MiB
+    /// (for example `detect_with_platform_ram(detect_total_ram_mb())` on Windows), while still
+    /// honoring `BAREPDF_TOTAL_RAM_MB` as the highest-priority override.
     #[must_use]
     pub fn detect_with_platform_ram(platform_ram_mb: Option<u64>) -> Self {
         let env_ram = std::env::var("BAREPDF_TOTAL_RAM_MB").ok();

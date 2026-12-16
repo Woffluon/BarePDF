@@ -1,6 +1,8 @@
+#![allow(deprecated)]
+
 use std::collections::HashMap;
 
-use barepdf::controllers::search_controller;
+use barepdf::application::search_controller;
 use barepdf_core::layout::{ContinuousLayout, PageLayoutBox};
 use barepdf_core::search::{SearchMatch, SearchQuery};
 use barepdf_core::types::{GlyphRect, PageIndex, PageTextGeometry};

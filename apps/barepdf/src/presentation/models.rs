@@ -5,7 +5,7 @@ use super::ui::{
     compute_search_highlights, compute_selection_boxes, ensure_layout, visible_page_indices,
 };
 use barepdf_core::{InkStroke, SignaturePayload, ViewingMode};
-use barepdf_i18n::{t, ResolvedLanguage};
+use barepdf_i18n::{t, LanguageExt as _, ResolvedLanguage};
 use barepdf_render::RenderKind;
 use barepdf_ui::{AppWindow, FreeTextItem, PageItem, TabItem, ThumbnailItem};
 use slint::{Image, Model, ModelRc, Rgba8Pixel, SharedPixelBuffer, SharedString, VecModel};
@@ -213,7 +213,7 @@ pub(crate) fn refresh_annotation_overlays(app: &mut AppState, window: &AppWindow
             .map(|ft| {
                 let (pw, ph) = app
                     .page_dimensions
-                    .get(ft.page_index)
+                    .get(ft.page_index.get() as usize)
                     .copied()
                     .unwrap_or(app.first_page_dimensions);
                 let x_ratio = if pw > 0.0 {
@@ -228,7 +228,7 @@ pub(crate) fn refresh_annotation_overlays(app: &mut AppState, window: &AppWindow
                 };
                 let [r, g, b, a] = ft.color_rgba;
                 FreeTextItem {
-                    page_index: ft.page_index as i32,
+                    page_index: ft.page_index.get() as i32,
                     x_ratio,
                     y_ratio,
                     text: SharedString::from(ft.text.as_str()),
@@ -798,7 +798,7 @@ pub(crate) fn refresh_tab_model(app: &AppState, window: &AppWindow) {
         .tabs()
         .iter()
         .map(|tab| TabItem {
-            id: tab.id.to_slint_id(),
+            id: tab.id.to_slint_id().unwrap_or(i32::MAX),
             title: SharedString::from(tab.title.as_str()),
             is_active: active == Some(tab.id),
             is_loading: tab.is_loading(),
@@ -817,8 +817,10 @@ pub(crate) fn refresh_bookmark_model(app: &AppState, window: &AppWindow) {
                 for bookmark in &session.bookmarks {
                     model.push(BookmarkItem {
                         title: SharedString::from(bookmark.title.as_str()),
-                        page_index: bookmark.page_index as i32,
-                        page_number: SharedString::from((bookmark.page_index + 1).to_string()),
+                        page_index: bookmark.page_index.get() as i32,
+                        page_number: SharedString::from(
+                            (bookmark.page_index.get() + 1).to_string(),
+                        ),
                     });
                 }
             }
@@ -945,6 +947,7 @@ fn thumbnail_page_label(language: ResolvedLanguage, index: u32) -> SharedString 
 }
 
 #[cfg(test)]
+#[allow(deprecated)]
 mod tests {
     use super::*;
     use crate::application::{DocumentState, ReadyDocument};

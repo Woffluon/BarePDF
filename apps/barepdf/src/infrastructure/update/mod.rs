@@ -2,10 +2,7 @@ mod download;
 mod manifest;
 mod transport;
 
-#[cfg(target_os = "linux")]
-use barepdf_platform_linux::launch_package_installer as launch_installer;
-#[cfg(not(target_os = "linux"))]
-use barepdf_platform_windows::launch_installer;
+use crate::infrastructure::platform::launch_installer;
 use crossbeam_channel::{bounded, Receiver, RecvTimeoutError, Sender, TryRecvError, TrySendError};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -22,7 +19,7 @@ const COMMAND_CAPACITY: usize = 16;
 const EVENT_CAPACITY: usize = 16;
 const COMPLETION_CAPACITY: usize = 1;
 const SHUTDOWN_JOIN_TIMEOUT: Duration = Duration::from_millis(250);
-const SHUTDOWN_RETRY_TIMEOUT: Duration = Duration::from_millis(750);
+const SHUTDOWN_DROP_TOTAL_BUDGET: Duration = Duration::from_millis(400);
 
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum UpdateFailure {
@@ -159,7 +156,7 @@ impl UpdateWorker {
         self.check_canceller.clone()
     }
 
-    pub(crate) fn shutdown(&mut self) -> Result<(), UpdateShutdownError> {
+    fn shutdown_with_timeout(&mut self, timeout: Duration) -> Result<(), UpdateShutdownError> {
         self.cancelled.store(true, Ordering::Release);
         self.check_canceller.cancel_pending_check();
         drop(self.shutdown_tx.take());
@@ -167,11 +164,6 @@ impl UpdateWorker {
         if self.worker.is_none() {
             return Ok(());
         }
-        let timeout = if self.shutdown_timed_out {
-            SHUTDOWN_RETRY_TIMEOUT
-        } else {
-            SHUTDOWN_JOIN_TIMEOUT
-        };
         match self.completed.recv_timeout(timeout) {
             Ok(()) | Err(RecvTimeoutError::Disconnected) => {}
             Err(RecvTimeoutError::Timeout) => {
@@ -184,16 +176,31 @@ impl UpdateWorker {
         };
         worker.join().map_err(|_| UpdateShutdownError::Panicked)
     }
+
+    pub(crate) fn shutdown(&mut self) -> Result<(), UpdateShutdownError> {
+        let timeout = if self.shutdown_timed_out {
+            SHUTDOWN_DROP_TOTAL_BUDGET.saturating_sub(SHUTDOWN_JOIN_TIMEOUT)
+        } else {
+            SHUTDOWN_JOIN_TIMEOUT
+        };
+        self.shutdown_with_timeout(timeout)
+    }
 }
 
 impl Drop for UpdateWorker {
     fn drop(&mut self) {
-        let _ = self.shutdown();
-        if let Some(worker) = self.worker.take() {
-            self.cancelled.store(true, Ordering::Release);
-            self.check_canceller.cancel_pending_check();
-            let _ = self.completed.recv_timeout(SHUTDOWN_RETRY_TIMEOUT);
-            let _ = worker.join();
+        let timeout = if self.shutdown_timed_out {
+            SHUTDOWN_DROP_TOTAL_BUDGET.saturating_sub(SHUTDOWN_JOIN_TIMEOUT)
+        } else {
+            SHUTDOWN_DROP_TOTAL_BUDGET
+        };
+        if let Err(UpdateShutdownError::TimedOut) = self.shutdown_with_timeout(timeout) {
+            // Bounded shutdown budget reached (<= 400 ms): detach worker so app exit stays <= 500 ms.
+            let _detached = self.worker.take();
+            tracing::warn!(
+                timeout_ms = timeout.as_millis(),
+                "Update worker did not exit within bounded drop deadline; detaching thread"
+            );
         }
     }
 }
@@ -551,6 +558,40 @@ mod tests {
         let (worker, _events) = start_worker();
         // Dropping worker must coordinate shutdown and join thread without leaving it orphaned
         drop(worker);
+    }
+
+    #[test]
+    fn worker_drop_detaches_blocked_reader_within_bounded_budget() {
+        let (commands, _command_receiver) = bounded(1);
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let (completed_sender, completed) = bounded(COMPLETION_CAPACITY);
+        let (release_sender, release_receiver) = bounded(1);
+        let (shutdown_tx, _shutdown_rx) = bounded(1);
+        let worker_thread = std::thread::spawn(move || {
+            let _completion = CompletionSignal(Some(completed_sender));
+            // Simulate a blocked network/TLS reader ignoring cancellation.
+            let _ = release_receiver.recv();
+        });
+        let worker = UpdateWorker {
+            commands,
+            cancelled,
+            check_canceller: UpdateCheckCanceller::default(),
+            shutdown_tx: Some(shutdown_tx),
+            completed,
+            worker: Some(worker_thread),
+            shutdown_timed_out: false,
+        };
+
+        let started = Instant::now();
+        drop(worker);
+        let elapsed = started.elapsed();
+        assert!(
+            elapsed < Duration::from_millis(450),
+            "UpdateWorker::drop exceeded bounded deadline: {elapsed:?}"
+        );
+
+        // Unblock the detached test thread so it exits cleanly.
+        let _ = release_sender.send(());
     }
 
     #[test]

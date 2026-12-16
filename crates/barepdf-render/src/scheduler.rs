@@ -238,6 +238,7 @@ impl Drop for RenderScheduler {
 }
 
 #[cfg(test)]
+#[allow(deprecated)]
 mod tests {
     use super::*;
     use crate::worker::emit_critical;

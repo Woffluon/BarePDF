@@ -138,6 +138,7 @@ impl PageIndex {
     ///
     /// Panics if `index >= MAX_DOCUMENT_PAGES`. For fallible validation, use [`PageIndex::try_from_raw`].
     /// For explicit clamping to the document page limit, use [`PageIndex::clamped_from_raw`].
+    #[deprecated(note = "Use try_from_raw, checked_new, or clamped_from_raw in production code")]
     #[must_use]
     pub const fn from_raw(index: u32) -> Self {
         assert!(
@@ -185,6 +186,14 @@ impl fmt::Display for PageIndex {
             None => write!(f, "{}", self.0),
         }
     }
+}
+
+pub(crate) fn deserialize_clamped_page_index<'de, D>(deserializer: D) -> Result<PageIndex, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let raw = u32::deserialize(deserializer)?;
+    Ok(PageIndex::clamped_from_raw(raw))
 }
 
 impl TryFrom<u32> for PageIndex {
@@ -408,36 +417,32 @@ impl RequestId {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-pub struct TabId(u64);
+pub struct TabId(NonZeroU64);
 
 impl TabId {
     #[must_use]
     pub const fn new(id: u64) -> Option<Self> {
-        if id > 0 {
-            Some(Self(id))
-        } else {
-            None
+        match NonZeroU64::new(id) {
+            Some(non_zero) => Some(Self(non_zero)),
+            None => None,
         }
     }
 
     #[must_use]
     pub const fn from_non_zero(id: NonZeroU64) -> Self {
-        Self(id.get())
+        Self(id)
     }
 
     #[must_use]
     pub const fn get(self) -> u64 {
-        self.0
+        self.0.get()
     }
 
     /// Converts this `TabId` into a positive `i32` suitable for Slint UI models,
-    /// returning `None` if the value is zero or exceeds `i32::MAX`.
+    /// returning `None` if the value exceeds `i32::MAX`.
     #[must_use]
     pub fn to_slint_id(self) -> Option<i32> {
-        if self.0 == 0 {
-            return None;
-        }
-        i32::try_from(self.0).ok()
+        i32::try_from(self.0.get()).ok()
     }
 
     /// Reconstructs a `TabId` from a Slint `i32` identifier, rejecting zero or negative values.
@@ -488,6 +493,28 @@ pub enum SidebarTab {
     #[default]
     Thumbnails,
     Outline,
+    Bookmarks,
+}
+
+impl SidebarTab {
+    #[must_use]
+    pub const fn from_slint_index(index: i32) -> Option<Self> {
+        match index {
+            0 => Some(Self::Thumbnails),
+            1 => Some(Self::Outline),
+            2 => Some(Self::Bookmarks),
+            _ => None,
+        }
+    }
+
+    #[must_use]
+    pub const fn to_slint_index(self) -> i32 {
+        match self {
+            Self::Thumbnails => 0,
+            Self::Outline => 1,
+            Self::Bookmarks => 2,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -656,10 +683,18 @@ pub struct SignatureStamp {
     pub stroke_width: f32,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum AnnotationSaveMode {
+    #[default]
+    Native,
+    Flatten,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct FreeTextAnnotation {
     pub id: uuid::Uuid,
-    pub page_index: usize,
+    #[serde(deserialize_with = "deserialize_clamped_page_index")]
+    pub page_index: PageIndex,
     pub x: f32,
     pub y: f32,
     pub text: String,
@@ -669,7 +704,8 @@ pub struct FreeTextAnnotation {
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct PageCropRect {
-    pub page_index: usize,
+    #[serde(deserialize_with = "deserialize_clamped_page_index")]
+    pub page_index: PageIndex,
     pub left: f32,
     pub bottom: f32,
     pub right: f32,
@@ -826,6 +862,8 @@ pub struct FormFieldRecord {
     pub bounds: PageCropRect,
     pub value: Option<String>,
     pub is_read_only: bool,
+    #[serde(default)]
+    pub options: Vec<String>,
 }
 
 impl FormFieldRecord {
@@ -845,7 +883,14 @@ impl FormFieldRecord {
             bounds,
             value,
             is_read_only,
+            options: Vec::new(),
         }
+    }
+
+    #[must_use]
+    pub fn with_options(mut self, options: Vec<String>) -> Self {
+        self.options = options;
+        self
     }
 }
 
@@ -1209,6 +1254,7 @@ pub fn erase_ink_strokes_along_segment(
 }
 
 #[cfg(test)]
+#[allow(deprecated)]
 mod tests {
     use super::*;
 
@@ -1356,6 +1402,25 @@ mod tests {
         assert_eq!(TabId::from_slint_id(0), None);
         assert_eq!(TabId::from_slint_id(-1), None);
         assert_eq!(TabId::from_slint_id(i32::MIN), None);
+
+        let nz = NonZeroU64::new(7).unwrap();
+        assert_eq!(TabId::from_non_zero(nz).get(), 7);
+    }
+
+    #[test]
+    fn sidebar_tab_slint_index_round_trips_and_rejects_invalid() {
+        assert_eq!(
+            SidebarTab::from_slint_index(0),
+            Some(SidebarTab::Thumbnails)
+        );
+        assert_eq!(SidebarTab::from_slint_index(1), Some(SidebarTab::Outline));
+        assert_eq!(SidebarTab::from_slint_index(2), Some(SidebarTab::Bookmarks));
+        assert_eq!(SidebarTab::from_slint_index(-1), None);
+        assert_eq!(SidebarTab::from_slint_index(3), None);
+
+        assert_eq!(SidebarTab::Thumbnails.to_slint_index(), 0);
+        assert_eq!(SidebarTab::Outline.to_slint_index(), 1);
+        assert_eq!(SidebarTab::Bookmarks.to_slint_index(), 2);
     }
 
     #[test]
@@ -1548,7 +1613,7 @@ mod tests {
         let ft_id = uuid::Uuid::new_v4();
         let ft = FreeTextAnnotation {
             id: ft_id,
-            page_index: 0,
+            page_index: PageIndex::zero(),
             x: 10.0,
             y: 20.0,
             text: "test".to_string(),
@@ -1572,9 +1637,10 @@ mod tests {
     #[test]
     fn free_text_annotation_and_crop_rect_properties() {
         let id = uuid::Uuid::new_v4();
+        let p2 = PageIndex::from_raw(2);
         let annotation = FreeTextAnnotation {
             id,
-            page_index: 2,
+            page_index: p2,
             x: 72.0,
             y: 144.0,
             text: "Hello BarePDF".to_string(),
@@ -1583,7 +1649,7 @@ mod tests {
         };
 
         assert_eq!(annotation.id, id);
-        assert_eq!(annotation.page_index, 2);
+        assert_eq!(annotation.page_index, p2);
         assert_eq!(annotation.x, 72.0);
         assert_eq!(annotation.y, 144.0);
         assert_eq!(annotation.text, "Hello BarePDF");
@@ -1591,27 +1657,40 @@ mod tests {
         assert_eq!(annotation.color_rgba, [255, 0, 0, 255]);
 
         let serialized = serde_json::to_string(&annotation).expect("serialization succeeds");
+        assert!(serialized.contains(r#""page_index":2"#));
         let deserialized: FreeTextAnnotation =
             serde_json::from_str(&serialized).expect("deserialization succeeds");
         assert_eq!(annotation, deserialized);
 
         let crop = PageCropRect {
-            page_index: 0,
+            page_index: PageIndex::zero(),
             left: 10.0,
             bottom: 20.0,
             right: 500.0,
             top: 700.0,
         };
-        assert_eq!(crop.page_index, 0);
+        assert_eq!(crop.page_index, PageIndex::zero());
         assert_eq!(crop.left, 10.0);
         assert_eq!(crop.bottom, 20.0);
         assert_eq!(crop.right, 500.0);
         assert_eq!(crop.top, 700.0);
 
         let crop_serialized = serde_json::to_string(&crop).expect("crop serialization succeeds");
+        assert!(crop_serialized.contains(r#""page_index":0"#));
         let crop_deserialized: PageCropRect =
             serde_json::from_str(&crop_serialized).expect("crop deserialization succeeds");
         assert_eq!(crop, crop_deserialized);
+
+        let oversized_crop_json = format!(
+            r#"{{"page_index":{},"left":0.0,"bottom":0.0,"right":10.0,"top":10.0}}"#,
+            MAX_DOCUMENT_PAGES + 123
+        );
+        let clamped_crop: PageCropRect =
+            serde_json::from_str(&oversized_crop_json).expect("clamped crop deserializes");
+        assert_eq!(
+            clamped_crop.page_index,
+            PageIndex::clamped_from_raw(MAX_DOCUMENT_PAGES - 1)
+        );
     }
 
     #[test]
@@ -1623,7 +1702,7 @@ mod tests {
         let id = uuid::Uuid::nil();
         annotations.free_texts.push(FreeTextAnnotation {
             id,
-            page_index: 0,
+            page_index: PageIndex::zero(),
             x: 10.0,
             y: 20.0,
             text: "Note".to_string(),
@@ -1686,7 +1765,7 @@ mod tests {
             h_norm: 0.05,
         };
         let crop = PageCropRect {
-            page_index: 3,
+            page_index: page,
             left: 50.0,
             bottom: 100.0,
             right: 200.0,
@@ -1737,7 +1816,7 @@ mod tests {
     fn form_field_record_variants_serialization_and_constructor() {
         let page = PageIndex::from_raw(2);
         let bounds = PageCropRect {
-            page_index: 2,
+            page_index: page,
             left: 10.0,
             bottom: 20.0,
             right: 150.0,
@@ -1812,5 +1891,28 @@ mod tests {
 
         let empty = CompressionReport::from_sizes(0, 0);
         assert_eq!(empty.saved_percent, 0.0);
+    }
+
+    #[test]
+    fn form_field_record_legacy_json_without_options_defaults_to_empty() {
+        let p0 = PageIndex::zero();
+        let bounds = PageCropRect {
+            page_index: p0,
+            left: 10.0,
+            bottom: 20.0,
+            right: 110.0,
+            top: 40.0,
+        };
+        let legacy_json = serde_json::json!({
+            "name": "country",
+            "field_type": "ComboBox",
+            "page_index": 0,
+            "bounds": bounds,
+            "value": "TR",
+            "is_read_only": false
+        });
+        let decoded: FormFieldRecord =
+            serde_json::from_value(legacy_json).expect("deserializes legacy JSON without options");
+        assert!(decoded.options.is_empty());
     }
 }

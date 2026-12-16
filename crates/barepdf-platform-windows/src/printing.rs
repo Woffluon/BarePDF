@@ -148,11 +148,11 @@ fn selection_from_dialog(
     let range = if selection.page_numbers {
         let first = u32::from(selection.from_page)
             .checked_sub(1)
-            .map(PageIndex::from_raw)
+            .and_then(PageIndex::checked_new)
             .ok_or(PrintError::InvalidRange)?;
         let last = u32::from(selection.to_page)
             .checked_sub(1)
-            .map(PageIndex::from_raw)
+            .and_then(PageIndex::checked_new)
             .ok_or(PrintError::InvalidRange)?;
         PrintRange::new(first, last, page_count)?
     } else {
@@ -256,6 +256,7 @@ impl PrinterSink for WindowsPrinterSink {
 }
 
 #[cfg(test)]
+#[allow(deprecated)]
 mod tests {
     use super::{PrintDialogOptions, PrintDuplex, PrintOrientation, WindowsPrinterDialog};
     use barepdf_core::{PageCount, PageIndex};

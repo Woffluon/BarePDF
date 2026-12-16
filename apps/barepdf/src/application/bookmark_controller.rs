@@ -3,8 +3,7 @@ use barepdf_core::types::PageIndex;
 
 #[must_use]
 pub fn is_bookmarked(bookmarks: &[BookmarkEntry], current_page: PageIndex) -> bool {
-    let raw = current_page.get();
-    bookmarks.iter().any(|b| b.page_index == raw)
+    bookmarks.iter().any(|b| b.page_index == current_page)
 }
 
 #[must_use]
@@ -13,8 +12,7 @@ pub fn toggle_bookmark(
     current_page: PageIndex,
     default_title: Option<String>,
 ) -> bool {
-    let raw = current_page.get();
-    if let Some(pos) = bookmarks.iter().position(|b| b.page_index == raw) {
+    if let Some(pos) = bookmarks.iter().position(|b| b.page_index == current_page) {
         bookmarks.remove(pos);
         false
     } else {
@@ -24,8 +22,8 @@ pub fn toggle_bookmark(
             .as_secs();
 
         bookmarks.push(BookmarkEntry {
-            page_index: raw,
-            title: default_title.unwrap_or_else(|| format!("Page {}", raw + 1)),
+            page_index: current_page,
+            title: default_title.unwrap_or_else(|| format!("Page {}", current_page.get() + 1)),
             created_unix: timestamp,
         });
         bookmarks.sort_by_key(|b| b.page_index);
@@ -35,7 +33,10 @@ pub fn toggle_bookmark(
 
 #[must_use]
 pub fn remove_bookmark(bookmarks: &mut Vec<BookmarkEntry>, page_raw: u32) -> bool {
-    if let Some(pos) = bookmarks.iter().position(|b| b.page_index == page_raw) {
+    if let Some(pos) = bookmarks
+        .iter()
+        .position(|b| b.page_index.get() == page_raw)
+    {
         bookmarks.remove(pos);
         true
     } else {
@@ -45,7 +46,10 @@ pub fn remove_bookmark(bookmarks: &mut Vec<BookmarkEntry>, page_raw: u32) -> boo
 
 #[must_use]
 pub fn rename_bookmark(bookmarks: &mut [BookmarkEntry], page_raw: u32, new_title: String) -> bool {
-    if let Some(b) = bookmarks.iter_mut().find(|b| b.page_index == page_raw) {
+    if let Some(b) = bookmarks
+        .iter_mut()
+        .find(|b| b.page_index.get() == page_raw)
+    {
         b.title = new_title;
         true
     } else {
@@ -54,6 +58,7 @@ pub fn rename_bookmark(bookmarks: &mut [BookmarkEntry], page_raw: u32, new_title
 }
 
 #[cfg(test)]
+#[allow(deprecated)]
 mod tests {
     use super::*;
 
@@ -65,18 +70,18 @@ mod tests {
 
         assert!(added);
         assert_eq!(bookmarks.len(), 1);
-        assert_eq!(bookmarks[0].page_index, 5);
+        assert_eq!(bookmarks[0].page_index, page);
         assert_eq!(bookmarks[0].title, "My Bookmark");
     }
 
     #[test]
     fn toggle_removes_bookmark_when_present() {
+        let page = PageIndex::from_raw(5);
         let mut bookmarks = vec![BookmarkEntry {
-            page_index: 5,
+            page_index: page,
             title: "Existing".to_string(),
             created_unix: 0,
         }];
-        let page = PageIndex::from_raw(5);
         let added = toggle_bookmark(&mut bookmarks, page, None);
 
         assert!(!added);
@@ -86,7 +91,7 @@ mod tests {
     #[test]
     fn toggle_sorts_bookmarks_by_page() {
         let mut bookmarks = vec![BookmarkEntry {
-            page_index: 8,
+            page_index: PageIndex::from_raw(8),
             title: "Page 8".to_string(),
             created_unix: 0,
         }];
@@ -94,20 +99,20 @@ mod tests {
         let _ = toggle_bookmark(&mut bookmarks, page, Some("Page 2".to_string()));
 
         assert_eq!(bookmarks.len(), 2);
-        assert_eq!(bookmarks[0].page_index, 2);
-        assert_eq!(bookmarks[1].page_index, 8);
+        assert_eq!(bookmarks[0].page_index.get(), 2);
+        assert_eq!(bookmarks[1].page_index.get(), 8);
     }
 
     #[test]
     fn remove_bookmark_deletes_by_raw_page() {
         let mut bookmarks = vec![
             BookmarkEntry {
-                page_index: 1,
+                page_index: PageIndex::from_raw(1),
                 title: "A".to_string(),
                 created_unix: 0,
             },
             BookmarkEntry {
-                page_index: 3,
+                page_index: PageIndex::from_raw(3),
                 title: "B".to_string(),
                 created_unix: 0,
             },
@@ -116,13 +121,13 @@ mod tests {
 
         assert!(removed);
         assert_eq!(bookmarks.len(), 1);
-        assert_eq!(bookmarks[0].page_index, 1);
+        assert_eq!(bookmarks[0].page_index.get(), 1);
     }
 
     #[test]
     fn rename_bookmark_changes_title_by_raw_page() {
         let mut bookmarks = vec![BookmarkEntry {
-            page_index: 4,
+            page_index: PageIndex::from_raw(4),
             title: "Old Title".to_string(),
             created_unix: 0,
         }];

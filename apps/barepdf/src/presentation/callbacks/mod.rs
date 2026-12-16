@@ -1,18 +1,3 @@
-#![allow(
-    clippy::bool_to_int_with_if,
-    clippy::cast_possible_truncation,
-    clippy::cast_possible_wrap,
-    clippy::cast_precision_loss,
-    clippy::cast_sign_loss,
-    clippy::map_unwrap_or,
-    clippy::redundant_closure_for_method_calls,
-    clippy::semicolon_if_nothing_returned,
-    clippy::too_many_lines,
-    clippy::uninlined_format_args,
-    clippy::unchecked_time_subtraction,
-    unused_must_use
-)]
-
 mod drawing;
 mod features;
 mod navigation;
@@ -30,27 +15,20 @@ pub(super) use self::tools::{
     handle_tool_event, refresh_merge_files, selected_tool_pages, set_tool_source, sync_tools_i18n,
 };
 
-use crate::application::{DocumentController, PrintController};
+use crate::application::DocumentController;
 use crate::diagnostics::{self, DiagnosticEvent};
-use crate::infrastructure::{UpdateCheckCanceller, UpdateCommand};
+use crate::infrastructure::platform::{is_installed_build, open_url};
+use crate::infrastructure::UpdateCommand;
 use barepdf_core::{SecretPassword, MAX_PASSWORD_BYTES};
-use barepdf_i18n::{t, Language, ResolvedLanguage};
-use barepdf_platform_windows::{
-    is_installed_build, open_url, WindowsClipboard, WindowsFileDialogs,
-};
-use barepdf_render::RenderScheduler;
+use barepdf_i18n::{t, Language, LanguageExt as _, ResolvedLanguage};
 use barepdf_ui::AppWindow;
 use slint::{ComponentHandle, SharedString};
-use std::cell::RefCell;
 use std::path::{Path, PathBuf};
-use std::rc::Rc;
-use std::sync::Arc;
 
 use super::models::refresh_thumbnail_model;
-use super::state::AppState;
 use super::ui::{
     apply_theme, begin_open, parse_drop_paths, persist_preferences, show_banner, theme_from_index,
-    update_ui_strings, view_mode_label,
+    update_ui_strings, view_mode_label, CallbackWiringContext,
 };
 use super::update_ui::{queue_update_check, render_update_ui};
 
@@ -75,21 +53,19 @@ pub(super) fn sync_shell_i18n(window: &AppWindow, language: ResolvedLanguage) {
     window.set_text_loading_short(SharedString::from(t(language, "status.loading")));
 }
 
-pub(super) fn wire_callbacks(
-    window: &AppWindow,
-    state: &Rc<RefCell<AppState>>,
-    scheduler: &Rc<RenderScheduler>,
-    dialogs: Arc<WindowsFileDialogs>,
-    clipboard: Arc<WindowsClipboard>,
-    preferences_path: &Path,
-    background: (
-        crossbeam_channel::Sender<UpdateCommand>,
-        UpdateCheckCanceller,
-        Option<Rc<RefCell<PrintController>>>,
-    ),
-) {
+pub(super) fn wire_callbacks(ctx: CallbackWiringContext<'_>) {
+    let CallbackWiringContext {
+        window,
+        state,
+        scheduler,
+        dialogs,
+        clipboard,
+        preferences_path,
+        update_sender,
+        update_check_canceller,
+        print_controller,
+    } = ctx;
     sync_shell_i18n(window, state.borrow().preferences.language.resolve());
-    let (update_sender, update_check_canceller, print_controller) = background;
     let weak = window.as_weak();
     let state_open = state.clone();
     let scheduler_open = scheduler.clone();
@@ -181,6 +157,11 @@ pub(super) fn wire_callbacks(
             sync_tools_i18n(&window, resolved);
             features::sync_onboarding_i18n(&window, resolved);
             sync_shell_i18n(&window, resolved);
+            super::hud_commands::refresh_command_palette_model(
+                &window,
+                resolved,
+                window.get_command_palette_query().as_str(),
+            );
             refresh_thumbnail_model(&mut app, &window);
             if !window.get_tools_running_in_background()
                 && window.get_tools_background_output_path().is_empty()

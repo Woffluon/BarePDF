@@ -1,5 +1,6 @@
-use barepdf_core::{selection::SelectionEngine, PageIndex, SecretPassword};
-use barepdf_platform_windows::WindowsFileDialogs;
+use crate::infrastructure::platform::{decode_image_rgba, PlatformFileDialogs};
+use barepdf_core::{selection::SelectionEngine, PageIndex};
+use barepdf_i18n::LanguageExt as _;
 use barepdf_render::RenderScheduler;
 use barepdf_ui::AppWindow;
 use slint::{ComponentHandle, Image, SharedString};
@@ -145,7 +146,7 @@ pub(crate) fn connect_annotation_and_signature_callbacks(
     window: &AppWindow,
     state: &Rc<RefCell<AppState>>,
     scheduler: &Rc<RenderScheduler>,
-    dialogs: Arc<WindowsFileDialogs>,
+    dialogs: Arc<PlatformFileDialogs>,
 ) {
     {
         let app = state.borrow();
@@ -219,7 +220,9 @@ pub(crate) fn connect_annotation_and_signature_callbacks(
         let (first_page, last_page) = selection.start_and_end();
         let mut new_quads = Vec::new();
         for p in first_page.page.get()..=last_page.page.get() {
-            let page_index = PageIndex::from_raw(p);
+            let Some(page_index) = PageIndex::checked_new(p) else {
+                continue;
+            };
             let Some((start, end)) = selection.range_for_page(page_index) else {
                 continue;
             };
@@ -407,7 +410,9 @@ pub(crate) fn connect_annotation_and_signature_callbacks(
         let Some(doc_id) = app.active_document() else {
             return;
         };
-        let page_idx = PageIndex::from_raw(page as u32);
+        let Some(page_idx) = u32::try_from(page).ok().and_then(PageIndex::checked_new) else {
+            return;
+        };
         let pt = (nx.clamp(0.0, 1.0), ny.clamp(0.0, 1.0));
         if app.drawing.pan_mode {
             return;
@@ -484,7 +489,9 @@ pub(crate) fn connect_annotation_and_signature_callbacks(
         let Some(doc_id) = app.active_document() else {
             return;
         };
-        let page_idx = PageIndex::from_raw(page as u32);
+        let Some(page_idx) = u32::try_from(page).ok().and_then(PageIndex::checked_new) else {
+            return;
+        };
         let pt = (nx.clamp(0.0, 1.0), ny.clamp(0.0, 1.0));
         if app.drawing.drawing_eraser {
             let prev_pt = app
@@ -678,7 +685,7 @@ pub(crate) fn connect_annotation_and_signature_callbacks(
             ann.highlights.retain(|h| h.page.get() != current_page);
             ann.signatures.retain(|s| s.page.get() != current_page);
             ann.free_texts
-                .retain(|ft| ft.page_index != current_page as usize);
+                .retain(|ft| ft.page_index.get() != current_page);
             if *ann != before {
                 let history = app.drawing.annotation_history.entry(doc_id).or_default();
                 history.push_snapshot(before);
@@ -908,7 +915,7 @@ pub(crate) fn connect_annotation_and_signature_callbacks(
             return;
         };
         state_sign_img.borrow_mut().spawn_background_io(move || {
-            let result = barepdf_platform_windows::decode_image_rgba(&path)
+            let result = decode_image_rgba(&path)
                 .map(|bmp| bmp.into_parts())
                 .map_err(|err| err.to_string());
             BackgroundUiEvent::SignatureImageDecoded { result }
@@ -954,8 +961,12 @@ pub(crate) fn connect_annotation_and_signature_callbacks(
             return;
         };
         let page = window.get_signature_placement_page().max(0) as u32;
+        let Some(stamp_page) = PageIndex::checked_new(page) else {
+            window.set_signature_placement_active(false);
+            return;
+        };
         let stamp = barepdf_core::SignatureStamp {
-            page: PageIndex::from_raw(page),
+            page: stamp_page,
             x_norm: window.get_signature_box_x().clamp(0.0, 0.95),
             y_norm: window.get_signature_box_y().clamp(0.0, 0.95),
             w_norm: window.get_signature_box_w().clamp(0.05, 1.0),
@@ -981,25 +992,6 @@ pub(crate) fn connect_annotation_and_signature_callbacks(
             window.set_signature_placement_active(false);
         }
     });
-}
-
-fn save_annotations_with_secret_password(
-    source_path: &std::path::Path,
-    annotations: &barepdf_core::DocumentAnnotations,
-    output_path: &std::path::Path,
-    mut password: Option<SecretPassword>,
-) -> Result<(), String> {
-    let result = barepdf_pdf::PdfOperations::save_with_annotations_with_password(
-        source_path,
-        annotations,
-        output_path,
-        password.as_ref().map(SecretPassword::expose),
-    )
-    .map_err(|err| err.to_string());
-    if let Some(ref mut secret) = password {
-        secret.clear();
-    }
-    result
 }
 
 fn save_active_annotations(
@@ -1030,7 +1022,7 @@ fn save_active_annotations(
     };
     let output_path = save_as_path.unwrap_or_else(|| source_path.clone());
     state.borrow_mut().spawn_background_io(move || {
-        let result = save_annotations_with_secret_password(
+        let result = crate::infrastructure::save_annotations_with_secret_password(
             &source_path,
             &annotations,
             &output_path,
@@ -1131,9 +1123,16 @@ pub(crate) fn add_free_text_annotation(
     let x = norm_x * pw;
     let y = (1.0 - norm_y) * ph;
 
+    let Some(typed_page) = u32::try_from(page_index)
+        .ok()
+        .and_then(PageIndex::checked_new)
+    else {
+        return;
+    };
+
     let annotation = barepdf_core::FreeTextAnnotation {
         id: uuid::Uuid::new_v4(),
-        page_index,
+        page_index: typed_page,
         x,
         y,
         text,
@@ -1157,11 +1156,13 @@ pub(crate) fn add_free_text_annotation(
 mod tests {
     use super::*;
     use crate::application::{DocumentState, OpenTab, ReadyDocument};
-    use barepdf_core::{
-        DocumentAnnotations, DocumentId, FreeTextAnnotation, InkColor, InkStroke, PageCount,
-        PdfError, RawBitmap, Rotation, UserPreferences,
+    use crate::infrastructure::pdf_runtime::{
+        OutlineNode, PdfBackend, PdfDocument, TestPdfiumEngine as PdfiumEngine, TextSpan,
     };
-    use barepdf_pdf::{OutlineNode, PdfBackend, PdfDocument, PdfiumEngine, TextSpan};
+    use barepdf_core::{
+        DocumentId, FreeTextAnnotation, PageCount, PdfError, RawBitmap, Rotation, SecretPassword,
+        UserPreferences,
+    };
     use std::path::Path;
     use std::time::{Duration, Instant};
 
@@ -1193,72 +1194,6 @@ mod tests {
     fn create_encrypted_test_pdf(path: &Path) {
         const PDF: &str = "JVBERi0xLjMKJeLjz9MKMSAwIG9iago8PAovUHJvZHVjZXIgPDhjOGU0MjU5ZDc+Cj4+CmVuZG9iagoyIDAgb2JqCjw8Ci9UeXBlIC9QYWdlcwovQ291bnQgMQovS2lkcyBbIDQgMCBSIF0KPj4KZW5kb2JqCjMgMCBvYmoKPDwKL1R5cGUgL0NhdGFsb2cKL1BhZ2VzIDIgMCBSCj4+CmVuZG9iago0IDAgb2JqCjw8Ci9UeXBlIC9QYWdlCi9SZXNvdXJjZXMgPDwKPj4KL01lZGlhQm94IFsgMC4wIDAuMCA3MiA3MiBdCi9QYXJlbnQgMiAwIFIKPj4KZW5kb2JqCjUgMCBvYmoKPDwKL1YgMgovUiAzCi9MZW5ndGggMTI4Ci9QIDQyOTQ5NjcyOTIKL0ZpbHRlciAvU3RhbmRhcmQKL08gPDBjYzhjMzkyODQ4YzY0NTA5YTc1Zjk2ZjkwOTQ0MDk4NTZiNWJmYTRlMjA2ZDM5ZjNkYTQ3NjZkMzVhNDQzZTA+Ci9VIDwwMWQ5M2FhOGRhODk2ZDdmNmFkYjJlNmVhYTNlZjlmMDI4YmY0ZTVlNGU3NThhNDE2NDAwNGU1NmZmZmEwMTA4Pgo+PgplbmRvYmoKeHJlZgowIDYKMDAwMDAwMDAwMCA2NTUzNSBmIAowMDAwMDAwMDE1IDAwMDAwIG4gCjAwMDAwMDAwNTkgMDAwMDAgbiAKMDAwMDAwMDExOCAwMDAwMCBuIAowMDAwMDAwMTY3IDAwMDAwIG4gCjAwMDAwMDAyNTkgMDAwMDAgbiAKdHJhaWxlcgo8PAovU2l6ZSA2Ci9Sb290IDMgMCBSCi9JbmZvIDEgMCBSCi9JRCBbIDw2NDY2NjM2MTY2MzUzNDMyMzczOTMwMzMzMjMwMzY2NDY0MzEzMTM0MzQzMTY0MzA2MjM1NjI2MTM5MzYzMTYyPiA8NjQ2NjM2MTY2MzUzNDMyMzczOTMwMzMzMjMwMzY2NDY0MzEzMTM0MzQzMTY0MzA2MjM1NjI2MTM5MzYzMTYyPiBdCi9FbmNyeXB0IDUgMCBSCj4+CnN0YXJ0eHJlZgo0NzQKJSVFT0YK";
         std::fs::write(path, decode_base64(PDF)).expect("write encrypted PDF fixture");
-    }
-
-    #[test]
-    fn save_annotations_with_secret_password_round_trips_encrypted_pdf() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let source = dir.path().join("encrypted.pdf");
-        let output_none = dir.path().join("out_none.pdf");
-        let output_wrong = dir.path().join("out_wrong.pdf");
-        let output_ok = dir.path().join("out_ok.pdf");
-        create_encrypted_test_pdf(&source);
-
-        let mut annotations = DocumentAnnotations::default();
-        annotations.strokes.push(InkStroke {
-            page: PageIndex::zero(),
-            points: vec![(0.1, 0.1), (0.8, 0.8)],
-            color: InkColor::Red,
-            width_pts: 2.0,
-        });
-        annotations.free_texts.push(FreeTextAnnotation {
-            id: uuid::Uuid::new_v4(),
-            page_index: 0,
-            x: 4.0,
-            y: 36.0,
-            text: "ENC-OK".into(),
-            font_size: 6.0,
-            color_rgba: [0, 0, 0, 255],
-        });
-
-        assert!(
-            save_annotations_with_secret_password(&source, &annotations, &output_none, None)
-                .is_err()
-        );
-        assert!(!output_none.exists());
-
-        assert!(save_annotations_with_secret_password(
-            &source,
-            &annotations,
-            &output_wrong,
-            Some(SecretPassword::new("wrong-password".into())),
-        )
-        .is_err());
-        assert!(!output_wrong.exists());
-
-        save_annotations_with_secret_password(
-            &source,
-            &annotations,
-            &output_ok,
-            Some(SecretPassword::new("right-password".into())),
-        )
-        .expect("encrypted annotation save succeeds with active secret password");
-        assert!(output_ok.exists());
-
-        let engine = PdfiumEngine::new().expect("pdfium engine");
-        assert!(matches!(
-            engine.open_path(&output_ok, None),
-            Err(PdfError::PasswordRequired)
-        ));
-        let doc = engine
-            .open_path(&output_ok, Some("right-password"))
-            .expect("open annotated output with password");
-        assert_eq!(doc.page_count().expect("page count").get(), 1);
-        let text = doc.extract_text(PageIndex::zero()).expect("extract text");
-        assert!(
-            text.contains("ENC-OK"),
-            "expected flattened annotation text in output PDF, got: {text}"
-        );
     }
 
     #[test]
@@ -1363,7 +1298,7 @@ mod tests {
                 let ann = app.drawing.annotations.entry(doc_id).or_default();
                 ann.free_texts.push(FreeTextAnnotation {
                     id: uuid::Uuid::new_v4(),
-                    page_index: 0,
+                    page_index: PageIndex::zero(),
                     x: 4.0,
                     y: 36.0,
                     text: "SAVED-OK".into(),
@@ -1445,12 +1380,15 @@ mod tests {
             let saved_doc = engine
                 .open_path(&output, Some("right-password"))
                 .expect("open annotated output with password");
-            let text = saved_doc
-                .extract_text(PageIndex::zero())
-                .expect("extract text");
+            let annots = saved_doc
+                .annotations(PageIndex::zero())
+                .expect("read native annotations");
             assert!(
-                text.contains("SAVED-OK"),
-                "expected callback-saved annotation text, got: {text}"
+                annots.iter().any(|record| matches!(
+                    record,
+                    barepdf_core::AnnotationRecord::FreeText { text, .. } if text == "SAVED-OK"
+                )),
+                "expected callback-saved native annotation text, got: {annots:?}"
             );
 
             let _ = scheduler.shutdown();

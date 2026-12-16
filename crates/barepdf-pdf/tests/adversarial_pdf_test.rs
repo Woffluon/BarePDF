@@ -1,3 +1,4 @@
+#![allow(deprecated)]
 #![forbid(unsafe_code)]
 
 use barepdf_core::{
@@ -430,7 +431,7 @@ fn pdfium_document_reports_expected_capabilities() {
     assert!(caps.supports(DocumentCapabilities::READ_FORM_FIELDS));
     assert!(caps.supports(DocumentCapabilities::WRITE_FORM_FIELDS));
     assert!(caps.supports(DocumentCapabilities::SAVE_BYTES));
-    assert!(!caps.supports(DocumentCapabilities::WRITE_ANNOTATIONS));
+    assert!(caps.supports(DocumentCapabilities::WRITE_ANNOTATIONS));
 }
 
 #[test]
@@ -630,5 +631,98 @@ fn oversized_password_is_rejected_at_max_password_bytes_boundary() {
     assert!(matches!(
         engine.open_bytes(encrypted, Some(&over_limit)),
         Err(PdfError::IncorrectPassword)
+    ));
+}
+
+#[test]
+fn out_of_range_link_destinations_are_skipped_without_panic() {
+    let engine = PdfiumEngine::new().expect("PDFium engine initializes");
+    let pdf = build_pdf(
+        &[
+            "<< /Type /Catalog /Pages 2 0 R >>",
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            "<< /Type /Page /Parent 2 0 R /Resources << >> /MediaBox [0 0 200 200] /Annots [4 0 R 5 0 R 6 0 R] >>",
+            "<< /Type /Annot /Subtype /Link /Rect [10 10 50 50] /Dest [10050 /Fit] >>",
+            "<< /Type /Annot /Subtype /Link /Rect [10 60 50 100] /A << /S /GoTo /D [4294967295 /Fit] >> >>",
+            "<< /Type /Annot /Subtype /Link /Rect [10 110 50 150] /A << /S /GoToR /F (remote.pdf) /D [10050 /Fit] >> >>",
+        ],
+        1,
+    );
+
+    let doc = engine
+        .open_bytes(pdf, None)
+        .expect("opens PDF with out-of-range link destinations");
+    let geom = doc
+        .get_page_text_geometry(PageIndex::zero())
+        .expect("link extraction must skip out-of-range destinations without panicking");
+    for link in &geom.links {
+        if let barepdf_core::LinkTarget::Page(page) = link.target {
+            assert!(
+                page.is_within_limit(),
+                "extracted link target page {page:?} must remain within MAX_DOCUMENT_PAGES"
+            );
+        }
+    }
+}
+
+#[test]
+fn all_page_dimensions_rejects_oversized_page_count_without_panicking() {
+    struct OversizedDoc;
+
+    impl PdfDocument for OversizedDoc {
+        fn page_count(&self) -> Result<barepdf_core::PageCount, PdfError> {
+            Ok(
+                barepdf_core::PageCount::new(barepdf_core::MAX_DOCUMENT_PAGES + 5)
+                    .expect("valid non-zero count"),
+            )
+        }
+
+        fn page_dimensions(&self, _page_index: PageIndex) -> Result<(f32, f32), PdfError> {
+            Ok((100.0, 100.0))
+        }
+
+        fn render_page(
+            &self,
+            _page_index: PageIndex,
+            _target_width: u32,
+            _target_height: u32,
+            _rotation: Rotation,
+        ) -> Result<barepdf_core::RawBitmap, PdfError> {
+            Err(PdfError::UnsupportedCapability {
+                capability: "render",
+            })
+        }
+
+        fn extract_text(&self, _page_index: PageIndex) -> Result<String, PdfError> {
+            Ok(String::new())
+        }
+
+        fn extract_text_spans(
+            &self,
+            _page_index: PageIndex,
+        ) -> Result<Vec<barepdf_pdf::TextSpan>, PdfError> {
+            Ok(Vec::new())
+        }
+
+        fn get_page_text_geometry(
+            &self,
+            page_index: PageIndex,
+        ) -> Result<barepdf_core::PageTextGeometry, PdfError> {
+            Ok(barepdf_core::PageTextGeometry {
+                page_index,
+                glyphs: Vec::new(),
+                links: Vec::new(),
+            })
+        }
+
+        fn get_outline(&self) -> Result<Vec<barepdf_pdf::OutlineNode>, PdfError> {
+            Ok(Vec::new())
+        }
+    }
+
+    let doc = OversizedDoc;
+    assert!(matches!(
+        doc.all_page_dimensions(),
+        Err(PdfError::InvalidPdfReason(_))
     ));
 }

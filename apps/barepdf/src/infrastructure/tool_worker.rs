@@ -1,3 +1,4 @@
+use crate::infrastructure::platform::{PlatformImageDecoder, PlatformImageEncoder};
 use barepdf_core::{
     CompressionMode, CompressionReport, PageCount, PageIndex, PageRangeSelection, PdfError,
     Rotation, SecretPassword,
@@ -7,10 +8,9 @@ use barepdf_pdf::conversion::{
     ConversionReport, ConversionRequest, JobPassword,
 };
 use barepdf_pdf::{
-    PdfBackend, PdfOperationInput, PdfOperationProgress, PdfOperationStage, PdfOperations,
-    PdfiumEngine, ProgressCallback,
+    ImagePageSizing, OperationContext, PdfBackend, PdfOperationInput, PdfOperationProgress,
+    PdfOperationStage, PdfOperations, PdfiumEngine, ProgressCallback,
 };
-use barepdf_platform_windows::WindowsImageEncoder;
 use crossbeam_channel::{bounded, Receiver, RecvTimeoutError, Sender, TryRecvError, TrySendError};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -61,6 +61,19 @@ pub(crate) enum ToolOperation {
         source: PathBuf,
         output_parent: PathBuf,
         base_name: String,
+    },
+    #[allow(dead_code)]
+    SplitByRanges {
+        source: PathBuf,
+        range_specs: Vec<String>,
+        output_parent: PathBuf,
+        base_name: String,
+    },
+    #[allow(dead_code)]
+    ImagesToPdf {
+        image_paths: Vec<PathBuf>,
+        output: PathBuf,
+        sizing: ImagePageSizing,
     },
     Delete {
         source: PathBuf,
@@ -759,10 +772,27 @@ fn format_error_with_source(error: &(impl std::error::Error + ?Sized)) -> String
     message
 }
 
+fn run_with_ctx<T>(
+    cancellation: &CancellationToken,
+    mut progress: Option<ProgressCallback<'_>>,
+    op: impl FnOnce(OperationContext<'_>) -> Result<T, PdfError>,
+) -> Result<T, PdfError> {
+    let has_progress = progress.is_some();
+    let mut forward = |p| {
+        if let Some(cb) = progress.as_deref_mut() {
+            cb(p);
+        }
+    };
+    let progress_cb: Option<ProgressCallback<'_>> =
+        has_progress.then_some(&mut forward as ProgressCallback<'_>);
+    op(OperationContext::new(Some(cancellation), progress_cb))
+}
+
 fn execute_request_inner(
     request: &ToolRequest,
     progress: Option<ProgressCallback<'_>>,
 ) -> Result<ToolOutcome, ToolFailure> {
+    let cancellation = &request.cancellation;
     match &request.operation {
         ToolOperation::Merge { inputs, output } => {
             let backend = new_backend()?;
@@ -776,11 +806,9 @@ fn execute_request_inner(
                 .iter()
                 .map(|source| PdfOperationInput::new(source, request.password_for(source)))
                 .collect::<Vec<_>>();
-            PdfOperations::merge_files_with_passwords_and_progress(
-                &entries,
-                staged.path(),
-                progress,
-            )
+            run_with_ctx(cancellation, progress, |ctx| {
+                PdfOperations::merge_files_with_context(&entries, staged.path(), ctx)
+            })
             .map_err(|error| operation_error(inputs.first().map(PathBuf::as_path), error))?;
             check_cancel(request)?;
             persist_file(staged, output)?;
@@ -799,13 +827,15 @@ fn execute_request_inner(
                 .map_err(|error| ToolFailure::Failed(format_error_with_source(&error)))?;
             let staged = tempfile::NamedTempFile::new_in(parent_directory(output))
                 .map_err(|error| ToolFailure::Failed(format_error_with_source(&error)))?;
-            PdfOperations::extract_pages_with_password_and_progress(
-                source,
-                &pages,
-                staged.path(),
-                request.password_for(source),
-                progress,
-            )
+            run_with_ctx(cancellation, progress, |ctx| {
+                PdfOperations::extract_pages_with_context(
+                    source,
+                    &pages,
+                    staged.path(),
+                    request.password_for(source),
+                    ctx,
+                )
+            })
             .map_err(|error| operation_error(Some(source), error))?;
             check_cancel(request)?;
             persist_file(staged, output)?;
@@ -824,13 +854,15 @@ fn execute_request_inner(
                 .prefix(".barepdf-split-")
                 .tempdir_in(output_parent)
                 .map_err(|error| ToolFailure::Failed(format_error_with_source(&error)))?;
-            let paths = PdfOperations::split_into_single_pages_with_password_and_progress(
-                source,
-                staging.path(),
-                base_name,
-                request.password_for(source),
-                progress,
-            )
+            let paths = run_with_ctx(cancellation, progress, |ctx| {
+                PdfOperations::split_into_single_pages_with_context(
+                    source,
+                    staging.path(),
+                    base_name,
+                    request.password_for(source),
+                    ctx,
+                )
+            })
             .map_err(|error| operation_error(Some(source), error))?;
             check_cancel(request)?;
             let output_directory = unique_output_directory(output_parent, base_name)?;
@@ -839,6 +871,64 @@ fn execute_request_inner(
             Ok(ToolOutcome::Split {
                 output_directory,
                 file_count: paths.len(),
+            })
+        }
+        ToolOperation::SplitByRanges {
+            source,
+            range_specs,
+            output_parent,
+            base_name,
+        } => {
+            let backend = new_backend()?;
+            preflight(&backend, source, request.password_for(source))?;
+            let staging = tempfile::Builder::new()
+                .prefix(".barepdf-split-ranges-")
+                .tempdir_in(output_parent)
+                .map_err(|error| ToolFailure::Failed(format_error_with_source(&error)))?;
+            let spec_refs = range_specs.iter().map(String::as_str).collect::<Vec<_>>();
+            let paths = run_with_ctx(cancellation, progress, |ctx| {
+                PdfOperations::split_by_ranges_with_context(
+                    source,
+                    &spec_refs,
+                    staging.path(),
+                    base_name,
+                    request.password_for(source),
+                    ctx,
+                )
+            })
+            .map_err(|error| operation_error(Some(source), error))?;
+            check_cancel(request)?;
+            let output_directory = unique_output_directory(output_parent, base_name)?;
+            std::fs::rename(staging.path(), &output_directory)
+                .map_err(|error| ToolFailure::Failed(format_error_with_source(&error)))?;
+            Ok(ToolOutcome::Split {
+                output_directory,
+                file_count: paths.len(),
+            })
+        }
+        ToolOperation::ImagesToPdf {
+            image_paths,
+            output,
+            sizing,
+        } => {
+            check_cancel(request)?;
+            let staged = tempfile::NamedTempFile::new_in(parent_directory(output))
+                .map_err(|error| ToolFailure::Failed(format_error_with_source(&error)))?;
+            let decoder = PlatformImageDecoder;
+            run_with_ctx(cancellation, progress, |ctx| {
+                PdfOperations::images_to_pdf_with_context(
+                    image_paths,
+                    staged.path(),
+                    *sizing,
+                    Some(&decoder),
+                    ctx,
+                )
+            })
+            .map_err(|error| operation_error(image_paths.first().map(PathBuf::as_path), error))?;
+            check_cancel(request)?;
+            persist_file(staged, output)?;
+            Ok(ToolOutcome::Pdf {
+                output: output.clone(),
             })
         }
         ToolOperation::Delete {
@@ -852,13 +942,15 @@ fn execute_request_inner(
                 .map_err(|error| ToolFailure::Failed(format_error_with_source(&error)))?;
             let staged = tempfile::NamedTempFile::new_in(parent_directory(output))
                 .map_err(|error| ToolFailure::Failed(format_error_with_source(&error)))?;
-            PdfOperations::delete_pages_with_password_and_progress(
-                source,
-                &pages,
-                staged.path(),
-                request.password_for(source),
-                progress,
-            )
+            run_with_ctx(cancellation, progress, |ctx| {
+                PdfOperations::delete_pages_with_context(
+                    source,
+                    &pages,
+                    staged.path(),
+                    request.password_for(source),
+                    ctx,
+                )
+            })
             .map_err(|error| operation_error(Some(source), error))?;
             check_cancel(request)?;
             persist_file(staged, output)?;
@@ -881,13 +973,15 @@ fn execute_request_inner(
                 .collect::<Vec<_>>();
             let staged = tempfile::NamedTempFile::new_in(parent_directory(output))
                 .map_err(|error| ToolFailure::Failed(format_error_with_source(&error)))?;
-            PdfOperations::rotate_pages_with_password_and_progress(
-                source,
-                &rotations,
-                staged.path(),
-                request.password_for(source),
-                progress,
-            )
+            run_with_ctx(cancellation, progress, |ctx| {
+                PdfOperations::rotate_pages_with_context(
+                    source,
+                    &rotations,
+                    staged.path(),
+                    request.password_for(source),
+                    ctx,
+                )
+            })
             .map_err(|error| operation_error(Some(source), error))?;
             check_cancel(request)?;
             persist_file(staged, output)?;
@@ -912,7 +1006,7 @@ fn execute_request_inner(
             if let Some(password) = request.password_for(source) {
                 conversion = conversion.with_password(JobPassword::new(password.to_owned()));
             }
-            convert_pdf_with_progress(&backend, Some(&WindowsImageEncoder), conversion, progress)
+            convert_pdf_with_progress(&backend, Some(&PlatformImageEncoder), conversion, progress)
                 .map(ToolOutcome::Conversion)
                 .map_err(|error| match error {
                     barepdf_pdf::conversion::ConversionError::Pdf(pdf_error) => {
@@ -931,13 +1025,15 @@ fn execute_request_inner(
             preflight(&backend, source, request.password_for(source))?;
             let staged = tempfile::NamedTempFile::new_in(parent_directory(output))
                 .map_err(|error| ToolFailure::Failed(format_error_with_source(&error)))?;
-            PdfOperations::crop_pages_with_password_and_progress(
-                source,
-                crops,
-                staged.path(),
-                request.password_for(source),
-                progress,
-            )
+            run_with_ctx(cancellation, progress, |ctx| {
+                PdfOperations::crop_pages_with_context(
+                    source,
+                    crops,
+                    staged.path(),
+                    request.password_for(source),
+                    ctx,
+                )
+            })
             .map_err(|error| operation_error(Some(source), error))?;
             check_cancel(request)?;
             persist_file(staged, output)?;
@@ -954,13 +1050,15 @@ fn execute_request_inner(
             preflight(&backend, source, request.password_for(source))?;
             let staged = tempfile::NamedTempFile::new_in(parent_directory(output))
                 .map_err(|error| ToolFailure::Failed(format_error_with_source(&error)))?;
-            PdfOperations::reorder_pages_with_password_and_progress(
-                source,
-                new_order,
-                staged.path(),
-                request.password_for(source),
-                progress,
-            )
+            run_with_ctx(cancellation, progress, |ctx| {
+                PdfOperations::reorder_pages_with_context(
+                    source,
+                    new_order,
+                    staged.path(),
+                    request.password_for(source),
+                    ctx,
+                )
+            })
             .map_err(|error| operation_error(Some(source), error))?;
             check_cancel(request)?;
             persist_file(staged, output)?;
@@ -978,13 +1076,15 @@ fn execute_request_inner(
             check_cancel(request)?;
             let staged = tempfile::NamedTempFile::new_in(parent_directory(output))
                 .map_err(|error| ToolFailure::Failed(format_error_with_source(&error)))?;
-            let report = PdfOperations::compress_pdf_with_password_and_progress(
-                source,
-                *mode,
-                staged.path(),
-                request.password_for(source),
-                progress,
-            )
+            let report = run_with_ctx(cancellation, progress, |ctx| {
+                PdfOperations::compress_pdf_with_context(
+                    source,
+                    *mode,
+                    staged.path(),
+                    request.password_for(source),
+                    ctx,
+                )
+            })
             .map_err(|error| operation_error(Some(source), error))?;
             check_cancel(request)?;
             persist_file(staged, output)?;
@@ -1015,6 +1115,7 @@ fn preflight(
 
 fn operation_error(source: Option<&Path>, error: PdfError) -> ToolFailure {
     match error {
+        PdfError::Cancelled => ToolFailure::Cancelled,
         PdfError::PasswordRequired => ToolFailure::PasswordRequired {
             source: source.map(Path::to_path_buf).unwrap_or_default(),
             wrong_password: false,
@@ -1037,7 +1138,10 @@ fn check_cancel(request: &ToolRequest) -> Result<(), ToolFailure> {
 
 fn parse_pages_or_all(range: &str, page_count: PageCount) -> Result<Vec<PageIndex>, ToolFailure> {
     if range.trim().is_empty() || matches!(range.trim(), "all" | "*") {
-        Ok((0..page_count.get()).map(PageIndex::from_raw).collect())
+        (0..page_count.get())
+            .map(PageIndex::try_from_raw)
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|error| ToolFailure::Failed(format_error_with_source(&error)))
     } else {
         PageRangeSelection::parse(range, page_count)
             .map_err(|error| ToolFailure::Failed(format_error_with_source(&error)))
@@ -1073,6 +1177,7 @@ fn unique_output_directory(parent: &Path, base_name: &str) -> Result<PathBuf, To
 }
 
 #[cfg(test)]
+#[allow(deprecated)]
 mod tests {
     use super::{
         persist_file, ExecutionResult, SecretPassword, ToolEvent, ToolJobKey, ToolOperation,
@@ -1082,7 +1187,7 @@ mod tests {
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::Arc;
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
 
     #[test]
     fn persist_file_never_overwrites_an_existing_destination() {
@@ -1330,7 +1435,7 @@ mod tests {
         let crop_op = ToolTask::Crop {
             source: PathBuf::from("in.pdf"),
             crops: vec![PageCropRect {
-                page_index: 0,
+                page_index: PageIndex::zero(),
                 left: 10.0,
                 bottom: 10.0,
                 right: 100.0,
@@ -1522,5 +1627,109 @@ mod tests {
 
         assert!(progress_count > 0 && progress_count < super::EVENT_CAPACITY);
         assert!(saw_completed);
+    }
+
+    #[test]
+    fn cancelling_200_page_tool_operation_completes_under_100_ms_with_no_tmp_files() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let source = dir.path().join("synthetic_200.pdf");
+        let output = dir.path().join("merged_out.pdf");
+
+        let mut pdf = Vec::new();
+        pdf.extend_from_slice(b"%PDF-1.4\n");
+        let mut offsets = Vec::with_capacity(203);
+        offsets.push(0_usize);
+        offsets.push(pdf.len());
+        pdf.extend_from_slice(b"1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n");
+        offsets.push(pdf.len());
+        let kids = (3..=202)
+            .map(|id| format!("{id} 0 R"))
+            .collect::<Vec<_>>()
+            .join(" ");
+        pdf.extend_from_slice(
+            format!("2 0 obj\n<< /Type /Pages /Count 200 /Kids [ {kids} ] >>\nendobj\n").as_bytes(),
+        );
+        for id in 3..=202 {
+            offsets.push(pdf.len());
+            pdf.extend_from_slice(
+                format!(
+                    "{id} 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] >>\nendobj\n"
+                )
+                .as_bytes(),
+            );
+        }
+        let xref_pos = pdf.len();
+        pdf.extend_from_slice(
+            format!("xref\n0 {}\n0000000000 65535 f \n", offsets.len()).as_bytes(),
+        );
+        for off in offsets.iter().skip(1) {
+            pdf.extend_from_slice(format!("{off:010} 00000 n \n").as_bytes());
+        }
+        pdf.extend_from_slice(
+            format!(
+                "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref_pos}\n%%EOF\n",
+                offsets.len()
+            )
+            .as_bytes(),
+        );
+        std::fs::write(&source, pdf).expect("write 200-page PDF");
+
+        let worker = ToolWorker::spawn().expect("tool worker spawns");
+        let key = ToolJobKey::new(900, 1, 1);
+        let token = worker
+            .submit(super::ToolRequest::new(
+                key,
+                ToolOperation::Merge {
+                    inputs: vec![source.clone(), source],
+                    output: output.clone(),
+                },
+            ))
+            .expect("submit 200-page merge");
+
+        let mut saw_progress = false;
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < deadline {
+            if let Some(ToolEvent::Progress {
+                stage: super::PdfOperationStage::ProcessingPage,
+                ..
+            }) = worker.recv_event_timeout(Duration::from_millis(20))
+            {
+                saw_progress = true;
+                break;
+            }
+        }
+        assert!(saw_progress, "expected merge to reach page processing");
+
+        let cancel_started = Instant::now();
+        worker.cancel(key, &token);
+        let mut saw_cancelled = false;
+        while cancel_started.elapsed() < Duration::from_secs(2) {
+            if let Some(event) = worker.recv_event_timeout(Duration::from_millis(20)) {
+                if matches!(event, ToolEvent::Cancelled { key: k } if k == key) {
+                    saw_cancelled = true;
+                    break;
+                }
+            }
+        }
+        let cancel_elapsed = cancel_started.elapsed();
+        assert!(saw_cancelled, "expected ToolEvent::Cancelled");
+        assert!(
+            cancel_elapsed < Duration::from_millis(100),
+            "cancellation took {cancel_elapsed:?} (>= 100 ms SLO)"
+        );
+        assert!(!output.exists(), "cancelled merge must not create output");
+        let tmp_entries: Vec<_> = std::fs::read_dir(dir.path())
+            .expect("read temp dir")
+            .filter_map(Result::ok)
+            .filter(|e| {
+                let name = e.file_name();
+                let s = name.to_string_lossy();
+                s.starts_with(".tmp") || s.ends_with(".tmp")
+            })
+            .collect();
+        assert!(
+            tmp_entries.is_empty(),
+            "unexpected leftover temp files after cancel: {tmp_entries:?}"
+        );
     }
 }

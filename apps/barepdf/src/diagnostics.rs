@@ -190,12 +190,21 @@ pub(crate) fn default_log_path() -> Option<PathBuf> {
     }
 }
 
+const MAX_LOG_FILE_BYTES: u64 = 5 * 1024 * 1024;
+
 pub(crate) fn open_log_file_at(log_path: &Path) -> io::Result<File> {
     if let Some(parent) = log_path
         .parent()
         .filter(|parent| !parent.as_os_str().is_empty())
     {
         fs::create_dir_all(parent)?;
+    }
+    if let Ok(meta) = fs::symlink_metadata(log_path) {
+        if meta.len() >= MAX_LOG_FILE_BYTES {
+            let rotated = log_path.with_extension("log.1");
+            let _ = fs::remove_file(&rotated);
+            let _ = fs::rename(log_path, &rotated);
+        }
     }
     OpenOptions::new().create(true).append(true).open(log_path)
 }
@@ -232,37 +241,95 @@ fn parse_opt_in(value: Option<&OsStr>) -> Option<tracing::Level> {
     value.parse().ok()
 }
 
-fn redact_sensitive_token(token: &str) -> String {
-    let trimmed = token.trim_matches(|c: char| {
-        c == '"' || c == '\'' || c == '(' || c == ')' || c == ':' || c == ','
-    });
-    if trimmed.is_empty() {
-        return token.to_string();
-    }
-    let is_windows_path = (trimmed.len() >= 3
-        && trimmed.as_bytes()[1] == b':'
-        && (trimmed.as_bytes()[2] == b'\\' || trimmed.as_bytes()[2] == b'/'))
-        || trimmed.starts_with(r"\\");
-    let is_unix_path = trimmed.starts_with('/') && trimmed.contains('/') && trimmed.len() > 1;
-    let is_url = trimmed.starts_with("http://") || trimmed.starts_with("https://");
-    let is_sensitive_query = trimmed.contains("token=") || trimmed.contains("key=");
+fn is_path_start_boundary(byte: u8) -> bool {
+    byte.is_ascii_whitespace() || matches!(byte, b'"' | b'\'' | b'(' | b':' | b',' | b'=')
+}
 
-    if is_windows_path || is_unix_path {
-        token.replace(trimmed, "[path]")
-    } else if is_url {
-        token.replace(trimmed, "[url]")
-    } else if is_sensitive_query {
-        token.replace(trimmed, "[redacted]")
-    } else {
-        token.to_string()
+fn looks_like_path_start(bytes: &[u8], i: usize) -> bool {
+    let rem = &bytes[i..];
+    let at_boundary = i == 0 || is_path_start_boundary(bytes[i - 1]);
+    // Windows drive path: C:\... or C:/...
+    let is_win_drive = at_boundary
+        && rem.len() >= 3
+        && rem[0].is_ascii_alphabetic()
+        && rem[1] == b':'
+        && (rem[2] == b'\\' || rem[2] == b'/');
+    // UNC path: \\server\share
+    let is_unc = at_boundary && rem.starts_with(br"\\");
+    // Unix absolute path (avoid breaking URL "https://" or inline ratios like "I/O")
+    let is_unix = at_boundary
+        && rem.len() >= 2
+        && rem[0] == b'/'
+        && !rem[1].is_ascii_whitespace()
+        && rem[1] != b'/';
+    is_win_drive || is_unc || is_unix
+}
+
+fn consume_path_span(raw: &str, start: usize) -> usize {
+    let bytes = raw.as_bytes();
+    let quoted = start > 0 && (bytes[start - 1] == b'"' || bytes[start - 1] == b'\'');
+    let quote_char = if quoted { Some(bytes[start - 1]) } else { None };
+    let mut i = start;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if let Some(q) = quote_char {
+            if b == q {
+                break;
+            }
+        } else if matches!(b, b'\r' | b'\n' | b'"' | b'\'' | b'(' | b')' | b',' | b';') {
+            break;
+        } else if b == b':' && i > start + 2 {
+            // Stop at ": reason" error suffix after path
+            break;
+        }
+        i += 1;
     }
+    // Snap back trailing whitespace if unquoted
+    while i > start && bytes[i - 1].is_ascii_whitespace() {
+        i -= 1;
+    }
+    i
 }
 
 pub(crate) fn redact_sensitive_info(raw: &str) -> String {
-    raw.split_whitespace()
-        .map(redact_sensitive_token)
-        .collect::<Vec<_>>()
-        .join(" ")
+    let mut out = String::with_capacity(raw.len());
+    let mut i = 0;
+    let bytes = raw.as_bytes();
+    while i < bytes.len() {
+        if looks_like_path_start(bytes, i) {
+            let end = consume_path_span(raw, i);
+            out.push_str("[path]");
+            i = end;
+            continue;
+        }
+        let rest = &raw[i..];
+        if rest.starts_with("http://") || rest.starts_with("https://") {
+            let end = rest
+                .find(|c: char| {
+                    c.is_ascii_whitespace() || matches!(c, '"' | '\'' | ')' | ',' | ';')
+                })
+                .map_or(raw.len(), |off| i + off);
+            out.push_str("[url]");
+            i = end;
+            continue;
+        }
+        if rest.starts_with("token=") || rest.starts_with("key=") {
+            let end = rest
+                .find(|c: char| {
+                    c.is_ascii_whitespace() || matches!(c, '"' | '\'' | ')' | ',' | ';' | '&')
+                })
+                .map_or(raw.len(), |off| i + off);
+            out.push_str("[redacted]");
+            i = end;
+            continue;
+        }
+        let Some(ch) = rest.chars().next() else {
+            break;
+        };
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
 }
 
 fn redacted_event(
@@ -446,5 +513,94 @@ mod tests {
         assert!(!contents.contains("hidden_before_upgrade"));
         assert!(contents.contains("update_download_started"));
         assert!(contents.contains("visible after upgrade"));
+    }
+
+    #[test]
+    fn redact_sensitive_info_redacts_spaced_windows_unc_and_unix_paths() {
+        assert_eq!(
+            redact_sensitive_info(
+                r#"Failed to open "C:\Users\Efe Yilmaz\My Docs\a b.pdf": Access denied"#
+            ),
+            r#"Failed to open "[path]": Access denied"#
+        );
+        assert_eq!(
+            redact_sensitive_info(
+                r"Failed to open C:\Users\Efe Yilmaz\My Docs\a b.pdf: Access denied"
+            ),
+            "Failed to open [path]: Access denied"
+        );
+        assert_eq!(
+            redact_sensitive_info(
+                r"UNC read error \\fileserver\team share\gizli dosya.pdf: Permission denied"
+            ),
+            "UNC read error [path]: Permission denied"
+        );
+        assert_eq!(
+            redact_sensitive_info(
+                "Could not open /home/efe yilmaz/Yeni Klasor/sozlesme.pdf, retrying"
+            ),
+            "Could not open [path], retrying"
+        );
+        assert_eq!(
+            redact_sensitive_info(
+                "I/O error downloading https://example.com/release?token=abc with key=xyz"
+            ),
+            "I/O error downloading [url] with [redacted]"
+        );
+    }
+
+    #[test]
+    fn open_log_file_at_rotates_oversized_log_to_dot_one() {
+        let temp = tempfile::tempdir().expect("tempdir should be created");
+        let log_path = temp.path().join("BarePDF").join("logs").join("barepdf.log");
+        let rotated_path = log_path.with_extension("log.1");
+
+        // Create an oversized log file right at MAX_LOG_FILE_BYTES.
+        fs::create_dir_all(log_path.parent().expect("log parent")).expect("create log dir");
+        {
+            let file = File::create(&log_path).expect("create initial log");
+            file.set_len(MAX_LOG_FILE_BYTES)
+                .expect("set log len to rotation threshold");
+        }
+
+        // Next open_log_file_at must rotate barepdf.log -> barepdf.log.1 and start fresh.
+        {
+            let mut file = open_log_file_at(&log_path).expect("rotated log open");
+            file.write_all(b"fresh-entry\n")
+                .expect("write to rotated log");
+        }
+
+        assert_eq!(
+            fs::metadata(&rotated_path)
+                .expect("rotated log exists")
+                .len(),
+            MAX_LOG_FILE_BYTES
+        );
+        assert_eq!(
+            fs::read_to_string(&log_path).expect("new log readable"),
+            "fresh-entry\n"
+        );
+
+        // A second rotation overwrites existing barepdf.log.1 cleanly.
+        {
+            let file = File::create(&log_path).expect("recreate oversized log");
+            file.set_len(MAX_LOG_FILE_BYTES + 128)
+                .expect("set log len above rotation threshold");
+        }
+        {
+            let mut file = open_log_file_at(&log_path).expect("second rotated log open");
+            file.write_all(b"second-entry\n")
+                .expect("write to second rotated log");
+        }
+        assert_eq!(
+            fs::metadata(&rotated_path)
+                .expect("second rotated log exists")
+                .len(),
+            MAX_LOG_FILE_BYTES + 128
+        );
+        assert_eq!(
+            fs::read_to_string(&log_path).expect("second new log readable"),
+            "second-entry\n"
+        );
     }
 }

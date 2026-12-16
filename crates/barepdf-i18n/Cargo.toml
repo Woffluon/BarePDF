@@ -9,7 +9,7 @@ repository.workspace = true
 description = "Internationalization engine and translation resources for BarePDF"
 
 [dependencies]
-serde.workspace = true
+barepdf-core = { path = "../barepdf-core" }
 
 [lints]
 workspace = true

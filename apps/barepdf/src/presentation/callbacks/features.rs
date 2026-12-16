@@ -1,4 +1,4 @@
-use barepdf_i18n::{t, ResolvedLanguage};
+use barepdf_i18n::{t, LanguageExt as _, ResolvedLanguage};
 use barepdf_render::{RenderCommand, RenderScheduler};
 use barepdf_ui::AppWindow;
 use slint::{ComponentHandle, SharedString};
@@ -61,16 +61,20 @@ pub(super) fn connect_niche_feature_callbacks(
     window.on_request_sidebar_tab(move |tab| {
         if let Some(window) = weak.upgrade() {
             let mut app = state_tab.borrow_mut();
-            if tab == 1 && !app.in_flight.outline_requested {
-                if let Some(document_id) = app.active_document() {
-                    app.in_flight.outline_requested = send_render_command(
-                        &mut app,
-                        &scheduler_tab,
-                        RenderCommand::FetchOutline { document_id },
-                    );
+            match barepdf_core::SidebarTab::from_slint_index(tab) {
+                Some(barepdf_core::SidebarTab::Outline) if !app.in_flight.outline_requested => {
+                    if let Some(document_id) = app.active_document() {
+                        app.in_flight.outline_requested = send_render_command(
+                            &mut app,
+                            &scheduler_tab,
+                            RenderCommand::FetchOutline { document_id },
+                        );
+                    }
                 }
-            } else if tab == 0 {
-                request_visible_thumbnails(&mut app, &scheduler_tab, &window);
+                Some(barepdf_core::SidebarTab::Thumbnails) => {
+                    request_visible_thumbnails(&mut app, &scheduler_tab, &window);
+                }
+                _ => {}
             }
         }
     });
@@ -112,7 +116,7 @@ pub(super) fn connect_niche_feature_callbacks(
                         app.preferences.open_tabs.iter().find(|s| &s.path == path)
                     {
                         if let Some(bookmark) = session.bookmarks.get(index as usize) {
-                            target_page = Some(bookmark.page_index);
+                            target_page = Some(bookmark.page_index.get());
                         }
                     }
                 }
@@ -138,6 +142,9 @@ pub(super) fn connect_niche_feature_callbacks(
             return;
         };
 
+        let Some(bookmark_page) = barepdf_core::types::PageIndex::checked_new(current_page) else {
+            return;
+        };
         let zoom_mode = app.zoom_mode;
         let pos = if let Some(pos) = app
             .preferences
@@ -151,7 +158,7 @@ pub(super) fn connect_niche_feature_callbacks(
                 .open_tabs
                 .push(barepdf_core::DocumentSession {
                     path: path.clone(),
-                    page_index: current_page,
+                    page_index: bookmark_page,
                     scroll_y: 0.0,
                     zoom_mode,
                     bookmarks: Vec::new(),
@@ -160,9 +167,9 @@ pub(super) fn connect_niche_feature_callbacks(
         };
         let session = &mut app.preferences.open_tabs[pos];
 
-        let added = crate::controllers::bookmark_controller::toggle_bookmark(
+        let added = crate::application::bookmark_controller::toggle_bookmark(
             &mut session.bookmarks,
-            barepdf_core::types::PageIndex::from_raw(current_page),
+            bookmark_page,
             None,
         );
 
@@ -211,7 +218,7 @@ pub(super) fn connect_niche_feature_callbacks(
 
         let matches = if let Some(doc) = app.active_document() {
             let geoms = app.text_geometries.in_page_order(doc);
-            crate::controllers::search_controller::execute_search_in_geometries(&query, &geoms)
+            crate::application::search_controller::execute_search_in_geometries(&query, &geoms)
         } else {
             Vec::new()
         };
@@ -224,7 +231,7 @@ pub(super) fn connect_niche_feature_callbacks(
 
         window.set_search_has_matches(has_matches);
         window.set_search_match_counter(SharedString::from(
-            crate::controllers::search_controller::match_summary(0, total),
+            crate::application::search_controller::match_summary(0, total),
         ));
         refresh_page_model(&mut app, &window);
 
@@ -249,13 +256,13 @@ pub(super) fn connect_niche_feature_callbacks(
         if total == 0 {
             return;
         }
-        app.search.active_search_match = crate::controllers::search_controller::next_match(
+        app.search.active_search_match = crate::application::search_controller::next_match(
             app.search.active_search_match,
             total,
         );
         let current = app.search.active_search_match;
         window.set_search_match_counter(SharedString::from(
-            crate::controllers::search_controller::match_summary(current, total),
+            crate::application::search_controller::match_summary(current, total),
         ));
         let target_page = app
             .search
@@ -285,13 +292,13 @@ pub(super) fn connect_niche_feature_callbacks(
         if total == 0 {
             return;
         }
-        app.search.active_search_match = crate::controllers::search_controller::prev_match(
+        app.search.active_search_match = crate::application::search_controller::prev_match(
             app.search.active_search_match,
             total,
         );
         let current = app.search.active_search_match;
         window.set_search_match_counter(SharedString::from(
-            crate::controllers::search_controller::match_summary(current, total),
+            crate::application::search_controller::match_summary(current, total),
         ));
         let target_page = app
             .search
@@ -349,7 +356,9 @@ pub(super) fn connect_niche_feature_callbacks(
         let Some(window) = weak.upgrade() else {
             return;
         };
+        let lang = state_sel.borrow().preferences.language.resolve();
         let matching = super::super::hud_commands::filter_hud_commands(
+            lang,
             window.get_command_palette_query().as_str(),
         );
         let action = if let Some(item) = matching.get(idx as usize) {
@@ -456,12 +465,12 @@ pub(super) fn connect_niche_feature_callbacks(
 #[cfg(test)]
 mod tests {
     use super::{connect_niche_feature_callbacks, ONBOARDING_TOTAL_STEPS};
+    use crate::infrastructure::pdf_runtime::{OutlineNode, PdfBackend, PdfDocument, TextSpan};
     use crate::infrastructure::try_load_from_file;
     use crate::presentation::state::AppState;
     use barepdf_core::{
         PageCount, PageIndex, PageTextGeometry, PdfError, RawBitmap, Rotation, UserPreferences,
     };
-    use barepdf_pdf::{OutlineNode, PdfBackend, PdfDocument, TextSpan};
     use barepdf_render::RenderScheduler;
     use barepdf_ui::AppWindow;
     use std::cell::RefCell;

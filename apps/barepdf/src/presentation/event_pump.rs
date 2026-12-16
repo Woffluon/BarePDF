@@ -5,11 +5,11 @@ use super::callbacks::{
 use super::state::AppState;
 use super::ui::{
     begin_open, handle_render_event, install_native_file_drop, is_pdf_path, process_view_changes,
-    show_banner,
+    show_banner, EventPumpChannels,
 };
 use super::update_ui::handle_update_event;
-use crate::application::PrintController;
-use crate::infrastructure::{ToolWorker, UpdateEvent};
+use crate::infrastructure::ToolWorker;
+use barepdf_i18n::LanguageExt as _;
 use barepdf_render::RenderScheduler;
 use barepdf_ui::AppWindow;
 use slint::{ComponentHandle, SharedString, Timer, TimerMode};
@@ -87,12 +87,12 @@ pub(super) fn start(
     scheduler: &Rc<RenderScheduler>,
     preferences_path: &Path,
     mut native_drop_receiver: Option<std::sync::mpsc::Receiver<Vec<PathBuf>>>,
-    updates: (
-        crossbeam_channel::Receiver<UpdateEvent>,
-        Option<Rc<RefCell<PrintController>>>,
-    ),
+    channels: EventPumpChannels,
 ) {
-    let (update_receiver, print_controller) = updates;
+    let EventPumpChannels {
+        update_receiver,
+        print_controller,
+    } = channels;
     let weak = window.as_weak();
     let state = state.clone();
     let scheduler = scheduler.clone();

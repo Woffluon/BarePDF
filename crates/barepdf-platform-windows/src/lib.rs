@@ -33,7 +33,7 @@ pub use drop_target::install_file_drop;
 #[cfg(windows)]
 pub use executable::{executable_file_version, is_installed_build, launch_installer};
 #[cfg(windows)]
-pub use image_encoder::{decode_image_rgba, WindowsImageEncoder};
+pub use image_encoder::{decode_image_rgba, WindowsImageDecoder, WindowsImageEncoder};
 #[cfg(windows)]
 pub use printers::{enumerate_installed_printers, InstalledPrinter};
 #[cfg(windows)]
@@ -132,11 +132,6 @@ fn should_reduce_visual_effects(
 ) -> bool {
     high_contrast_active != Some(false) || animations_enabled != Some(true)
 }
-
-#[cfg(not(windows))]
-mod non_windows;
-#[cfg(not(windows))]
-pub use non_windows::*;
 
 #[cfg(test)]
 mod tests {

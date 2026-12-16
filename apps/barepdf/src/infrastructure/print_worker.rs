@@ -394,7 +394,7 @@ fn execute_job(
 
     tracing::info!(
         job_id = %request.id.get(),
-        path = %request.path.display(),
+        path = "[redacted]",
         copies = request.copies.get(),
         total_pages = total,
         "Starting print job"
@@ -423,7 +423,7 @@ fn execute_job(
 
             let render_start = std::time::Instant::now();
             let bitmap = document
-                .render_page(page_index, target_width, target_height, Rotation::Degrees0)
+                .render_page_background(page_index, target_width, target_height, Rotation::Degrees0)
                 .map_err(|error| pdf_failure(&error))?;
             let (width, height, mut pixels) = bitmap.into_parts();
             rgba_to_bgra(&mut pixels);
@@ -525,6 +525,7 @@ fn print_failure(error: &PrintError) -> JobFailure {
 }
 
 #[cfg(test)]
+#[allow(deprecated)]
 mod tests {
     use super::*;
     use barepdf_core::{PageCount, PageIndex, PageTextGeometry, Rotation};
@@ -1251,6 +1252,85 @@ mod tests {
                 .opened_password
                 .as_deref(),
             Some("print-secret")
+        );
+    }
+
+    #[test]
+    fn execute_job_redacts_document_path_in_tracing_logs() {
+        #[derive(Clone, Default)]
+        struct BufWriter(Arc<Mutex<Vec<u8>>>);
+
+        impl std::io::Write for BufWriter {
+            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+                self.0
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .extend_from_slice(buf);
+                Ok(buf.len())
+            }
+
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+
+        impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for BufWriter {
+            type Writer = Self;
+
+            fn make_writer(&'a self) -> Self::Writer {
+                self.clone()
+            }
+        }
+
+        let state = Arc::new(Mutex::new(FakeState::default()));
+        let backend = FakeBackend {
+            state: state.clone(),
+            page_count: count(1),
+        };
+        let mut req = request(
+            state,
+            PrintRange::all(count(1)),
+            Copies::default(),
+            Arc::new(AtomicBool::new(false)),
+        );
+        req.path = PathBuf::from(r"C:\Users\SecretPerson\Confidential Report.pdf");
+        let (progress_sender, _progress_receiver) = bounded(4);
+        let log_buf = BufWriter::default();
+        let subscriber = tracing_subscriber::fmt()
+            .with_max_level(tracing::Level::INFO)
+            .with_ansi(false)
+            .with_writer(log_buf.clone())
+            .finish();
+
+        tracing::subscriber::with_default(subscriber, || {
+            assert!(execute_job(
+                &backend,
+                &mut req,
+                &progress_sender,
+                &AtomicBool::new(false)
+            )
+            .is_ok());
+        });
+
+        let logs = String::from_utf8(
+            log_buf
+                .0
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .clone(),
+        )
+        .expect("utf8 logs");
+        assert!(
+            logs.contains("[redacted]"),
+            "missing [redacted] in:\n{logs}"
+        );
+        assert!(
+            !logs.contains("SecretPerson"),
+            "leaked username in:\n{logs}"
+        );
+        assert!(
+            !logs.contains("Confidential"),
+            "leaked filename in:\n{logs}"
         );
     }
 }

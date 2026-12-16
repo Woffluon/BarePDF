@@ -2,12 +2,12 @@ use super::state::AppState;
 use super::ui::persist_preferences;
 use crate::application::UpdateUiState;
 use crate::diagnostics::{self, DiagnosticEvent};
+use crate::infrastructure::platform::is_installed_build;
 use crate::infrastructure::{
     UpdateCheckCanceller, UpdateCommand, UpdateEvent, AUTO_CHECK_INTERVAL_SECONDS, CURRENT_VERSION,
 };
 use barepdf_core::UserPreferences;
-use barepdf_i18n::ResolvedLanguage;
-use barepdf_platform_windows::is_installed_build;
+use barepdf_i18n::{LanguageExt as _, ResolvedLanguage};
 use barepdf_ui::AppWindow;
 use slint::SharedString;
 use std::cell::RefCell;

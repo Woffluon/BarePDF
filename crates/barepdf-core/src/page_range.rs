@@ -67,11 +67,24 @@ impl PageRangeSelection {
                     return Err(PageRangeError::InvalidRangeOrder { start, end });
                 }
 
-                page_indices
-                    .extend((start..=end).map(|page_num| PageIndex::from_raw(page_num - 1)));
+                for page_num in start..=end {
+                    let page = PageIndex::try_from_raw(page_num - 1).map_err(|_| {
+                        PageRangeError::PageOutOfRange {
+                            requested: page_num,
+                            max_pages: max_pages.min(crate::limits::MAX_DOCUMENT_PAGES),
+                        }
+                    })?;
+                    page_indices.push(page);
+                }
             } else {
                 let page_num = parse_page_number(seg, max_pages)?;
-                page_indices.push(PageIndex::from_raw(page_num - 1));
+                let page = PageIndex::try_from_raw(page_num - 1).map_err(|_| {
+                    PageRangeError::PageOutOfRange {
+                        requested: page_num,
+                        max_pages: max_pages.min(crate::limits::MAX_DOCUMENT_PAGES),
+                    }
+                })?;
+                page_indices.push(page);
             }
         }
 
@@ -170,8 +183,14 @@ pub fn pages_to_remove_to_retained_pages(
     let mut retained = Vec::with_capacity((max_pages as usize).saturating_sub(unique_removed));
     for (i, &is_removed) in removed.iter().enumerate() {
         if !is_removed {
-            let page_idx = u32::try_from(i).unwrap_or(u32::MAX);
-            retained.push(PageIndex::from_raw(page_idx));
+            let page_idx = u32::try_from(i)
+                .ok()
+                .and_then(PageIndex::checked_new)
+                .ok_or(PageRangeError::PageOutOfRange {
+                    requested: u32::try_from(i).unwrap_or(u32::MAX).saturating_add(1),
+                    max_pages: max_pages.min(crate::limits::MAX_DOCUMENT_PAGES),
+                })?;
+            retained.push(page_idx);
         }
     }
 
@@ -179,6 +198,7 @@ pub fn pages_to_remove_to_retained_pages(
 }
 
 #[cfg(test)]
+#[allow(deprecated)]
 mod tests {
     use super::*;
 
@@ -432,5 +452,24 @@ mod tests {
                 max_pages: 5
             })
         );
+    }
+
+    #[test]
+    fn page_range_rejects_pages_above_max_document_pages_without_panicking() {
+        let oversized = count(crate::limits::MAX_DOCUMENT_PAGES + 5);
+        assert!(matches!(
+            PageRangeSelection::parse("10001", oversized),
+            Err(PageRangeError::PageOutOfRange {
+                requested: 10001,
+                ..
+            })
+        ));
+        assert!(matches!(
+            pages_to_remove_to_retained_pages(oversized, &[idx(0)]),
+            Err(PageRangeError::PageOutOfRange {
+                requested: 10001,
+                ..
+            })
+        ));
     }
 }

@@ -220,3 +220,59 @@ fn priority_ffi_gate_recovers_from_panic_while_holding_interactive_guard() {
     let interactive_guard = gate.acquire(FfiPriority::Interactive);
     drop(interactive_guard);
 }
+
+#[test]
+fn background_batch_and_interactive_render_contention_completes_within_bounds() {
+    use barepdf_core::{PageIndex, Rotation};
+    use barepdf_pdf::{PdfBackend, PdfOperations, PdfiumEngine};
+    use pdfium_render::prelude::{PdfPagePaperSize, Pdfium};
+
+    let dir = tempdir().expect("tempdir");
+    let source = dir.path().join("synthetic_50p.pdf");
+    let merged = dir.path().join("merged_50p.pdf");
+
+    {
+        let _lock = pdfium_ffi_lock();
+        let _engine = PdfiumEngine::new().expect("PDFium engine initializes");
+        let pdfium = Pdfium::default();
+        let mut doc = pdfium.create_new_pdf().expect("create pdf");
+        for _ in 0..50 {
+            doc.pages_mut()
+                .create_page_at_end(PdfPagePaperSize::a4())
+                .expect("create page");
+        }
+        doc.save_to_file(&source).expect("save synthetic 50p pdf");
+    }
+
+    let engine = PdfiumEngine::new().expect("PDFium engine initializes");
+    let interactive_doc = engine.open_path(&source, None).expect("open synthetic pdf");
+
+    let bg_source = source.clone();
+    let bg_merged = merged.clone();
+    let bg_handle =
+        std::thread::spawn(move || PdfOperations::merge_files(&[bg_source], &bg_merged));
+
+    let mut interactive_latencies = Vec::with_capacity(10);
+    for _ in 0..10 {
+        let start = Instant::now();
+        let bitmap = interactive_doc
+            .render_page(PageIndex::zero(), 200, 280, Rotation::Degrees0)
+            .expect("interactive render succeeds during background merge");
+        assert_eq!(bitmap.width(), 200);
+        interactive_latencies.push(start.elapsed());
+        std::thread::sleep(Duration::from_millis(2));
+    }
+
+    bg_handle
+        .join()
+        .expect("background merge thread must not panic")
+        .expect("background merge succeeds");
+    assert!(merged.is_file());
+
+    interactive_latencies.sort();
+    let max_latency = interactive_latencies.last().copied().unwrap_or_default();
+    assert!(
+        max_latency < Duration::from_secs(2),
+        "interactive render under background contention took too long: {max_latency:?}"
+    );
+}

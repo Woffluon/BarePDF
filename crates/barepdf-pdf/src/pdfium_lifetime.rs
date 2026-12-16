@@ -43,6 +43,7 @@ impl PriorityFfiGate {
     /// Acquires exclusive access to the FFI gate according to `priority`.
     #[must_use]
     pub fn acquire(&self, priority: FfiPriority) -> PriorityFfiGuard<'_> {
+        let start = std::time::Instant::now();
         match priority {
             FfiPriority::Interactive => {
                 self.interactive_waiters.fetch_add(1, Ordering::AcqRel);
@@ -60,6 +61,13 @@ impl PriorityFfiGate {
                 }
                 *held = true;
             }
+        }
+        let waited = start.elapsed();
+        if priority == FfiPriority::Interactive && waited > std::time::Duration::from_millis(20) {
+            tracing::warn!(
+                wait_ms = waited.as_millis(),
+                "Interactive FFI gate wait exceeded 20ms"
+            );
         }
         PriorityFfiGuard { gate: self }
     }

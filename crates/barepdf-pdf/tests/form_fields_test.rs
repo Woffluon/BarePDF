@@ -1,3 +1,5 @@
+#![allow(deprecated)]
+
 use barepdf_core::{
     FormFieldRecord, FormFieldType, PageCount, PageCropRect, PageIndex, PageTextGeometry, PdfError,
     Rotation,
@@ -89,7 +91,7 @@ fn test_fake_document_form_fields_reading_and_updating() {
     let p1 = PageIndex::from_raw(1);
 
     let bounds = PageCropRect {
-        page_index: 0,
+        page_index: p0,
         left: 50.0,
         bottom: 700.0,
         right: 250.0,
@@ -313,4 +315,28 @@ fn test_pdfium_engine_set_non_existent_field_returns_error() {
     assert!(res.is_err(), "Setting non-existent field must return error");
     let err_str = res.unwrap_err().to_string();
     assert!(err_str.contains("not found"));
+}
+
+#[test]
+fn test_form_field_record_with_options_builder() {
+    let p0 = PageIndex::from_raw(0);
+    let bounds = PageCropRect {
+        page_index: p0,
+        left: 10.0,
+        bottom: 20.0,
+        right: 110.0,
+        top: 40.0,
+    };
+    let record = FormFieldRecord::new(
+        "country",
+        FormFieldType::ComboBox,
+        p0,
+        bounds,
+        Some("TR".into()),
+        false,
+    );
+    assert!(record.options.is_empty());
+
+    let with_opts = record.with_options(vec!["TR".into(), "US".into()]);
+    assert_eq!(with_opts.options, vec!["TR", "US"]);
 }

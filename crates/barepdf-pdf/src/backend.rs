@@ -1,4 +1,7 @@
-use barepdf_core::{AnnotationRecord, PageCount, PageIndex, PageTextGeometry, PdfError, Rotation};
+use barepdf_core::{
+    AnnotationRecord, DocumentAnnotations, PageCount, PageIndex, PageTextGeometry, PdfError,
+    Rotation,
+};
 pub use barepdf_core::{FormFieldRecord, FormFieldType, InvalidBitmap, RawBitmap};
 use std::path::Path;
 
@@ -49,9 +52,14 @@ pub trait PdfDocument: Send {
     fn page_dimensions(&self, page_index: PageIndex) -> Result<(f32, f32), PdfError>;
     fn all_page_dimensions(&self) -> Result<Vec<(f32, f32)>, PdfError> {
         let count = self.page_count()?.get();
-        let mut dims = Vec::with_capacity(count as usize);
+        let mut dims = Vec::with_capacity(count.min(barepdf_core::MAX_DOCUMENT_PAGES) as usize);
         for i in 0..count {
-            let dim = self.page_dimensions(PageIndex::from_raw(i))?;
+            let page_index = PageIndex::try_from_raw(i).map_err(|_| {
+                PdfError::InvalidPdfReason(format!(
+                    "Page index {i} exceeds maximum supported document pages"
+                ))
+            })?;
+            let dim = self.page_dimensions(page_index)?;
             dims.push(dim);
         }
         Ok(dims)
@@ -63,6 +71,15 @@ pub trait PdfDocument: Send {
         target_height: u32,
         rotation: Rotation,
     ) -> Result<RawBitmap, PdfError>;
+    fn render_page_background(
+        &self,
+        page_index: PageIndex,
+        target_width: u32,
+        target_height: u32,
+        rotation: Rotation,
+    ) -> Result<RawBitmap, PdfError> {
+        self.render_page(page_index, target_width, target_height, rotation)
+    }
     fn extract_text(&self, page_index: PageIndex) -> Result<String, PdfError>;
     fn extract_text_spans(&self, page_index: PageIndex) -> Result<Vec<TextSpan>, PdfError>;
     fn get_page_text_geometry(&self, page_index: PageIndex) -> Result<PageTextGeometry, PdfError>;
@@ -70,6 +87,11 @@ pub trait PdfDocument: Send {
     fn annotations(&self, _page: PageIndex) -> Result<Vec<AnnotationRecord>, PdfError> {
         Err(PdfError::UnsupportedCapability {
             capability: "annotations",
+        })
+    }
+    fn write_annotations(&mut self, _annotations: &DocumentAnnotations) -> Result<(), PdfError> {
+        Err(PdfError::UnsupportedCapability {
+            capability: "write_annotations",
         })
     }
     fn form_fields(&self) -> Result<Vec<FormFieldRecord>, PdfError> {
@@ -157,6 +179,12 @@ mod tests {
             doc.annotations(PageIndex::zero()),
             Err(PdfError::UnsupportedCapability {
                 capability: "annotations"
+            })
+        ));
+        assert!(matches!(
+            doc.write_annotations(&barepdf_core::DocumentAnnotations::default()),
+            Err(PdfError::UnsupportedCapability {
+                capability: "write_annotations"
             })
         ));
         assert!(matches!(

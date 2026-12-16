@@ -101,15 +101,36 @@ pub(crate) fn executable_file_version_words(path: &Path) -> Result<(u32, u32), P
         operation: "Could not read Windows file version metadata",
         reason: "metadata length exceeds the supported range",
     })?;
-    if queried == 0 || value.is_null() || value_len < std::mem::size_of::<VS_FIXEDFILEINFO>() {
+    if queried == 0 {
         return Err(PlatformError::InvalidData {
             operation: "Could not read Windows file version metadata",
             reason: "metadata root is missing or truncated",
         });
     }
-    // SAFETY: Successful VerQueryValueW returned a non-null, suitably aligned root pointer whose
-    // reported length covers VS_FIXEDFILEINFO. `buffer` remains alive for this reference's use.
-    let info = unsafe { &*value.cast::<VS_FIXEDFILEINFO>() };
+    // SAFETY: Successful VerQueryValueW returned a pointer within the live `buffer` allocation
+    // whose length is `value_len` bytes.
+    unsafe { read_fixed_file_info(value, value_len) }
+}
+
+/// Reads and validates a `VS_FIXEDFILEINFO` structure from a potentially unaligned pointer.
+///
+/// # Safety
+///
+/// If `value` is non-null and `value_len >= size_of::<VS_FIXEDFILEINFO>()`, `value` must be
+/// valid for reads of `size_of::<VS_FIXEDFILEINFO>()` bytes for the duration of this call.
+unsafe fn read_fixed_file_info(
+    value: *const std::ffi::c_void,
+    value_len: usize,
+) -> Result<(u32, u32), PlatformError> {
+    if value.is_null() || value_len < std::mem::size_of::<VS_FIXEDFILEINFO>() {
+        return Err(PlatformError::InvalidData {
+            operation: "Could not read Windows file version metadata",
+            reason: "metadata root is missing or truncated",
+        });
+    }
+    // SAFETY: Caller guarantees `value` is valid for reads of at least `size_of::<VS_FIXEDFILEINFO>()`
+    // bytes. `read_unaligned` avoids assuming PE resource section alignment for `VS_FIXEDFILEINFO`.
+    let info = unsafe { value.cast::<VS_FIXEDFILEINFO>().read_unaligned() };
     if info.dwSignature != 0xFEEF_04BD {
         return Err(PlatformError::InvalidData {
             operation: "Could not read Windows file version metadata",
@@ -476,5 +497,62 @@ mod tests {
         let proc_raw = super::drop_window_proc as *const () as isize;
         // SAFETY: `drop_window_proc` is a static `"system"` ABI function pointer with `WNDPROC` signature.
         assert!(unsafe { super::as_wndproc(proc_raw) }.is_some());
+    }
+
+    #[test]
+    fn read_fixed_file_info_reads_unaligned_buffer() {
+        use std::mem::{align_of, size_of};
+        use windows_sys::Win32::Storage::FileSystem::VS_FIXEDFILEINFO;
+
+        let info_size = size_of::<VS_FIXEDFILEINFO>();
+        let word_count = (info_size + 1).div_ceil(size_of::<u64>());
+        let mut backing = vec![0_u64; word_count];
+        // SAFETY: `backing` is at least `info_size + 1` bytes, so offset 1 fits `VS_FIXEDFILEINFO`.
+        let unaligned_ptr = unsafe { backing.as_mut_ptr().cast::<u8>().add(1) };
+        assert_ne!(
+            (unaligned_ptr as usize) % align_of::<VS_FIXEDFILEINFO>(),
+            0,
+            "test pointer must be misaligned"
+        );
+
+        // SAFETY: Zeroed `VS_FIXEDFILEINFO` is a plain C aggregate.
+        let mut info = unsafe { std::mem::zeroed::<VS_FIXEDFILEINFO>() };
+        info.dwSignature = 0xFEEF_04BD;
+        info.dwFileVersionMS = 0x0001_0002;
+        info.dwFileVersionLS = 0x0003_0004;
+
+        // SAFETY: `unaligned_ptr` has `info_size` writable bytes remaining in `backing`.
+        unsafe {
+            unaligned_ptr
+                .cast::<VS_FIXEDFILEINFO>()
+                .write_unaligned(info)
+        };
+
+        // SAFETY: `unaligned_ptr` points to a valid `VS_FIXEDFILEINFO` inside `backing`.
+        let words = unsafe { super::read_fixed_file_info(unaligned_ptr.cast(), info_size) }
+            .expect("unaligned VS_FIXEDFILEINFO should decode");
+        assert_eq!(words, (0x0001_0002, 0x0003_0004));
+    }
+
+    #[test]
+    fn read_fixed_file_info_rejects_null_truncated_and_bad_signature() {
+        use std::mem::size_of;
+        use windows_sys::Win32::Storage::FileSystem::VS_FIXEDFILEINFO;
+
+        // SAFETY: Null pointer is rejected before any read occurs.
+        assert!(unsafe { super::read_fixed_file_info(std::ptr::null(), 128) }.is_err());
+
+        // SAFETY: Zeroed `VS_FIXEDFILEINFO` is a plain C aggregate.
+        let bad = unsafe { std::mem::zeroed::<VS_FIXEDFILEINFO>() };
+        let bad_ptr = (&raw const bad).cast();
+        // SAFETY: `bad_ptr` points to `bad`, and truncated length is rejected before reading.
+        let truncated_res =
+            unsafe { super::read_fixed_file_info(bad_ptr, size_of::<VS_FIXEDFILEINFO>() - 1) };
+        assert!(truncated_res.is_err());
+
+        // SAFETY: `bad_ptr` points to a complete `VS_FIXEDFILEINFO` with invalid `dwSignature`.
+        let bad_sig_res =
+            unsafe { super::read_fixed_file_info(bad_ptr, size_of::<VS_FIXEDFILEINFO>()) };
+        assert!(bad_sig_res.is_err());
     }
 }

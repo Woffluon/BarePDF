@@ -1,3 +1,5 @@
+#![allow(deprecated)]
+
 use super::{
     consume_ui_password,
     drawing::{erase_strokes_near, selection_to_highlight_quads},
@@ -430,7 +432,7 @@ fn add_free_text_annotation_adds_to_document_annotations() {
     assert_eq!(ann.free_texts.len(), 1);
     let ft = &ann.free_texts[0];
     assert_eq!(ft.text, "Hello Typewriter");
-    assert_eq!(ft.page_index, 0);
+    assert_eq!(ft.page_index, PageIndex::zero());
     assert!((ft.x - 60.0).abs() < 1.0);
     assert!((ft.y - 640.0).abs() < 1.0);
 }
@@ -700,7 +702,7 @@ fn typewriter_pointer_down_opens_dialog_and_custom_text_note_inserts() {
             .expect("annotations exist");
         assert_eq!(ann.free_texts.len(), 1);
         let ft = &ann.free_texts[0];
-        assert_eq!(ft.page_index, 1);
+        assert_eq!(ft.page_index, PageIndex::from_raw(1));
         assert_eq!(ft.text, "Custom Reviewed Text");
         assert!((ft.font_size - 18.0).abs() < 1e-4);
         assert_eq!(ft.color_rgba, [30, 100, 220, 255]);
@@ -710,9 +712,9 @@ fn typewriter_pointer_down_opens_dialog_and_custom_text_note_inserts() {
 #[test]
 fn tab_close_prompts_for_unsaved_annotations_and_confirms_or_cancels() {
     crate::presentation::test_support::run_on_ui_thread(|| {
+        use crate::infrastructure::pdf_runtime::{OutlineNode, PdfBackend, PdfDocument, TextSpan};
         use crate::presentation::state::AppState;
         use barepdf_core::{PageCount, PageIndex, PdfError, RawBitmap, Rotation, UserPreferences};
-        use barepdf_pdf::{OutlineNode, PdfBackend, PdfDocument, TextSpan};
 
         struct MockPdfDoc;
         impl PdfDocument for MockPdfDoc {
@@ -792,7 +794,7 @@ fn tab_close_prompts_for_unsaved_annotations_and_confirms_or_cancels() {
             .open(std::path::PathBuf::from("test.pdf"), "test".into());
         let raw_id = match tab_id {
             crate::application::OpenTab::Created(id)
-            | crate::application::OpenTab::Existing(id) => id.to_slint_id(),
+            | crate::application::OpenTab::Existing(id) => id.to_slint_id().unwrap_or(i32::MAX),
             _ => panic!("tab creation failed"),
         };
 
@@ -810,7 +812,7 @@ fn tab_close_prompts_for_unsaved_annotations_and_confirms_or_cancels() {
         let mut ann = barepdf_core::DocumentAnnotations::default();
         ann.free_texts.push(barepdf_core::FreeTextAnnotation {
             id: uuid::Uuid::new_v4(),
-            page_index: 0,
+            page_index: PageIndex::zero(),
             x: 0.1,
             y: 0.1,
             text: "Unsaved".into(),
@@ -845,9 +847,9 @@ fn tab_close_prompts_for_unsaved_annotations_and_confirms_or_cancels() {
 #[test]
 fn numpad_submit_page_valid_and_invalid() {
     crate::presentation::test_support::run_on_ui_thread(|| {
+        use crate::infrastructure::pdf_runtime::{OutlineNode, PdfBackend, PdfDocument, TextSpan};
         use crate::presentation::state::AppState;
         use barepdf_core::{PageCount, PageIndex, PdfError, RawBitmap, Rotation, UserPreferences};
-        use barepdf_pdf::{OutlineNode, PdfBackend, PdfDocument, TextSpan};
 
         struct MockPdfDoc;
         impl PdfDocument for MockPdfDoc {
@@ -970,12 +972,12 @@ fn numpad_submit_page_valid_and_invalid() {
 fn drawing_palm_rejection_discards_short_accidental_taps() {
     crate::presentation::test_support::run_on_ui_thread(|| {
         use crate::application::{DocumentState, ReadyDocument};
+        use crate::infrastructure::pdf_runtime::{OutlineNode, PdfBackend, PdfDocument, TextSpan};
         use crate::presentation::callbacks::drawing::connect_annotation_and_signature_callbacks;
         use crate::presentation::state::{AppState, DrawingTool};
         use barepdf_core::{
             DocumentId, PageCount, PageIndex, PdfError, RawBitmap, Rotation, UserPreferences,
         };
-        use barepdf_pdf::{OutlineNode, PdfBackend, PdfDocument, TextSpan};
         use std::path::PathBuf;
         use std::time::Instant;
 
@@ -1066,7 +1068,7 @@ fn drawing_palm_rejection_discards_short_accidental_taps() {
             MockBackend,
             barepdf_core::MemoryBudget::new(1024 * 1024),
         ));
-        let dialogs = std::sync::Arc::new(barepdf_platform_windows::WindowsFileDialogs);
+        let dialogs = std::sync::Arc::new(crate::infrastructure::platform::PlatformFileDialogs);
 
         connect_annotation_and_signature_callbacks(&window, &state, &scheduler, dialogs);
 
@@ -1111,10 +1113,12 @@ fn drawing_palm_rejection_discards_short_accidental_taps() {
 fn eraser_modification_invalidates_only_the_erased_page_overlay_cache() {
     crate::presentation::test_support::run_on_ui_thread(|| {
         use crate::application::{DocumentState, ReadyDocument};
+        use crate::infrastructure::pdf_runtime::{
+            OutlineNode, PdfBackend, PdfDocument, RawBitmap, TextSpan,
+        };
         use crate::presentation::callbacks::drawing::connect_annotation_and_signature_callbacks;
         use crate::presentation::state::{AppState, DrawingTool};
         use barepdf_core::{PdfError, UserPreferences, ViewingMode};
-        use barepdf_pdf::{OutlineNode, PdfBackend, PdfDocument, RawBitmap, TextSpan};
         use std::time::Instant;
 
         struct MockPdfDoc;
@@ -1224,7 +1228,7 @@ fn eraser_modification_invalidates_only_the_erased_page_overlay_cache() {
             MockBackend,
             barepdf_core::MemoryBudget::new(1024 * 1024),
         ));
-        let dialogs = std::sync::Arc::new(barepdf_platform_windows::WindowsFileDialogs);
+        let dialogs = std::sync::Arc::new(crate::infrastructure::platform::PlatformFileDialogs);
         connect_annotation_and_signature_callbacks(&window, &state, &scheduler, dialogs);
         crate::presentation::models::refresh_page_model(&mut state.borrow_mut(), &window);
 
@@ -1302,10 +1306,12 @@ fn profile_pointer_move_frame_us_observes_sketched_500_page_continuous_document(
         };
 
         use crate::application::{DocumentState, ReadyDocument};
+        use crate::infrastructure::pdf_runtime::{
+            OutlineNode, PdfBackend, PdfDocument, RawBitmap, TextSpan,
+        };
         use crate::presentation::callbacks::drawing::connect_annotation_and_signature_callbacks;
         use crate::presentation::state::{AppState, DrawingTool};
         use barepdf_core::{PdfError, UserPreferences, ViewingMode};
-        use barepdf_pdf::{OutlineNode, PdfBackend, PdfDocument, RawBitmap, TextSpan};
         use std::time::Instant;
 
         struct MeasurePdfDoc;
@@ -1408,7 +1414,7 @@ fn profile_pointer_move_frame_us_observes_sketched_500_page_continuous_document(
             MeasureBackend,
             barepdf_core::MemoryBudget::new(1024 * 1024),
         ));
-        let dialogs = std::sync::Arc::new(barepdf_platform_windows::WindowsFileDialogs);
+        let dialogs = std::sync::Arc::new(crate::infrastructure::platform::PlatformFileDialogs);
         connect_annotation_and_signature_callbacks(&window, &state, &scheduler, dialogs);
         crate::presentation::models::refresh_page_model(&mut state.borrow_mut(), &window);
 

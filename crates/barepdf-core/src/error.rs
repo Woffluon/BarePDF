@@ -68,6 +68,9 @@ pub enum PdfError {
 
     #[error("PDF backend does not support capability '{capability}'")]
     UnsupportedCapability { capability: &'static str },
+
+    #[error("Operation cancelled")]
+    Cancelled,
 }
 
 #[cfg(test)]
@@ -83,5 +86,10 @@ mod tests {
             err.to_string(),
             "PDF backend does not support capability 'save_to_bytes'"
         );
+    }
+
+    #[test]
+    fn cancelled_displays_expected_message() {
+        assert_eq!(PdfError::Cancelled.to_string(), "Operation cancelled");
     }
 }

@@ -1,5 +1,4 @@
 use std::collections::HashSet;
-use std::fmt;
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -144,73 +143,32 @@ pub struct ConversionReport {
     pub warnings: Vec<ConversionWarning>,
 }
 
-#[derive(Debug)]
+#[derive(Debug, thiserror::Error)]
 pub enum ConversionError {
-    Pdf(PdfError),
+    #[error("{0}")]
+    Pdf(#[from] PdfError),
+    #[error("invalid conversion page selection: {0}")]
     InvalidPageSelection(String),
+    #[error("conversion page {0} was selected more than once")]
     DuplicatePage(PageIndex),
-    OcrNotSupported {
-        pages: Vec<PageIndex>,
-    },
+    #[error("selected pages contain no embedded text; OCR conversion is not supported")]
+    OcrNotSupported { pages: Vec<PageIndex> },
+    #[error("image conversion is unavailable on this platform")]
     ImageEncoderUnavailable,
+    #[error("could not encode page {page_index}: {source}")]
     ImageEncoding {
         page_index: PageIndex,
+        #[source]
         source: ImageEncodeError,
     },
+    #[error("conversion cancelled")]
     Cancelled,
+    #[error("{operation}: {source}")]
     Io {
         operation: &'static str,
+        #[source]
         source: io::Error,
     },
-}
-
-impl fmt::Display for ConversionError {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Pdf(error) => write!(formatter, "{error}"),
-            Self::InvalidPageSelection(reason) => {
-                write!(formatter, "invalid conversion page selection: {reason}")
-            }
-            Self::DuplicatePage(page) => {
-                write!(
-                    formatter,
-                    "conversion page {page} was selected more than once"
-                )
-            }
-            Self::OcrNotSupported { .. } => formatter.write_str(
-                "selected pages contain no embedded text; OCR conversion is not supported",
-            ),
-            Self::ImageEncoderUnavailable => {
-                formatter.write_str("image conversion is unavailable on this platform")
-            }
-            Self::ImageEncoding { page_index, source } => {
-                write!(formatter, "could not encode page {page_index}: {source}")
-            }
-            Self::Cancelled => formatter.write_str("conversion cancelled"),
-            Self::Io { operation, source } => write!(formatter, "{operation}: {source}"),
-        }
-    }
-}
-
-impl std::error::Error for ConversionError {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        match self {
-            Self::Pdf(error) => Some(error),
-            Self::ImageEncoding { source, .. } => Some(source),
-            Self::Io { source, .. } => Some(source),
-            Self::InvalidPageSelection(_)
-            | Self::DuplicatePage(_)
-            | Self::OcrNotSupported { .. }
-            | Self::ImageEncoderUnavailable
-            | Self::Cancelled => None,
-        }
-    }
-}
-
-impl From<PdfError> for ConversionError {
-    fn from(error: PdfError) -> Self {
-        Self::Pdf(error)
-    }
 }
 
 impl From<barepdf_core::PageRangeError> for ConversionError {
@@ -223,6 +181,7 @@ impl From<ConversionError> for PdfError {
     fn from(error: ConversionError) -> Self {
         match error {
             ConversionError::Pdf(pdf_error) => pdf_error,
+            ConversionError::Cancelled => Self::Cancelled,
             ConversionError::Io { source, .. } => Self::FileAccess {
                 source: Arc::new(source),
             },
@@ -230,12 +189,15 @@ impl From<ConversionError> for PdfError {
                 page_index: page_index.get(),
                 reason: source.to_string(),
             },
-            other @ (ConversionError::InvalidPageSelection(_)
-            | ConversionError::DuplicatePage(_)
-            | ConversionError::OcrNotSupported { .. }
-            | ConversionError::ImageEncoderUnavailable
-            | ConversionError::Cancelled) => Self::Backend {
-                source: Arc::new(other),
+            ConversionError::InvalidPageSelection(reason) => Self::InvalidPdfReason(reason),
+            ConversionError::DuplicatePage(page) => {
+                Self::InvalidPdfReason(format!("Page {page} was selected more than once"))
+            }
+            ConversionError::OcrNotSupported { .. } => {
+                Self::UnsupportedCapability { capability: "ocr" }
+            }
+            ConversionError::ImageEncoderUnavailable => Self::UnsupportedCapability {
+                capability: "image_encoder",
             },
         }
     }
@@ -658,6 +620,7 @@ impl Drop for StagingDirectory {
 }
 
 #[cfg(test)]
+#[allow(deprecated)]
 mod tests {
     use super::{raster_dimensions, safe_output_stem, JobPassword};
     use barepdf_core::{MemoryBudget, PdfError};

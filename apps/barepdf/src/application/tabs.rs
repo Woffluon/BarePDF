@@ -1,31 +1,9 @@
 use super::DocumentState;
-use barepdf_core::{PageIndex, Rotation, ZoomFactor, ZoomMode, MAX_OPEN_TABS};
+pub(crate) use barepdf_core::TabId;
+use barepdf_core::{PageIndex, Rotation, SidebarTab, ZoomFactor, ZoomMode, MAX_OPEN_TABS};
 use barepdf_pdf::OutlineNode;
-use std::num::NonZeroU64;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(crate) struct TabId(NonZeroU64);
-
-impl TabId {
-    #[must_use]
-    pub(crate) const fn get(self) -> u64 {
-        self.0.get()
-    }
-
-    #[must_use]
-    pub(crate) fn to_slint_id(self) -> i32 {
-        i32::try_from(self.0.get()).unwrap_or(i32::MAX)
-    }
-
-    #[must_use]
-    pub(crate) fn from_slint_id(id: i32) -> Option<Self> {
-        let raw = u64::try_from(id).ok()?;
-        let non_zero = NonZeroU64::new(raw)?;
-        Some(Self(non_zero))
-    }
-}
 
 #[derive(Clone, Debug)]
 pub(crate) struct ViewState {
@@ -35,7 +13,7 @@ pub(crate) struct ViewState {
     pub(crate) rotation: Rotation,
     pub(crate) scroll_y: f32,
     pub(crate) sidebar_visible: bool,
-    pub(crate) sidebar_tab: i32,
+    pub(crate) sidebar_tab: SidebarTab,
 }
 
 impl Default for ViewState {
@@ -47,7 +25,7 @@ impl Default for ViewState {
             rotation: Rotation::default(),
             scroll_y: 0.0,
             sidebar_visible: true,
-            sidebar_tab: 0,
+            sidebar_tab: SidebarTab::Thumbnails,
         }
     }
 }
@@ -226,11 +204,12 @@ impl TabSet {
 
     fn next_tab_id(&mut self) -> Option<TabId> {
         self.next_id = self.next_id.checked_add(1)?;
-        NonZeroU64::new(self.next_id).map(TabId)
+        TabId::new(self.next_id)
     }
 }
 
 #[cfg(test)]
+#[allow(deprecated)]
 mod tests {
     use super::*;
 

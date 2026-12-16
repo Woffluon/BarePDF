@@ -111,8 +111,9 @@ impl PrintRange {
     ) -> Result<Self, PrintError> {
         if first <= last && last.get() < page_count.get() {
             let pages = (first.get()..=last.get())
-                .map(PageIndex::from_raw)
-                .collect();
+                .map(PageIndex::try_from_raw)
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|_| PrintError::InvalidRange)?;
             Ok(Self { pages })
         } else {
             Err(PrintError::InvalidRange)
@@ -121,7 +122,9 @@ impl PrintRange {
 
     #[must_use]
     pub fn all(page_count: PageCount) -> Self {
-        let pages = (0..page_count.get()).map(PageIndex::from_raw).collect();
+        let pages = (0..page_count.get())
+            .filter_map(PageIndex::checked_new)
+            .collect();
         Self { pages }
     }
 
@@ -279,6 +282,7 @@ pub trait PrinterDialog {
 }
 
 #[cfg(test)]
+#[allow(deprecated)]
 mod tests {
     use super::{Copies, PrintError, PrintJobId, PrintPage, PrintRange, PrinterSink};
     use barepdf_core::{PageCount, PageIndex};

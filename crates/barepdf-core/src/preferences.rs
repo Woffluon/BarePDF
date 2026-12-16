@@ -1,15 +1,18 @@
 use std::path::PathBuf;
 
-use crate::types::{ReadingDirection, ViewingMode, ZoomMode};
+use crate::types::{
+    deserialize_clamped_page_index, PageIndex, ReadingDirection, ViewingMode, ZoomMode,
+};
 use crate::{MAX_OPEN_TABS, MAX_RECENT_FILES};
 use serde::{Deserialize, Serialize};
 
-use barepdf_i18n::Language;
+use crate::language::Language;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct DocumentSession {
     pub path: PathBuf,
-    pub page_index: u32,
+    #[serde(deserialize_with = "deserialize_clamped_page_index")]
+    pub page_index: PageIndex,
     pub scroll_y: f32,
     pub zoom_mode: ZoomMode,
     #[serde(default)]
@@ -18,7 +21,8 @@ pub struct DocumentSession {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct BookmarkEntry {
-    pub page_index: u32,
+    #[serde(deserialize_with = "deserialize_clamped_page_index")]
+    pub page_index: PageIndex,
     pub title: String,
     pub created_unix: u64,
 }
@@ -161,7 +165,7 @@ mod tests {
     fn sanitize_bounds_truncates_collections_and_clamps_active_tab_index() {
         let session = DocumentSession {
             path: PathBuf::from("doc.pdf"),
-            page_index: 0,
+            page_index: PageIndex::zero(),
             scroll_y: 0.0,
             zoom_mode: ZoomMode::FitWidth,
             bookmarks: Vec::new(),
@@ -294,5 +298,34 @@ mod tests {
         assert_eq!(restored.last_window_height, 720);
         assert!(!restored.window_maximized);
         assert!(restored.onboarding_tour_seen);
+    }
+
+    #[test]
+    fn document_session_and_bookmark_page_index_clamp_oversized_json_values() {
+        let json = format!(
+            r#"{{
+                "open_tabs": [{{
+                    "path": "test.pdf",
+                    "page_index": {},
+                    "scroll_y": 12.5,
+                    "zoom_mode": "FitWidth",
+                    "bookmarks": [{{
+                        "page_index": {},
+                        "title": "Far",
+                        "created_unix": 100
+                    }}]
+                }}]
+            }}"#,
+            crate::MAX_DOCUMENT_PAGES + 10,
+            u32::MAX
+        );
+        let prefs: UserPreferences = serde_json::from_str(&json).expect("deserializes with clamp");
+        assert_eq!(prefs.open_tabs.len(), 1);
+        let max_page = PageIndex::clamped_from_raw(crate::MAX_DOCUMENT_PAGES - 1);
+        assert_eq!(prefs.open_tabs[0].page_index, max_page);
+        assert_eq!(prefs.open_tabs[0].bookmarks[0].page_index, max_page);
+
+        let serialized = serde_json::to_string(&prefs.open_tabs[0]).expect("serializes");
+        assert!(serialized.contains(&format!(r#""page_index":{}"#, max_page.get())));
     }
 }

@@ -2,6 +2,8 @@
 
 pub mod bitmap;
 pub mod error;
+pub mod export;
+pub mod language;
 pub mod layout;
 pub mod limits;
 pub mod page_range;
@@ -11,8 +13,12 @@ pub mod search;
 pub mod selection;
 pub mod types;
 
-pub use bitmap::{EncodedImageFormat, ImageEncodeError, ImageEncoder, InvalidBitmap, RawBitmap};
+pub use bitmap::{
+    EncodedImageFormat, ImageDecoder, ImageEncodeError, ImageEncoder, InvalidBitmap, RawBitmap,
+};
 pub use error::PdfError;
+pub use export::format_annotations_markdown;
+pub use language::{Language, ResolvedLanguage};
 pub use layout::{
     calculate_page_pairings, compute_target_dimensions, ContinuousLayout, DocumentLayout,
     PageLayoutBox, PagePairing, ScrollAnchor,

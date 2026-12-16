@@ -1,10 +1,11 @@
 use crate::application::DocumentController;
 use crate::diagnostics::{self, DiagnosticEvent};
+use crate::infrastructure::platform::{open_url, PlatformClipboard};
 use barepdf_core::{
     selection::SelectionEngine, PageIndex, TextPosition, TextSelection, ViewingMode, WindowMode,
     ZoomFactor, ZoomMode,
 };
-use barepdf_platform_windows::{open_url, WindowsClipboard};
+use barepdf_i18n::LanguageExt as _;
 use barepdf_render::{RenderCommand, RenderScheduler};
 use barepdf_ui::AppWindow;
 use slint::{ComponentHandle, SharedString};
@@ -360,7 +361,7 @@ pub(super) fn connect_selection_callbacks(
     window: &AppWindow,
     state: &Rc<RefCell<AppState>>,
     scheduler: &Rc<RenderScheduler>,
-    clipboard: Arc<WindowsClipboard>,
+    clipboard: Arc<PlatformClipboard>,
 ) {
     let state_copy = state.clone();
     let clipboard_copy = Arc::clone(&clipboard);
@@ -427,9 +428,12 @@ pub(super) fn connect_selection_callbacks(
             .get(document, last_page)
             .map(|geometry| geometry.glyphs.len() as u32)
             .unwrap_or(u32::MAX);
+        let Some(last_page_idx) = PageIndex::checked_new(last_page) else {
+            return;
+        };
         app.selection = Some(TextSelection::new(
             TextPosition::new(PageIndex::zero(), 0),
-            TextPosition::new(PageIndex::from_raw(last_page), last_character),
+            TextPosition::new(last_page_idx, last_character),
         ));
         if let Some(window) = weak.upgrade() {
             window.set_has_selection(true);

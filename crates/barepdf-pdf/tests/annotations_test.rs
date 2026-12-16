@@ -1,11 +1,17 @@
+#![allow(deprecated)]
+
 use std::path::Path;
 use tempfile::tempdir;
 
 use barepdf_core::{
-    AnnotationRecord, HighlightQuad, PageCount, PageCropRect, PageIndex, PageTextGeometry,
-    PdfError, Rotation,
+    AnnotationRecord, AnnotationSaveMode, DocumentAnnotations, FreeTextAnnotation, HighlightQuad,
+    InkColor, InkStroke, PageCount, PageCropRect, PageIndex, PageTextGeometry, PdfError, Rotation,
+    SignaturePayload, SignatureStamp,
 };
-use barepdf_pdf::{OutlineNode, PdfBackend, PdfDocument, PdfiumEngine, RawBitmap, TextSpan};
+use barepdf_pdf::backend::DocumentCapabilities;
+use barepdf_pdf::{
+    OutlineNode, PdfBackend, PdfDocument, PdfOperations, PdfiumEngine, RawBitmap, TextSpan,
+};
 use pdfium_render::prelude::*;
 
 struct FakeAnnotationDocument {
@@ -112,7 +118,7 @@ fn test_fake_document_annotations_reading() {
         AnnotationRecord::FreeText {
             page: p0,
             rect: PageCropRect {
-                page_index: 0,
+                page_index: p0,
                 left: 72.0,
                 bottom: 100.0,
                 right: 200.0,
@@ -123,7 +129,7 @@ fn test_fake_document_annotations_reading() {
         AnnotationRecord::Stamp {
             page: p0,
             rect: PageCropRect {
-                page_index: 0,
+                page_index: p0,
                 left: 300.0,
                 bottom: 400.0,
                 right: 450.0,
@@ -329,7 +335,7 @@ fn test_pdfium_engine_reads_annotations_with_zero_loss_guarantee() {
         AnnotationRecord::FreeText { page, rect, text } => {
             assert_eq!(*page, p0);
             assert_eq!(text, "Author comment");
-            assert_eq!(rect.page_index, 0);
+            assert_eq!(rect.page_index, p0);
             assert!((rect.left - 100.0).abs() < 1.0);
             assert!((rect.bottom - 400.0).abs() < 1.0);
             assert!((rect.right - 300.0).abs() < 1.0);
@@ -346,7 +352,7 @@ fn test_pdfium_engine_reads_annotations_with_zero_loss_guarantee() {
     match stamp {
         AnnotationRecord::Stamp { page, rect } => {
             assert_eq!(*page, p0);
-            assert_eq!(rect.page_index, 0);
+            assert_eq!(rect.page_index, p0);
             assert!((rect.left - 350.0).abs() < 1.0);
             assert!((rect.bottom - 200.0).abs() < 1.0);
             assert!((rect.right - 500.0).abs() < 1.0);
@@ -375,4 +381,148 @@ fn test_pdfium_engine_reads_annotations_with_zero_loss_guarantee() {
     let p1 = PageIndex::from_raw(1);
     let p1_annots = doc.annotations(p1).expect("reads page 1 annotations");
     assert!(p1_annots.is_empty(), "Page 1 must have 0 annotations");
+}
+
+fn create_blank_pdf(path: &Path, page_count: usize) {
+    let _lock = barepdf_pdf::pdfium_ffi_lock();
+    let _engine = PdfiumEngine::new().expect("PDFium engine initializes");
+    let pdfium = Pdfium::default();
+    let mut doc = pdfium.create_new_pdf().expect("create new pdf");
+    for _ in 0..page_count {
+        doc.pages_mut()
+            .create_page_at_end(PdfPagePaperSize::Custom(
+                PdfPoints::new(600.0),
+                PdfPoints::new(800.0),
+            ))
+            .expect("create page");
+    }
+    doc.save_to_file(path).expect("save pdf");
+}
+
+fn sample_document_annotations(p0: PageIndex) -> DocumentAnnotations {
+    let mut annotations = DocumentAnnotations::default();
+    annotations.highlights.push(HighlightQuad {
+        page: p0,
+        x_norm: 0.1,
+        y_norm: 0.15,
+        w_norm: 0.4,
+        h_norm: 0.05,
+    });
+    annotations.free_texts.push(FreeTextAnnotation {
+        id: uuid::Uuid::new_v4(),
+        page_index: p0,
+        x: 72.0,
+        y: 600.0,
+        text: "Native FreeText Note".to_string(),
+        font_size: 14.0,
+        color_rgba: [20, 40, 180, 255],
+    });
+    annotations.strokes.push(InkStroke {
+        page: p0,
+        points: vec![(0.1, 0.5), (0.25, 0.55), (0.4, 0.5)],
+        color: InkColor::Red,
+        width_pts: 2.5,
+    });
+    annotations.signatures.push(SignatureStamp {
+        page: p0,
+        x_norm: 0.5,
+        y_norm: 0.7,
+        w_norm: 0.25,
+        h_norm: 0.1,
+        payload: SignaturePayload::Drawn(vec![vec![(0.0, 0.2), (0.5, 0.8), (1.0, 0.2)]]),
+        stroke_width: 2.0,
+    });
+    annotations
+}
+
+#[test]
+fn test_pdfium_write_annotations_roundtrip_and_capabilities() {
+    let dir = tempdir().expect("tempdir");
+    let pdf_path = dir.path().join("blank.pdf");
+    create_blank_pdf(&pdf_path, 2);
+
+    let engine = PdfiumEngine::new().expect("PDFiumEngine initializes");
+    let mut doc = engine.open_path(&pdf_path, None).expect("opens blank pdf");
+    assert!(doc
+        .capabilities()
+        .supports(DocumentCapabilities::WRITE_ANNOTATIONS));
+
+    let p0 = PageIndex::zero();
+    let p1 = PageIndex::try_from_raw(1).expect("page 1");
+    let annotations = sample_document_annotations(p0);
+
+    doc.write_annotations(&annotations)
+        .expect("writes native annotations");
+    let saved_bytes = doc.save_to_bytes().expect("saves bytes");
+    drop(doc);
+
+    let reloaded = engine
+        .open_bytes(saved_bytes, None)
+        .expect("reloads saved bytes");
+    let p0_records = reloaded.annotations(p0).expect("reads page 0 annotations");
+    assert_eq!(p0_records.len(), 4);
+    assert!(p0_records
+        .iter()
+        .any(|r| matches!(r, AnnotationRecord::Highlight { .. })));
+    assert!(p0_records.iter().any(|r| matches!(
+        r,
+        AnnotationRecord::FreeText { text, .. } if text == "Native FreeText Note"
+    )));
+    assert!(p0_records
+        .iter()
+        .any(|r| matches!(r, AnnotationRecord::Stamp { .. })));
+    assert!(p0_records.iter().any(|r| matches!(
+        r,
+        AnnotationRecord::Unknown { raw_type, .. } if raw_type.contains("Ink")
+    )));
+    assert!(reloaded
+        .annotations(p1)
+        .expect("reads page 1 annotations")
+        .is_empty());
+}
+
+#[test]
+fn test_save_annotations_with_mode_native_and_flatten() {
+    let dir = tempdir().expect("tempdir");
+    let source = dir.path().join("source.pdf");
+    let native_out = dir.path().join("native.pdf");
+    let flatten_out = dir.path().join("flatten.pdf");
+    create_blank_pdf(&source, 1);
+
+    let p0 = PageIndex::zero();
+    let annotations = sample_document_annotations(p0);
+
+    PdfOperations::save_annotations_with_mode(
+        &source,
+        &annotations,
+        &native_out,
+        None,
+        AnnotationSaveMode::Native,
+    )
+    .expect("native save succeeds");
+
+    PdfOperations::save_annotations_with_mode(
+        &source,
+        &annotations,
+        &flatten_out,
+        None,
+        AnnotationSaveMode::Flatten,
+    )
+    .expect("flatten save succeeds");
+
+    let engine = PdfiumEngine::new().expect("PDFiumEngine initializes");
+    let native_doc = engine.open_path(&native_out, None).expect("open native");
+    let native_annots = native_doc.annotations(p0).expect("native annotations");
+    assert_eq!(native_annots.len(), 4);
+
+    let flatten_doc = engine.open_path(&flatten_out, None).expect("open flatten");
+    let flatten_annots = flatten_doc.annotations(p0).expect("flatten annotations");
+    assert!(
+        flatten_annots.is_empty(),
+        "flattened annotations must be baked into content stream, not annotation dictionary"
+    );
+    let page_text = flatten_doc
+        .extract_text(p0)
+        .expect("extract flattened text");
+    assert!(page_text.contains("Native FreeText Note"));
 }

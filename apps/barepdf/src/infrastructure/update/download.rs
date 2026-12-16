@@ -4,7 +4,7 @@ use super::manifest::{validate_installer_url, VerifiedUpdate};
 use super::transport::{check_cancelled, get_with_redirects, RequestTarget};
 use super::UpdateFailure;
 #[cfg(windows)]
-use barepdf_platform_windows::executable_file_version;
+use crate::infrastructure::platform::executable_file_version;
 #[cfg(windows)]
 use semver::Version;
 use sha2::{Digest, Sha256};
@@ -90,6 +90,30 @@ fn update_directory() -> Result<PathBuf, UpdateFailure> {
     )
 }
 
+#[cfg(windows)]
+fn check_windows_update_dir_component(
+    candidate: &Path,
+    allow_missing: bool,
+) -> Result<(), UpdateFailure> {
+    match fs::symlink_metadata(candidate) {
+        Ok(metadata) => {
+            if !metadata.is_dir()
+                || (metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0
+            {
+                return Err(UpdateFailure::Rejected(
+                    "Update directory must not be a reparse point or symlink",
+                ));
+            }
+            Ok(())
+        }
+        Err(error) if allow_missing && error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(source) => Err(UpdateFailure::Io {
+            operation: "Could not inspect update directory",
+            source,
+        }),
+    }
+}
+
 fn create_update_directory(directory: &Path) -> Result<(), UpdateFailure> {
     #[cfg(unix)]
     {
@@ -118,7 +142,29 @@ fn create_update_directory(directory: &Path) -> Result<(), UpdateFailure> {
         })?;
         Ok(())
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    {
+        for candidate in [directory.parent(), Some(directory)]
+            .into_iter()
+            .flatten()
+            .filter(|path| !path.as_os_str().is_empty())
+        {
+            check_windows_update_dir_component(candidate, true)?;
+        }
+        fs::create_dir_all(directory).map_err(|source| UpdateFailure::Io {
+            operation: "Could not create update directory",
+            source,
+        })?;
+        for candidate in [directory.parent(), Some(directory)]
+            .into_iter()
+            .flatten()
+            .filter(|path| !path.as_os_str().is_empty())
+        {
+            check_windows_update_dir_component(candidate, false)?;
+        }
+        Ok(())
+    }
+    #[cfg(all(not(unix), not(windows)))]
     {
         fs::create_dir_all(directory).map_err(|source| UpdateFailure::Io {
             operation: "Could not create update directory",
@@ -585,8 +631,12 @@ mod tests {
     use std::time::{SystemTime, UNIX_EPOCH};
 
     fn temporary_directory() -> PathBuf {
+        static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let seq = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         std::env::temp_dir().join(format!(
-            "barepdf-update-test-{}",
+            "barepdf-update-test-{}-{}-{}",
+            std::process::id(),
+            seq,
             SystemTime::now()
                 .duration_since(UNIX_EPOCH)
                 .map_or(0, |duration| duration.as_nanos())
@@ -790,6 +840,67 @@ mod tests {
                 & 0o777;
             assert_eq!(mode, 0o700);
         }
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn create_update_directory_rejects_windows_reparse_point_junctions() {
+        let root = temporary_directory();
+        let target = root.join("target");
+        let parent_dir = root.join("BarePDF");
+        let junction_dir = parent_dir.join("Updates");
+        assert!(fs::create_dir_all(&target).is_ok());
+        assert!(fs::create_dir_all(&parent_dir).is_ok());
+
+        let status = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(&junction_dir)
+            .arg(&target)
+            .status()
+            .expect("invoke mklink /J");
+        assert!(status.success(), "mklink /J failed with {status}");
+
+        let result = create_update_directory(&junction_dir);
+        assert!(
+            matches!(
+                result,
+                Err(UpdateFailure::Rejected(
+                    "Update directory must not be a reparse point or symlink"
+                ))
+            ),
+            "expected reparse point rejection for junction dir, got {result:?}"
+        );
+
+        let _ = fs::remove_dir(&junction_dir);
+
+        // Also verify parent directory reparse point is rejected before creating child.
+        let parent_junction = root.join("BarePDFJunction");
+        let nested_under_junction = parent_junction.join("Updates");
+        let status = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(&parent_junction)
+            .arg(&target)
+            .status()
+            .expect("invoke parent mklink /J");
+        assert!(status.success(), "parent mklink /J failed with {status}");
+
+        let parent_result = create_update_directory(&nested_under_junction);
+        assert!(
+            matches!(
+                parent_result,
+                Err(UpdateFailure::Rejected(
+                    "Update directory must not be a reparse point or symlink"
+                ))
+            ),
+            "expected reparse point rejection for parent junction, got {parent_result:?}"
+        );
+        assert!(
+            !target.join("Updates").exists(),
+            "create_dir_all must not write inside a reparse-point parent"
+        );
+
+        let _ = fs::remove_dir(&parent_junction);
         let _ = fs::remove_dir_all(root);
     }
 

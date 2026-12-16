@@ -5,8 +5,8 @@ use barepdf_platform::printing::{
 };
 use barepdf_platform_linux::printing::{
     encode_print_page_to_png, enumerate_printers_with_runner, is_cups_available,
-    parse_lpstat_default_dest, parse_lpstat_printers, CommandOutput, CommandRunner,
-    LinuxPrinterDialog, LinuxPrinterSink,
+    parse_lpstat_default_dest, parse_lpstat_printers, write_print_page_png_to_writer,
+    CommandOutput, CommandRunner, LinuxPrinterDialog, LinuxPrinterSink,
 };
 use std::io;
 use std::sync::{Arc, Mutex};
@@ -197,6 +197,44 @@ fn test_png_encoding_validity() {
     // Check IEND at the end
     let len = png.len();
     assert_eq!(&png[len - 8..len - 4], b"IEND");
+    // Known CRC32 of empty IEND chunk is 0xAE426082
+    assert_eq!(&png[len - 4..len], &0xAE42_6082_u32.to_be_bytes());
+}
+
+#[test]
+fn test_streaming_png_matches_vec_encoder_across_deflate_block_boundaries() {
+    // 1) Multi-block image (> 65535 filtered bytes): 100x200 => row_filtered=401, total=80200
+    let bgra_multi = vec![0x7A_u8; 100 * 200 * 4];
+    let page_multi = PrintPage::new(100, 200, &bgra_multi).expect("valid multi-block page");
+    let vec_png = encode_print_page_to_png(page_multi).expect("vec encode");
+    let mut cursor = io::Cursor::new(Vec::new());
+    write_print_page_png_to_writer(page_multi, &mut cursor).expect("stream encode");
+    let streamed_png = cursor.into_inner();
+    assert_eq!(vec_png, streamed_png);
+
+    // Verify BFINAL=0 on first 65535-byte DEFLATE block, and BFINAL=1 on second block
+    // PNG sig(8) + IHDR(25) + IDAT len(4) + IDAT type(4) + zlib hdr(2) = offset 43
+    assert_eq!(streamed_png[43], 0x00);
+    assert_eq!(
+        u16::from_le_bytes([streamed_png[44], streamed_png[45]]),
+        65535
+    );
+    let second_block_hdr = 43 + 5 + 65535;
+    assert_eq!(streamed_png[second_block_hdr], 0x01);
+
+    // 2) Exact 65535-byte boundary: 4x3855 => (4*4 + 1) * 3855 = 17 * 3855 = 65535
+    let bgra_exact = vec![0x2B_u8; 4 * 3855 * 4];
+    let page_exact = PrintPage::new(4, 3855, &bgra_exact).expect("valid exact-block page");
+    let exact_png = encode_print_page_to_png(page_exact).expect("exact encode");
+    assert_eq!(exact_png[43], 0x01);
+    assert_eq!(u16::from_le_bytes([exact_png[44], exact_png[45]]), 65535);
+    // Total IDAT length should be: 2 (zlib) + 5 (block hdr) + 65535 (data) + 4 (adler) = 65546
+    let idat_len = u32::from_be_bytes(exact_png[33..37].try_into().unwrap());
+    assert_eq!(idat_len, 65546);
+    assert_eq!(
+        &exact_png[exact_png.len() - 8..exact_png.len() - 4],
+        b"IEND"
+    );
 }
 
 #[test]
