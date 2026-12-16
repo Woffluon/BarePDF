@@ -1,40 +1,12 @@
-// Preserve Slint 1.18 edition semantics for existing `.slint` layouts until 1.19 binding-loop migration.
-#[allow(deprecated)]
-mod generated {
-    slint::slint! {
-        import {
-            AppWindow,
-            ThemeTokens,
-            TabItem,
-            SelectionBox,
-            OverlayRectData,
-            FreeTextItem,
-            BookmarkItem,
-            PageItem,
-            ThumbnailItem,
-            OutlineItem,
-            RecentFileItem,
-            ToolLogItem,
-        } from "../ui/app_window.slint";
+#![allow(
+    clippy::all,
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::unreachable
+)]
 
-        export {
-            AppWindow,
-            ThemeTokens,
-            TabItem,
-            SelectionBox,
-            OverlayRectData,
-            FreeTextItem,
-            BookmarkItem,
-            PageItem,
-            ThumbnailItem,
-            OutlineItem,
-            RecentFileItem,
-            ToolLogItem,
-        }
-    }
-}
-
-pub use generated::*;
+slint::include_modules!();
 
 #[cfg(test)]
 #[deny(clippy::all, clippy::pedantic)]

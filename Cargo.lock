@@ -437,7 +437,7 @@ checksum = "f2032f911046de80f0a198e0901378627c33f59ea0ac00e363d481118bd70a53"
 
 [[package]]
 name = "barepdf"
-version = "1.28.1"
+version = "1.29.0"
 dependencies = [
  "barepdf-core",
  "barepdf-i18n",
@@ -469,7 +469,7 @@ dependencies = [
 
 [[package]]
 name = "barepdf-core"
-version = "1.28.1"
+version = "1.29.0"
 dependencies = [
  "barepdf-i18n",
  "serde",
@@ -481,14 +481,14 @@ dependencies = [
 
 [[package]]
 name = "barepdf-i18n"
-version = "1.28.1"
+version = "1.29.0"
 dependencies = [
  "serde",
 ]
 
 [[package]]
 name = "barepdf-pdf"
-version = "1.28.1"
+version = "1.29.0"
 dependencies = [
  "barepdf-core",
  "pdfium-render",
@@ -499,7 +499,7 @@ dependencies = [
 
 [[package]]
 name = "barepdf-platform"
-version = "1.28.1"
+version = "1.29.0"
 dependencies = [
  "barepdf-core",
  "thiserror 2.0.21",
@@ -507,7 +507,7 @@ dependencies = [
 
 [[package]]
 name = "barepdf-platform-linux"
-version = "1.28.1"
+version = "1.29.0"
 dependencies = [
  "arboard",
  "barepdf-core",
@@ -519,7 +519,7 @@ dependencies = [
 
 [[package]]
 name = "barepdf-platform-windows"
-version = "1.28.1"
+version = "1.29.0"
 dependencies = [
  "arboard",
  "barepdf-core",
@@ -534,7 +534,7 @@ dependencies = [
 
 [[package]]
 name = "barepdf-render"
-version = "1.28.1"
+version = "1.29.0"
 dependencies = [
  "barepdf-core",
  "barepdf-pdf",
@@ -546,7 +546,7 @@ dependencies = [
 
 [[package]]
 name = "barepdf-thumbnail"
-version = "1.28.1"
+version = "1.29.0"
 dependencies = [
  "pdfium-render",
  "tempfile",
@@ -557,9 +557,10 @@ dependencies = [
 
 [[package]]
 name = "barepdf-ui"
-version = "1.28.1"
+version = "1.29.0"
 dependencies = [
  "slint",
+ "slint-build",
 ]
 
 [[package]]
@@ -1034,6 +1035,25 @@ name = "crossbeam-channel"
 version = "0.5.17"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "98b0cc327b5bc766e7fda9c9260cc0fa81b43a8e240440422dff70788e3f9ef1"
+dependencies = [
+ "crossbeam-utils",
+]
+
+[[package]]
+name = "crossbeam-deque"
+version = "0.8.8"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "622f3fc73690be383c7214310406f28a90e6edeadc3cea882f9d71e495b9711a"
+dependencies = [
+ "crossbeam-epoch",
+ "crossbeam-utils",
+]
+
+[[package]]
+name = "crossbeam-epoch"
+version = "0.9.21"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "dc74980687109a3b14c72fd458107bf0baa1da1a1a805e178d15501ba9b86d9d"
 dependencies = [
  "crossbeam-utils",
 ]
@@ -2064,6 +2084,7 @@ dependencies = [
  "i-slint-common",
  "icu_normalizer",
  "icu_properties",
+ "image",
  "indexmap",
  "itertools",
  "lyon_extra",
@@ -2072,11 +2093,16 @@ dependencies = [
  "once_cell",
  "proc-macro2",
  "quote",
+ "rayon",
+ "resvg",
  "rowan",
+ "rspolib",
  "serde",
  "serde_json",
+ "skrifa",
  "smol_str 0.3.6",
  "strum",
+ "swash",
  "syn 3.0.3",
  "typed-index-collections",
  "unicode-segmentation",
@@ -2931,6 +2957,12 @@ dependencies = [
  "rustc-hash 1.1.0",
  "thiserror 2.0.21",
 ]
+
+[[package]]
+name = "natord"
+version = "1.0.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "308d96db8debc727c3fd9744aac51751243420e46edf401010908da7f8d5e57c"
 
 [[package]]
 name = "ndk"
@@ -3838,6 +3870,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "rayon"
+version = "1.12.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "fb39b166781f92d482534ef4b4b1b2568f42613b53e5b6c160e24cfbfa30926d"
+dependencies = [
+ "either",
+ "rayon-core",
+]
+
+[[package]]
+name = "rayon-core"
+version = "1.13.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "22e18b0f0062d30d4230b2e85ff77fdfe4326feb054b9783a3460d8435c8ab91"
+dependencies = [
+ "crossbeam-deque",
+ "crossbeam-utils",
+]
+
+[[package]]
 name = "read-fonts"
 version = "0.41.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3999,6 +4051,19 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f1964b10c76125c36f8afe190065a4bf9a87bf324842c05701330bba9f1cacbb"
 dependencies = [
  "memchr",
+]
+
+[[package]]
+name = "rspolib"
+version = "0.1.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4fda9a7796aff63a7b1b39ccc93fffaaf65e20042984b4843041a49ca4677535"
+dependencies = [
+ "lazy_static",
+ "natord",
+ "snafu",
+ "unicode-linebreak",
+ "unicode-width",
 ]
 
 [[package]]
@@ -4414,6 +4479,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "slint-build"
+version = "1.19.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b4f942e3dff10848c7027e465ecdde27297cff5f8db597800d61922e8c083931"
+dependencies = [
+ "derive_more",
+ "fontique",
+ "i-slint-compiler",
+ "spin_on",
+ "toml_edit",
+]
+
+[[package]]
 name = "slint-macros"
 version = "1.19.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4520,6 +4598,27 @@ checksum = "4aaa7368fcf4852a4c2dd92df0cace6a71f2091ca0a23391ce7f3a31833f1523"
 dependencies = [
  "borsh",
  "serde_core",
+]
+
+[[package]]
+name = "snafu"
+version = "0.8.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6e84b3f4eacbf3a1ce05eac6763b4d629d60cbc94d632e4092c54ade71f1e1a2"
+dependencies = [
+ "snafu-derive",
+]
+
+[[package]]
+name = "snafu-derive"
+version = "0.8.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c1c97747dbf44bb1ca44a561ece23508e99cb592e862f22222dcf42f51d1e451"
+dependencies = [
+ "heck",
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
 ]
 
 [[package]]
@@ -4917,6 +5016,7 @@ dependencies = [
  "indexmap",
  "toml_datetime",
  "toml_parser",
+ "toml_writer",
  "winnow",
 ]
 
