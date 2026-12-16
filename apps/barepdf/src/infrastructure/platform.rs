@@ -30,10 +30,6 @@ pub(crate) use barepdf_platform_linux::{
     LinuxPrinterSink as PlatformPrinterSink,
 };
 
-#[cfg(all(target_os = "linux", not(windows)))]
-#[allow(dead_code)]
-pub(crate) use barepdf_platform_linux::executable_file_version;
-
 #[must_use]
 pub(crate) fn install_file_drop(window: WindowHandle<'_>) -> Option<Receiver<Vec<PathBuf>>> {
     #[cfg(windows)]

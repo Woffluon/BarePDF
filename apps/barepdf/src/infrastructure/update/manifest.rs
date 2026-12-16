@@ -80,6 +80,7 @@ struct UpdateManifest {
     release_notes: String,
     #[serde(default)]
     expires_at: Option<u64>,
+    #[cfg_attr(not(windows), allow(dead_code))]
     installer: InstallerManifest,
     #[serde(default)]
     #[allow(dead_code)]

@@ -7,6 +7,7 @@ use crate::infrastructure::platform::{
 use barepdf_core::UserPreferences;
 use barepdf_ui::AppWindow;
 use i_slint_backend_winit::WinitWindowAccessor;
+#[cfg(windows)]
 use raw_window_handle::HasWindowHandle;
 #[cfg(not(windows))]
 use slint::{ComponentHandle, LogicalSize, PhysicalPosition};
@@ -370,7 +371,7 @@ pub(crate) fn connect_window_chrome_callbacks(window: &AppWindow) {
                 return;
             };
             window.window().with_winit_window(|w| {
-                let _ = w.set_minimized(true);
+                w.set_minimized(true);
             });
         });
     }
