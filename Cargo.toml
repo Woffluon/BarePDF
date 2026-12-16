@@ -14,7 +14,7 @@ members = [
 resolver = "2"
 
 [workspace.package]
-version = "1.31.0"
+version = "1.31.1"
 edition = "2021"
 rust-version = "1.100"
 authors = ["BarePDF Contributors"]
@@ -59,6 +59,10 @@ all = { level = "warn", priority = -1 }
 
 [profile.dev]
 debug = 1
+split-debuginfo = "unpacked"
+
+[profile.dev.build-override]
+opt-level = 2
 
 [profile.test]
 debug = 1
@@ -72,8 +76,4 @@ lto = "thin"
 codegen-units = 1
 panic = "unwind"
 strip = "symbols"
-
-[profile.release-unwind]
-inherits = "release"
-panic = "unwind"
 

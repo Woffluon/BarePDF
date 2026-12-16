@@ -16,5 +16,13 @@ rfd = { workspace = true }
 tempfile = { workspace = true }
 tracing.workspace = true
 
+[dev-dependencies]
+criterion.workspace = true
+dhat.workspace = true
+
+[[bench]]
+name = "png_stream"
+harness = false
+
 [lints]
 workspace = true
