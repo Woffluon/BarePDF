@@ -214,8 +214,8 @@ jobs:
       - name: Clippy Check (Linux)
         if: runner.os == 'Linux'
         run: |
-          cargo clippy --workspace --exclude barepdf-thumbnail --lib --bins --all-features --locked -- -D warnings -D clippy::unwrap_used -D clippy::expect_used -D clippy::panic -D clippy::unreachable
-          cargo clippy --workspace --exclude barepdf-thumbnail --tests --all-features --locked -- -D warnings
+          cargo clippy --workspace --exclude barepdf-thumbnail --exclude barepdf-platform-windows --lib --bins --all-features --locked -- -D warnings -D clippy::unwrap_used -D clippy::expect_used -D clippy::panic -D clippy::unreachable
+          cargo clippy --workspace --exclude barepdf-thumbnail --exclude barepdf-platform-windows --tests --all-features --locked -- -D warnings
 
       - name: Unit & Integration Tests (Linux)
         if: runner.os == 'Linux'
