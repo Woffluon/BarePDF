@@ -32,9 +32,9 @@ try {
     if ($LASTEXITCODE -ne 0) {
         throw "Cargo release build failed with exit code $LASTEXITCODE"
     }
-    & $CargoPath build --profile release-unwind -p barepdf-thumbnail --locked
+    & $CargoPath build --release -p barepdf-thumbnail --locked
     if ($LASTEXITCODE -ne 0) {
-        throw "Cargo release-unwind build for barepdf-thumbnail failed with exit code $LASTEXITCODE"
+        throw "Cargo release build for barepdf-thumbnail failed with exit code $LASTEXITCODE"
     }
 } finally {
     if ($null -eq $PreviousEncodedRustflags) {
@@ -57,7 +57,7 @@ if (-not (Test-Path $ExePath)) {
 
 Copy-Item $ExePath -Destination (Join-Path $StagedDir "BarePDF.exe")
 
-$ThumbnailDllPath = Join-Path $RepoRoot "target\release-unwind\barepdf_thumbnail.dll"
+$ThumbnailDllPath = Join-Path $RepoRoot "target\release\barepdf_thumbnail.dll"
 if (-not (Test-Path $ThumbnailDllPath)) {
     throw "Thumbnail DLL not found: $ThumbnailDllPath"
 }

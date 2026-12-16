@@ -4,7 +4,18 @@
 # Release staging (`packaging/windows/scripts/stage-release.ps1`) additionally remaps
 # machine-specific absolute paths (`$RepoRoot`, `$CARGO_HOME`, `$RUSTUP_HOME`, `$USERPROFILE`).
 [build]
+jobs = 4
 rustflags = [
     "--remap-path-prefix=.=/barepdf",
     "--remap-path-scope=object,debuginfo,macro",
 ]
+
+[target.x86_64-unknown-linux-gnu]
+rustflags = [
+    "-C", "link-arg=-fuse-ld=lld",
+    "--remap-path-prefix=.=/barepdf",
+    "--remap-path-scope=object,debuginfo,macro",
+]
+
+[env]
+RUST_TEST_THREADS = "4"
