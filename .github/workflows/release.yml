@@ -167,7 +167,9 @@ jobs:
           Write-Host "Downloading CI artifacts from run $RunId..."
           New-Item -ItemType Directory -Path target/release/artifacts -Force | Out-Null
           gh run download $RunId --name BarePDF-Windows-CI-Build --dir target/release/artifacts
+          if ($LASTEXITCODE -ne 0) { throw "Failed to download BarePDF-Windows-CI-Build from CI run $RunId" }
           gh run download $RunId --name BarePDF-Linux-CI-Build --dir target/release/artifacts
+          if ($LASTEXITCODE -ne 0) { throw "Failed to download BarePDF-Linux-CI-Build from CI run $RunId" }
 
       - name: Consolidate Multi-Platform Checksums
         if: steps.state.outputs.needed == 'true'
@@ -210,12 +212,13 @@ jobs:
         if: steps.state.outputs.needed == 'true'
         shell: powershell
         run: |
-          powershell -File packaging/windows/scripts/test-release-manifest.ps1 -RequireSignature
+          powershell -File packaging/windows/scripts/test-release-manifest.ps1 -RequireSignature -AllowLinuxArtifacts
+          if ($LASTEXITCODE -ne 0) { throw "Signed release manifest validation failed." }
           "COMMIT_MSG=$(git log -1 --format='%s')" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
 
       - name: Publish immutable GitHub release
         if: steps.state.outputs.needed == 'true'
-        uses: softprops/action-gh-release@8a0cd651e5b2365bd640854a3fa5dfc70e4875f3 # v3.0.4
+        uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
         with:
           tag_name: ${{ matrix.release.tag }}
           name: BarePDF ${{ matrix.release.tag }}

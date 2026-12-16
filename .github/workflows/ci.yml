@@ -68,7 +68,7 @@ jobs:
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
 
       - name: Setup Node.js
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "22.23.4"
           check-latest: true
@@ -109,6 +109,7 @@ jobs:
         uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
         with:
           toolchain: 1.100.1
+          components: clippy
           components: rustfmt, clippy
 
       - name: Cargo Cache
@@ -142,7 +143,7 @@ jobs:
           }
 
       - name: Install cargo-audit and cargo-deny
-        uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
+        uses: taiki-e/install-action@6b1983e84476c97f6b18dcdbcd440e2c7b9cb579 # v2.91.0
         with:
           tool: cargo-audit@0.22.0, cargo-deny
 
@@ -173,6 +174,7 @@ jobs:
         uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
         with:
           toolchain: 1.100.1
+          components: clippy
 
       - name: Cargo Cache
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
@@ -184,7 +186,7 @@ jobs:
           sudo apt-get install -y libfontconfig1-dev libxkbcommon-dev libxkbcommon-x11-dev libgl1-mesa-dev libgbm-dev xvfb lld
 
       - name: Install cargo-nextest
-        uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
+        uses: taiki-e/install-action@6b1983e84476c97f6b18dcdbcd440e2c7b9cb579 # v2.91.0
         with:
           tool: cargo-nextest
 
@@ -210,6 +212,12 @@ jobs:
         if: runner.os == 'Windows'
         run: cargo nextest run --workspace --all-features --locked --test-threads 4
 
+      - name: Clippy Check (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          cargo clippy --workspace --exclude barepdf-thumbnail --lib --bins --all-features --locked -- -D warnings -D clippy::unwrap_used -D clippy::expect_used -D clippy::panic -D clippy::unreachable
+          cargo clippy --workspace --exclude barepdf-thumbnail --tests --all-features --locked -- -D warnings
+
       - name: Unit & Integration Tests (Linux)
         if: runner.os == 'Linux'
         run: xvfb-run -a cargo nextest run --workspace --exclude barepdf-thumbnail --all-features --locked --test-threads 4
@@ -231,6 +239,7 @@ jobs:
         uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
         with:
           toolchain: 1.100.1
+          components: clippy
 
       - name: Cargo Cache
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
@@ -317,6 +326,7 @@ jobs:
         uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
         with:
           toolchain: 1.100.1
+          components: clippy
 
       - name: Cargo Cache
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
@@ -327,7 +337,7 @@ jobs:
           sudo apt-get install -y libfontconfig1-dev libxkbcommon-dev libgl1-mesa-dev libgbm-dev libfuse2 file jq lld
 
       - name: Install cargo-deb
-        uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
+        uses: taiki-e/install-action@6b1983e84476c97f6b18dcdbcd440e2c7b9cb579 # v2.91.0
         with:
           tool: cargo-deb
 
@@ -387,9 +397,13 @@ jobs:
           "./BarePDF-${VERSION}-x86_64.AppImage" --appimage-extract-and-run --smoke-test
 
       - name: Upload Linux Build Artifacts
+        run: |
+          mkdir -p target/linux-artifacts
+          cp target/debian/*.deb target/linux-artifacts/
+          cp ./*.AppImage target/linux-artifacts/
+
+      - name: Upload Linux Build Artifacts Package
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: BarePDF-Linux-CI-Build
-          path: |
-            target/debian/*.deb
-            *.AppImage
+          path: target/linux-artifacts/*

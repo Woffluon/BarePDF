@@ -84,6 +84,20 @@ try {
     Write-MetadataSizedFixture ($MaxMetadataBytes + 1)
     Assert-Rejected "metadata size limit"
 
+    # Windows-only mode must reject Linux packages; -AllowLinuxArtifacts permits canonical .deb/.AppImage only.
+    Write-Fixture $InstallerUrl $InstallerHash $InstallerBytes.Length
+    [IO.File]::WriteAllBytes((Join-Path $FixtureDirectory "BarePDF-$Version-x86_64.AppImage"), [byte[]](7))
+    [IO.File]::WriteAllBytes((Join-Path $FixtureDirectory "barepdf_${Version}_amd64.deb"), [byte[]](8))
+    Assert-Rejected "Release asset set is not canonical"
+    & $ManifestValidator -ManifestPath (Join-Path $FixtureDirectory "latest.json") -AllowLinuxArtifacts
+    [IO.File]::WriteAllText((Join-Path $FixtureDirectory "stray.txt"), "stray")
+    try {
+        & $ManifestValidator -ManifestPath (Join-Path $FixtureDirectory "latest.json") -AllowLinuxArtifacts
+        throw "Expected unexpected stray file to be rejected even with -AllowLinuxArtifacts"
+    } catch {
+        if ($_.Exception.Message -notlike "*Release asset set is not canonical*") { throw }
+    }
+
     Write-Host "Release manifest validator negative tests passed." -ForegroundColor Green
 } finally {
     Remove-Item -LiteralPath $FixtureDirectory -Recurse -Force -ErrorAction SilentlyContinue

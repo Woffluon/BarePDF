@@ -1,6 +1,7 @@
 param(
     [string]$ManifestPath = (Join-Path (Resolve-Path (Join-Path $PSScriptRoot "..\..\..")) "target\release\artifacts\latest.json"),
-    [switch]$RequireSignature
+    [switch]$RequireSignature,
+    [switch]$AllowLinuxArtifacts
 )
 
 Set-StrictMode -Version 3.0
@@ -32,8 +33,16 @@ $ExpectedAssets = @(
     "latest.json"
 )
 if ($RequireSignature) { $ExpectedAssets += "latest.json.sig" }
+$AllowedAssets = @($ExpectedAssets)
+if ($AllowLinuxArtifacts) {
+    $AllowedAssets += @(
+        "BarePDF-$($Manifest.version)-x86_64.AppImage",
+        "barepdf_$($Manifest.version)_amd64.deb",
+        "barepdf_$($Manifest.version)-1_amd64.deb"
+    )
+}
 $ActualAssets = @(Get-ChildItem -LiteralPath $ArtifactsDirectory -File | ForEach-Object Name)
-$UnexpectedAssets = @($ActualAssets | Where-Object { $_ -notin $ExpectedAssets })
+$UnexpectedAssets = @($ActualAssets | Where-Object { $_ -notin $AllowedAssets })
 $MissingAssets = @($ExpectedAssets | Where-Object { $_ -notin $ActualAssets })
 if ($UnexpectedAssets.Count -gt 0 -or $MissingAssets.Count -gt 0) {
     throw "Release asset set is not canonical. Missing: $($MissingAssets -join ', '); unexpected: $($UnexpectedAssets -join ', ')"
