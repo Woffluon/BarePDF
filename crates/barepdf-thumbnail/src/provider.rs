@@ -1,5 +1,5 @@
 use crate::bitmap::{calculate_thumbnail_dimensions, create_32bit_dib_section};
-use crate::pdfium_loader::{init_pdfium, PdfiumLoadError};
+use crate::pdfium_loader::{acquire_pdfium_session, PdfiumLoadError};
 use crate::{add_active_object, remove_active_object};
 use pdfium_render::prelude::*;
 use std::error::Error as StdError;
@@ -156,48 +156,53 @@ impl BarePdfThumbnailProvider {
             stored_bytes.take().ok_or(ThumbnailError::NotInitialized)?
         };
 
-        let pdfium = init_pdfium(self.hinstance).map_err(ThumbnailError::PdfiumInitialization)?;
-        let document = pdfium
-            .load_pdf_from_byte_slice(pdf_data.as_ref(), None)
-            .map_err(ThumbnailError::DocumentLoad)?;
-        let pages = document.pages();
+        let (width, height, rgba) = {
+            let session = acquire_pdfium_session(self.hinstance)
+                .map_err(ThumbnailError::PdfiumInitialization)?;
+            let document = session
+                .pdfium()
+                .load_pdf_from_byte_slice(pdf_data.as_ref(), None)
+                .map_err(ThumbnailError::DocumentLoad)?;
+            let pages = document.pages();
 
-        if pages.is_empty() {
-            return Err(ThumbnailError::EmptyDocument);
-        }
+            if pages.is_empty() {
+                return Err(ThumbnailError::EmptyDocument);
+            }
 
-        let first_page = pages.get(0).map_err(ThumbnailError::FirstPage)?;
-        let page_width = first_page.width().value;
-        let page_height = first_page.height().value;
+            let first_page = pages.get(0).map_err(ThumbnailError::FirstPage)?;
+            let page_width = first_page.width().value;
+            let page_height = first_page.height().value;
 
-        if !page_width.is_finite()
-            || !page_height.is_finite()
-            || page_width <= 0.0
-            || page_height <= 0.0
-        {
-            return Err(ThumbnailError::InvalidPageDimensions);
-        }
+            if !page_width.is_finite()
+                || !page_height.is_finite()
+                || page_width <= 0.0
+                || page_height <= 0.0
+            {
+                return Err(ThumbnailError::InvalidPageDimensions);
+            }
 
-        let requested_dimension = cx.min(MAX_THUMBNAIL_DIMENSION);
-        let (target_width, target_height) =
-            calculate_thumbnail_dimensions(page_width, page_height, requested_dimension);
-        let target_width =
-            i32::try_from(target_width).map_err(|_| ThumbnailError::InvalidRenderDimensions)?;
-        let target_height =
-            i32::try_from(target_height).map_err(|_| ThumbnailError::InvalidRenderDimensions)?;
+            let requested_dimension = cx.min(MAX_THUMBNAIL_DIMENSION);
+            let (target_width, target_height) =
+                calculate_thumbnail_dimensions(page_width, page_height, requested_dimension);
+            let target_width =
+                i32::try_from(target_width).map_err(|_| ThumbnailError::InvalidRenderDimensions)?;
+            let target_height = i32::try_from(target_height)
+                .map_err(|_| ThumbnailError::InvalidRenderDimensions)?;
 
-        let render_config = PdfRenderConfig::new()
-            .set_target_width(target_width)
-            .set_target_height(target_height)
-            .limit_render_image_cache_size(true);
-        let bitmap = first_page
-            .render_with_config(&render_config)
-            .map_err(ThumbnailError::Render)?;
-        let width =
-            u32::try_from(bitmap.width()).map_err(|_| ThumbnailError::InvalidBitmapDimensions)?;
-        let height =
-            u32::try_from(bitmap.height()).map_err(|_| ThumbnailError::InvalidBitmapDimensions)?;
-        let rgba = bitmap.as_rgba_bytes();
+            let render_config = PdfRenderConfig::new()
+                .set_target_width(target_width)
+                .set_target_height(target_height)
+                .limit_render_image_cache_size(true);
+            let bitmap = first_page
+                .render_with_config(&render_config)
+                .map_err(ThumbnailError::Render)?;
+            let width = u32::try_from(bitmap.width())
+                .map_err(|_| ThumbnailError::InvalidBitmapDimensions)?;
+            let height = u32::try_from(bitmap.height())
+                .map_err(|_| ThumbnailError::InvalidBitmapDimensions)?;
+            let rgba = bitmap.as_rgba_bytes();
+            (width, height, rgba)
+        };
 
         create_32bit_dib_section(width, height, &rgba).ok_or(ThumbnailError::BitmapCreation)
     }

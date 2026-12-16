@@ -35,3 +35,7 @@ tempfile.workspace = true
 
 [lints]
 workspace = true
+
+[package.metadata.cargo-machete]
+# `#[windows::core::implement]` macro expansions reference `::windows_core` directly.
+ignored = ["windows-core"]

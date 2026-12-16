@@ -2,7 +2,7 @@ use pdfium_render::prelude::*;
 use std::error::Error;
 use std::fmt;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 use windows::Win32::Foundation::HMODULE;
 use windows::Win32::System::LibraryLoader::GetModuleFileNameW;
 
@@ -18,6 +18,21 @@ const MAX_MODULE_PATH_CAPACITY: usize = 32 * 1024;
 /// / `dllhost` / `explorer`) exits or unloads the module avoids loader-lock deadlocks.
 static PDFIUM: OnceLock<Pdfium> = OnceLock::new();
 static PDFIUM_INIT_LOCK: Mutex<()> = Mutex::new(());
+static PDFIUM_FFI_LOCK: Mutex<()> = Mutex::new(());
+
+/// Exclusive process-wide guard for invoking `PDFium` FFI functions safely across COM threads.
+pub struct PdfiumFfiSession {
+    pdfium: &'static Pdfium,
+    _guard: MutexGuard<'static, ()>,
+}
+
+impl PdfiumFfiSession {
+    /// Returns the initialized process-wide [`Pdfium`] instance protected by this session lock.
+    #[must_use]
+    pub const fn pdfium(&self) -> &'static Pdfium {
+        self.pdfium
+    }
+}
 
 #[derive(Debug)]
 pub enum PdfiumLoadError {
@@ -117,6 +132,30 @@ where
 /// Returns an error when initialization cannot resolve or bind the sibling `pdfium.dll` file.
 pub fn init_pdfium(hinstance: HMODULE) -> Result<&'static Pdfium, PdfiumLoadError> {
     init_pdfium_with(|| get_installed_pdfium_path(hinstance))
+}
+
+/// Acquires exclusive process-wide access to `PDFium` FFI for COM thumbnail rendering.
+///
+/// # Errors
+///
+/// Returns a [`PdfiumLoadError`] when initialization cannot resolve or bind the sibling
+/// `pdfium.dll` file.
+pub fn acquire_pdfium_session(hinstance: HMODULE) -> Result<PdfiumFfiSession, PdfiumLoadError> {
+    acquire_pdfium_session_with(|| get_installed_pdfium_path(hinstance))
+}
+
+fn acquire_pdfium_session_with<F>(resolve_path: F) -> Result<PdfiumFfiSession, PdfiumLoadError>
+where
+    F: FnOnce() -> Result<PathBuf, PdfiumLoadError>,
+{
+    let guard = PDFIUM_FFI_LOCK
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    let pdfium = init_pdfium_with(resolve_path)?;
+    Ok(PdfiumFfiSession {
+        pdfium,
+        _guard: guard,
+    })
 }
 
 fn init_pdfium_with<F>(resolve_path: F) -> Result<&'static Pdfium, PdfiumLoadError>
@@ -250,5 +289,26 @@ mod tests {
             Err(PdfiumLoadError::SiblingLibraryMissing)
         ));
         assert!(PDFIUM.get().is_none());
+    }
+
+    #[test]
+    fn acquire_pdfium_session_recovers_from_poisoned_ffi_lock() {
+        let _ = std::panic::catch_unwind(|| {
+            let _guard = PDFIUM_FFI_LOCK.lock().expect("lock ffi mutex");
+            panic!("intentional poison test");
+        });
+        assert!(PDFIUM_FFI_LOCK.is_poisoned());
+
+        let dir = tempdir().expect("tempdir");
+        let module_path = dir.path().join("barepdf_thumbnail.dll");
+        let result = acquire_pdfium_session_with(|| {
+            resolve_pdfium_path_with(|buf| copy_path_utf16(&module_path, buf))
+        });
+        assert!(matches!(
+            result,
+            Err(PdfiumLoadError::SiblingLibraryMissing)
+        ));
+
+        PDFIUM_FFI_LOCK.clear_poison();
     }
 }
