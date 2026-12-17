@@ -23,7 +23,7 @@ repository = "https://github.com/Woffluon/BarePDF"
 
 [workspace.dependencies]
 arboard = { version = "3.4", default-features = false }
-criterion = { version = "0.5", default-features = false }
+criterion = { version = "0.8", default-features = false }
 crossbeam-channel = "0.5"
 dhat = "0.3.3"
 ed25519-dalek = "3.0"
