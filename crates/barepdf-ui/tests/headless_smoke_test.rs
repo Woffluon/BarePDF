@@ -1,5 +1,5 @@
-use barepdf_ui::{AppWindow, BookmarkItem, PageItem, TabItem};
-use slint::{Image, Model, ModelRc, SharedString, VecModel};
+use barepdf_ui::{AppWindow, BookmarkItem, CustomThemeItem, PageItem, TabItem};
+use slint::{Color, Image, Model, ModelRc, SharedString, VecModel};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::sync::{LazyLock, Mutex};
@@ -231,5 +231,232 @@ fn app_window_binds_theme_and_bookmark_controls() {
         assert_eq!(selected_theme.load(Ordering::SeqCst), 4);
         assert_eq!(added_bookmark_note.lock().unwrap().as_str(), "Section 2");
         assert_eq!(removed_bookmark_page.load(Ordering::SeqCst), 7);
+    });
+}
+
+#[test]
+fn app_window_binds_theme_studio_and_paper_tint_controls() {
+    run_on_ui_thread(|| {
+        let app = AppWindow::new().expect("headless AppWindow should initialize");
+
+        assert!(!app.get_theme_studio_open());
+        assert_eq!(app.get_active_custom_theme_id().as_str(), "");
+        assert_eq!(app.get_custom_theme_items().row_count(), 0);
+        assert_eq!(app.get_studio_slot_hexes().row_count(), 16);
+        assert_eq!(app.get_studio_slot_is_override().row_count(), 16);
+        assert_eq!(app.get_studio_slot_colors().row_count(), 16);
+        assert_eq!(app.get_paper_tint(), 0);
+
+        app.set_theme_studio_open(true);
+        assert!(app.get_theme_studio_open());
+        app.set_active_custom_theme_id(SharedString::from("ocean-calm"));
+        assert_eq!(app.get_active_custom_theme_id().as_str(), "ocean-calm");
+
+        let custom_items = Rc::new(VecModel::from(vec![CustomThemeItem {
+            id: SharedString::from("ocean-calm"),
+            name: SharedString::from("Ocean Calm"),
+            is_dark: true,
+            is_active: true,
+            canvas_color: Color::from_rgb_u8(16, 26, 40),
+            toolbar_color: Color::from_rgb_u8(24, 38, 56),
+            accent_color: Color::from_rgb_u8(78, 184, 247),
+        }]));
+        app.set_custom_theme_items(ModelRc::from(custom_items));
+        let bound_items = app.get_custom_theme_items();
+        assert_eq!(bound_items.row_count(), 1);
+        let first_custom = bound_items
+            .row_data(0)
+            .expect("custom theme row should exist");
+        assert_eq!(first_custom.id.as_str(), "ocean-calm");
+        assert_eq!(first_custom.name.as_str(), "Ocean Calm");
+        assert!(first_custom.is_dark);
+        assert!(first_custom.is_active);
+
+        let slot_hexes = Rc::new(VecModel::from(vec![
+            SharedString::from("#101a28"),
+            SharedString::from("#182638"),
+        ]));
+        app.set_studio_slot_hexes(ModelRc::from(slot_hexes));
+        assert_eq!(app.get_studio_slot_hexes().row_count(), 2);
+        assert_eq!(
+            app.get_studio_slot_hexes().row_data(0).unwrap().as_str(),
+            "#101a28"
+        );
+
+        app.set_paper_tint(2);
+        assert_eq!(app.get_paper_tint(), 2);
+
+        let studio_opened = Rc::new(AtomicBool::new(false));
+        let selected_custom_id = Rc::new(Mutex::new(String::new()));
+        let created_preset = Rc::new(AtomicI32::new(-1));
+        let duplicated_id = Rc::new(Mutex::new(String::new()));
+        let renamed = Rc::new(Mutex::new((String::new(), String::new())));
+        let dark_toggled = Rc::new(Mutex::new((String::new(), false)));
+        let deleted_id = Rc::new(Mutex::new(String::new()));
+        let reset_id = Rc::new(Mutex::new(String::new()));
+        let selected_slot = Rc::new(AtomicI32::new(-1));
+        let hsv_values = Rc::new(Mutex::new((0.0_f32, 0.0_f32, 0.0_f32)));
+        let submitted_hex = Rc::new(Mutex::new(String::new()));
+        let reset_slot_idx = Rc::new(AtomicI32::new(-1));
+        let exported_id = Rc::new(Mutex::new(String::new()));
+        let imported_file = Rc::new(AtomicBool::new(false));
+        let copied_json_id = Rc::new(Mutex::new(String::new()));
+        let pasted_json = Rc::new(AtomicBool::new(false));
+        let paper_tint_selected = Rc::new(AtomicI32::new(-1));
+
+        {
+            let studio_opened = Rc::clone(&studio_opened);
+            app.on_request_open_theme_studio(move || {
+                studio_opened.store(true, Ordering::SeqCst);
+            });
+        }
+        {
+            let selected_custom_id = Rc::clone(&selected_custom_id);
+            app.on_request_select_custom_theme(move |id| {
+                *selected_custom_id.lock().unwrap() = id.as_str().to_string();
+            });
+        }
+        {
+            let created_preset = Rc::clone(&created_preset);
+            app.on_request_create_custom_theme(move |preset| {
+                created_preset.store(preset, Ordering::SeqCst);
+            });
+        }
+        {
+            let duplicated_id = Rc::clone(&duplicated_id);
+            app.on_request_duplicate_custom_theme(move |id| {
+                *duplicated_id.lock().unwrap() = id.as_str().to_string();
+            });
+        }
+        {
+            let renamed = Rc::clone(&renamed);
+            app.on_request_rename_custom_theme(move |id, name| {
+                *renamed.lock().unwrap() = (id.as_str().to_string(), name.as_str().to_string());
+            });
+        }
+        {
+            let dark_toggled = Rc::clone(&dark_toggled);
+            app.on_request_set_custom_theme_dark(move |id, is_dark| {
+                *dark_toggled.lock().unwrap() = (id.as_str().to_string(), is_dark);
+            });
+        }
+        {
+            let deleted_id = Rc::clone(&deleted_id);
+            app.on_request_delete_custom_theme(move |id| {
+                *deleted_id.lock().unwrap() = id.as_str().to_string();
+            });
+        }
+        {
+            let reset_id = Rc::clone(&reset_id);
+            app.on_request_reset_custom_theme(move |id| {
+                *reset_id.lock().unwrap() = id.as_str().to_string();
+            });
+        }
+        {
+            let selected_slot = Rc::clone(&selected_slot);
+            app.on_request_studio_select_slot(move |slot| {
+                selected_slot.store(slot, Ordering::SeqCst);
+            });
+        }
+        {
+            let hsv_values = Rc::clone(&hsv_values);
+            app.on_request_studio_hsv_changed(move |h, s, v| {
+                *hsv_values.lock().unwrap() = (h, s, v);
+            });
+        }
+        {
+            let submitted_hex = Rc::clone(&submitted_hex);
+            app.on_request_studio_hex_submitted(move |hex| {
+                *submitted_hex.lock().unwrap() = hex.as_str().to_string();
+            });
+        }
+        {
+            let reset_slot_idx = Rc::clone(&reset_slot_idx);
+            app.on_request_studio_reset_slot(move |slot| {
+                reset_slot_idx.store(slot, Ordering::SeqCst);
+            });
+        }
+        {
+            let exported_id = Rc::clone(&exported_id);
+            app.on_request_export_custom_theme_file(move |id| {
+                *exported_id.lock().unwrap() = id.as_str().to_string();
+            });
+        }
+        {
+            let imported_file = Rc::clone(&imported_file);
+            app.on_request_import_custom_theme_file(move || {
+                imported_file.store(true, Ordering::SeqCst);
+            });
+        }
+        {
+            let copied_json_id = Rc::clone(&copied_json_id);
+            app.on_request_copy_custom_theme_json(move |id| {
+                *copied_json_id.lock().unwrap() = id.as_str().to_string();
+            });
+        }
+        {
+            let pasted_json = Rc::clone(&pasted_json);
+            app.on_request_paste_custom_theme_json(move || {
+                pasted_json.store(true, Ordering::SeqCst);
+            });
+        }
+        {
+            let paper_tint_selected = Rc::clone(&paper_tint_selected);
+            app.on_request_set_paper_tint(move |tint| {
+                paper_tint_selected.store(tint, Ordering::SeqCst);
+            });
+        }
+
+        app.invoke_request_open_theme_studio();
+        app.invoke_request_select_custom_theme(SharedString::from("ocean-calm"));
+        app.invoke_request_create_custom_theme(4);
+        app.invoke_request_duplicate_custom_theme(SharedString::from("ocean-calm"));
+        app.invoke_request_rename_custom_theme(
+            SharedString::from("ocean-calm"),
+            SharedString::from("Midnight Ocean"),
+        );
+        app.invoke_request_set_custom_theme_dark(SharedString::from("ocean-calm"), true);
+        app.invoke_request_delete_custom_theme(SharedString::from("ocean-calm"));
+        app.invoke_request_reset_custom_theme(SharedString::from("ocean-calm"));
+        app.invoke_request_studio_select_slot(3);
+        app.invoke_request_studio_hsv_changed(210.0, 0.75, 0.85);
+        app.invoke_request_studio_hex_submitted(SharedString::from("#2b6cb0"));
+        app.invoke_request_studio_reset_slot(3);
+        app.invoke_request_export_custom_theme_file(SharedString::from("ocean-calm"));
+        app.invoke_request_import_custom_theme_file();
+        app.invoke_request_copy_custom_theme_json(SharedString::from("ocean-calm"));
+        app.invoke_request_paste_custom_theme_json();
+        app.invoke_request_set_paper_tint(1);
+
+        assert!(studio_opened.load(Ordering::SeqCst));
+        assert_eq!(selected_custom_id.lock().unwrap().as_str(), "ocean-calm");
+        assert_eq!(created_preset.load(Ordering::SeqCst), 4);
+        assert_eq!(duplicated_id.lock().unwrap().as_str(), "ocean-calm");
+        assert_eq!(
+            *renamed.lock().unwrap(),
+            ("ocean-calm".to_string(), "Midnight Ocean".to_string())
+        );
+        assert_eq!(
+            *dark_toggled.lock().unwrap(),
+            ("ocean-calm".to_string(), true)
+        );
+        assert_eq!(deleted_id.lock().unwrap().as_str(), "ocean-calm");
+        assert_eq!(reset_id.lock().unwrap().as_str(), "ocean-calm");
+        assert_eq!(selected_slot.load(Ordering::SeqCst), 3);
+        assert_eq!(*hsv_values.lock().unwrap(), (210.0, 0.75, 0.85));
+        assert_eq!(submitted_hex.lock().unwrap().as_str(), "#2b6cb0");
+        assert_eq!(reset_slot_idx.load(Ordering::SeqCst), 3);
+        assert_eq!(exported_id.lock().unwrap().as_str(), "ocean-calm");
+        assert!(imported_file.load(Ordering::SeqCst));
+        assert_eq!(copied_json_id.lock().unwrap().as_str(), "ocean-calm");
+        assert!(pasted_json.load(Ordering::SeqCst));
+        assert_eq!(paper_tint_selected.load(Ordering::SeqCst), 1);
+
+        let window_slint = include_str!("../ui/app_window.slint");
+        assert!(window_slint.contains("if root.theme-studio-open : ThemeStudioDialog"));
+        assert!(window_slint.contains("|| root.theme-studio-open"));
+        assert!(window_slint.contains("root.text-paper-tint-label"));
+        assert!(window_slint.contains("root.text-theme-customize"));
+        assert!(window_slint.contains("root.request-open-theme-studio();"));
     });
 }

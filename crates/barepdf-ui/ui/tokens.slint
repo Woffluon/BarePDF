@@ -4,54 +4,99 @@ export global ThemeTokens {
     in-out property <int> theme-mode: 0; // 0: System, 1: Light, 2: Dark, 3: Sepia, 4: Midnight
     in-out property <bool> system-reduce-effects: false;
     in-out property <int> paper-tint: 0; // 0: Normal, 1: Sepia, 2: Night, 3: Amber
+    in-out property <bool> custom-active: false;
+    in-out property <bool> custom-is-dark: false;
+    in-out property <color> custom-canvas: #e3e5e8;
+    in-out property <color> custom-toolbar: #f8f9fa;
+    in-out property <color> custom-sidebar: #f3f4f6;
+    in-out property <color> custom-layer: #ffffff;
+    in-out property <color> custom-accent: #f69423;
+    in-out property <color> custom-accent-content: #181105;
+    in-out property <color> custom-text: #18191b;
+    in-out property <color> custom-text-muted: #4a4e57;
+    in-out property <color> custom-stroke: #d4d7dd;
+    in-out property <color> custom-window: #f1f2f4;
+    in-out property <color> custom-layer-elevated: #ffffff;
+    in-out property <color> custom-control: #ffffff;
+    in-out property <color> custom-divider: #dfe2e7;
+    in-out property <color> custom-info: #0b66c3;
+    in-out property <color> custom-success: #107c41;
+    in-out property <color> custom-warning: #9a5b00;
+    in-out property <color> custom-danger: #c42b1c;
     out property <bool> motion-active: !system-reduce-effects;
     out property <duration> motion-fast: motion-active ? 80ms : 0ms;
     out property <duration> motion-medium: motion-active ? 120ms : 0ms;
 
     changed theme-mode => {
-        Palette.color-scheme = (theme-mode == 1 || theme-mode == 3) ? ColorScheme.light
-            : ((theme-mode == 2 || theme-mode == 4) ? ColorScheme.dark : ColorScheme.unknown);
+        if !custom-active {
+            Palette.color-scheme = (theme-mode == 1 || theme-mode == 3) ? ColorScheme.light
+                : ((theme-mode == 2 || theme-mode == 4) ? ColorScheme.dark : ColorScheme.unknown);
+        }
     }
-    out property <bool> dark: theme-mode == 2 || theme-mode == 4
-        || (theme-mode != 1 && theme-mode != 3 && Palette.color-scheme == ColorScheme.dark);
+    changed custom-active => {
+        if custom-active {
+            Palette.color-scheme = custom-is-dark ? ColorScheme.dark : ColorScheme.light;
+        } else {
+            Palette.color-scheme = (theme-mode == 1 || theme-mode == 3) ? ColorScheme.light
+                : ((theme-mode == 2 || theme-mode == 4) ? ColorScheme.dark : ColorScheme.unknown);
+        }
+    }
+    changed custom-is-dark => {
+        if custom-active {
+            Palette.color-scheme = custom-is-dark ? ColorScheme.dark : ColorScheme.light;
+        }
+    }
+    out property <bool> dark: custom-active ? custom-is-dark
+        : (theme-mode == 2 || theme-mode == 4
+            || (theme-mode != 1 && theme-mode != 3 && Palette.color-scheme == ColorScheme.dark));
 
     // 5 Unified Themes:
     // - System (0) -> Light (1) / Dark (2): Windows 11 Neutral + Warm Amber (#f69423)
     // - Sepia (3): Warm Parchment + Burnt Amber
     // - Midnight (4): Deep Slate Navy + Sky-Amber Harmony
-    out property <color> window: theme-mode == 3 ? #eadfc9
+    out property <color> window: custom-active ? custom-window
+        : (theme-mode == 3 ? #eadfc9
         : (theme-mode == 4 ? #0d131f
-        : (dark ? #1c1c1c : #f1f2f4));
-    out property <color> toolbar: theme-mode == 3 ? #f5ecd9
+        : (dark ? #1c1c1c : #f1f2f4)));
+    out property <color> toolbar: custom-active ? custom-toolbar
+        : (theme-mode == 3 ? #f5ecd9
         : (theme-mode == 4 ? #162032
-        : (dark ? #252526 : #f8f9fa));
-    out property <color> sidebar: theme-mode == 3 ? #efe4ce
+        : (dark ? #252526 : #f8f9fa)));
+    out property <color> sidebar: custom-active ? custom-sidebar
+        : (theme-mode == 3 ? #efe4ce
         : (theme-mode == 4 ? #111928
-        : (dark ? #1f1f20 : #f3f4f6));
-    out property <color> layer: theme-mode == 3 ? #faf3e3
+        : (dark ? #1f1f20 : #f3f4f6)));
+    out property <color> layer: custom-active ? custom-layer
+        : (theme-mode == 3 ? #faf3e3
         : (theme-mode == 4 ? #182336
-        : (dark ? #2b2b2b : #ffffff));
-    out property <color> layer-elevated: theme-mode == 3 ? #fdf8ec
+        : (dark ? #2b2b2b : #ffffff)));
+    out property <color> layer-elevated: custom-active ? custom-layer-elevated
+        : (theme-mode == 3 ? #fdf8ec
         : (theme-mode == 4 ? #1f2d44
-        : (dark ? #323232 : #ffffff));
+        : (dark ? #323232 : #ffffff)));
     out property <color> canvas: paper-tint == 1 ? #f4ecd8
         : (paper-tint == 2 ? #111111
         : (paper-tint == 3 ? #1a1600
+        : (custom-active ? custom-canvas
         : (theme-mode == 3 ? #e2d4ba
         : (theme-mode == 4 ? #090e17
-        : (dark ? #141414 : #e3e5e8)))));
-    out property <color> control: theme-mode == 3 ? #f9f1df
+        : (dark ? #141414 : #e3e5e8))))));
+    out property <color> control: custom-active ? custom-control
+        : (theme-mode == 3 ? #f9f1df
         : (theme-mode == 4 ? #1c293f
-        : (dark ? #2e2e30 : #ffffff));
-    out property <color> control-subtle: theme-mode == 3 ? #3b28140d
+        : (dark ? #2e2e30 : #ffffff)));
+    out property <color> control-subtle: custom-active ? (custom-is-dark ? #ffffff10 : #0000000a)
+        : (theme-mode == 3 ? #3b28140d
         : (theme-mode == 4 ? #94b8ff12
-        : (dark ? #ffffff0f : #0000000a));
-    out property <color> control-hover: theme-mode == 3 ? #ebe0c9
+        : (dark ? #ffffff0f : #0000000a)));
+    out property <color> control-hover: custom-active ? (custom-is-dark ? custom-control.brighter(0.12) : custom-control.darker(0.06))
+        : (theme-mode == 3 ? #ebe0c9
         : (theme-mode == 4 ? #253552
-        : (dark ? #3a3a3d : #e6e8ec));
-    out property <color> control-pressed: theme-mode == 3 ? #dfd1b5
+        : (dark ? #3a3a3d : #e6e8ec)));
+    out property <color> control-pressed: custom-active ? custom-control.darker(0.12)
+        : (theme-mode == 3 ? #dfd1b5
         : (theme-mode == 4 ? #152033
-        : (dark ? #242426 : #dadde2));
+        : (dark ? #242426 : #dadde2)));
     in-out property <bool> smartboard-mode: false;
     in-out property <float> scale-multiplier: smartboard-mode ? 1.5 : 1.0;
     out property <length> touch-min: smartboard-mode ? 48px : 32px;
@@ -59,63 +104,83 @@ export global ThemeTokens {
     out property <length> touch-spacing: smartboard-mode ? 12px : 6px;
     out property <length> board-bar-height: smartboard-mode ? 64px : 40px;
 
-    out property <color> stroke: theme-mode == 3 ? #cfc0a4
+    out property <color> stroke: custom-active ? custom-stroke
+        : (theme-mode == 3 ? #cfc0a4
         : (theme-mode == 4 ? #2c3d5c
-        : (dark ? #3e3e42 : #d4d7dd));
-    out property <color> divider: theme-mode == 3 ? #dcd0b8
+        : (dark ? #3e3e42 : #d4d7dd)));
+    out property <color> divider: custom-active ? custom-divider
+        : (theme-mode == 3 ? #dcd0b8
         : (theme-mode == 4 ? #22314b
-        : (dark ? #333336 : #dfe2e7));
-    out property <color> text: theme-mode == 3 ? #2b1e12
+        : (dark ? #333336 : #dfe2e7)));
+    out property <color> text: custom-active ? custom-text
+        : (theme-mode == 3 ? #2b1e12
         : (theme-mode == 4 ? #e8eef7
-        : (dark ? #f4f4f5 : #18191b));
-    out property <color> text-muted: theme-mode == 3 ? #634d36
+        : (dark ? #f4f4f5 : #18191b)));
+    out property <color> text-muted: custom-active ? custom-text-muted
+        : (theme-mode == 3 ? #634d36
         : (theme-mode == 4 ? #9cb0cc
-        : (dark ? #b8b8be : #4a4e57));
-    out property <color> accent: theme-mode == 3 ? #b8560b
-        : (theme-mode == 4 ? #4eb8f7 : #f69423);
-    out property <color> accent-hover: theme-mode == 3 ? #a14808
-        : (theme-mode == 4 ? #73cafa : #faad52);
-    out property <color> accent-pressed: theme-mode == 3 ? #8c3d06
-        : (theme-mode == 4 ? #259be0 : #df7d13);
-    out property <color> accent-content: theme-mode == 3 ? #fff9f0
-        : (theme-mode == 4 ? #061424 : #181105);
-    out property <color> accent-soft: theme-mode == 3 ? #b8560b1f
+        : (dark ? #b8b8be : #4a4e57)));
+    out property <color> accent: custom-active ? custom-accent
+        : (theme-mode == 3 ? #b8560b
+        : (theme-mode == 4 ? #4eb8f7 : #f69423));
+    out property <color> accent-hover: custom-active ? (custom-is-dark ? custom-accent.brighter(0.15) : custom-accent.darker(0.08))
+        : (theme-mode == 3 ? #a14808
+        : (theme-mode == 4 ? #73cafa : #faad52));
+    out property <color> accent-pressed: custom-active ? custom-accent.darker(0.18)
+        : (theme-mode == 3 ? #8c3d06
+        : (theme-mode == 4 ? #259be0 : #df7d13));
+    out property <color> accent-content: custom-active ? custom-accent-content
+        : (theme-mode == 3 ? #fff9f0
+        : (theme-mode == 4 ? #061424 : #181105));
+    out property <color> accent-soft: custom-active ? custom-accent.with-alpha(0.16)
+        : (theme-mode == 3 ? #b8560b1f
         : (theme-mode == 4 ? #4eb8f726
-        : (dark ? #f6942329 : #f6942322));
-    out property <color> accent-border: theme-mode == 3 ? #b8560b99
+        : (dark ? #f6942329 : #f6942322)));
+    out property <color> accent-border: custom-active ? custom-accent.with-alpha(0.60)
+        : (theme-mode == 3 ? #b8560b99
         : (theme-mode == 4 ? #4eb8f799
-        : (dark ? #f6942399 : #d97c12));
-    out property <color> selection: theme-mode == 3 ? #b8560b26
+        : (dark ? #f6942399 : #d97c12)));
+    out property <color> selection: custom-active ? custom-accent.with-alpha(0.20)
+        : (theme-mode == 3 ? #b8560b26
         : (theme-mode == 4 ? #4eb8f733
-        : (dark ? #f6942333 : #f6942326));
-    out property <color> danger: theme-mode == 3 ? #b3261e
+        : (dark ? #f6942333 : #f6942326)));
+    out property <color> danger: custom-active ? custom-danger
+        : (theme-mode == 3 ? #b3261e
         : (theme-mode == 4 ? #fb7185
-        : (dark ? #ff8e99 : #c42b1c));
-    out property <color> danger-soft: theme-mode == 3 ? #b3261e1a
+        : (dark ? #ff8e99 : #c42b1c)));
+    out property <color> danger-soft: custom-active ? custom-danger.with-alpha(0.15)
+        : (theme-mode == 3 ? #b3261e1a
         : (theme-mode == 4 ? #fb718524
-        : (dark ? #ff8e9924 : #c42b1c1a));
-    out property <color> info: theme-mode == 3 ? #1d5d8c
+        : (dark ? #ff8e9924 : #c42b1c1a)));
+    out property <color> info: custom-active ? custom-info
+        : (theme-mode == 3 ? #1d5d8c
         : (theme-mode == 4 ? #7dd3fc
-        : (dark ? #60cdff : #0b66c3));
-    out property <color> info-soft: theme-mode == 3 ? #1d5d8c1a
+        : (dark ? #60cdff : #0b66c3)));
+    out property <color> info-soft: custom-active ? custom-info.with-alpha(0.15)
+        : (theme-mode == 3 ? #1d5d8c1a
         : (theme-mode == 4 ? #7dd3fc24
-        : (dark ? #60cdff24 : #0b66c31a));
-    out property <color> success: theme-mode == 3 ? #2c6b35
+        : (dark ? #60cdff24 : #0b66c31a)));
+    out property <color> success: custom-active ? custom-success
+        : (theme-mode == 3 ? #2c6b35
         : (theme-mode == 4 ? #4ade80
-        : (dark ? #54d182 : #107c41));
-    out property <color> success-soft: theme-mode == 3 ? #2c6b351a
+        : (dark ? #54d182 : #107c41)));
+    out property <color> success-soft: custom-active ? custom-success.with-alpha(0.15)
+        : (theme-mode == 3 ? #2c6b351a
         : (theme-mode == 4 ? #4ade8024
-        : (dark ? #54d18224 : #107c411a));
-    out property <color> warning: theme-mode == 3 ? #8f4f00
+        : (dark ? #54d18224 : #107c411a)));
+    out property <color> warning: custom-active ? custom-warning
+        : (theme-mode == 3 ? #8f4f00
         : (theme-mode == 4 ? #f6b042
-        : (dark ? #f5b942 : #9a5b00));
-    out property <color> warning-soft: theme-mode == 3 ? #8f4f001f
+        : (dark ? #f5b942 : #9a5b00)));
+    out property <color> warning-soft: custom-active ? custom-warning.with-alpha(0.15)
+        : (theme-mode == 3 ? #8f4f001f
         : (theme-mode == 4 ? #f6b04224
-        : (dark ? #f5b94224 : #b86e001f));
+        : (dark ? #f5b94224 : #b86e001f)));
     out property <color> caption-close-hover: #c42b1c;
-    out property <color> focus: theme-mode == 3 ? #8c3d06
+    out property <color> focus: custom-active ? custom-accent
+        : (theme-mode == 3 ? #8c3d06
         : (theme-mode == 4 ? #7dd3fc
-        : (dark ? #f6a14a : #9a4100));
+        : (dark ? #f6a14a : #9a4100)));
 
     // Tool Category Tokens
     out property <color> cat-organize: theme-mode == 3 ? #1d5d8c
@@ -163,5 +228,6 @@ export global ThemeTokens {
     out property <length> focus-width: 2px;
     out property <length> overlay-shadow-blur: 16px;
     out property <length> overlay-shadow-offset-y: 4px;
-    out property <color> overlay-shadow: theme-mode == 3 ? #2b1e1229 : (dark ? #00000066 : #00000024);
+    out property <color> overlay-shadow: custom-active ? (custom-is-dark ? #00000066 : #00000024)
+        : (theme-mode == 3 ? #2b1e1229 : (dark ? #00000066 : #00000024));
 }

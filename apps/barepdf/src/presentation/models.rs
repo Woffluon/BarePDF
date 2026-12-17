@@ -7,7 +7,7 @@ use super::ui::{
 use barepdf_core::{InkStroke, SignaturePayload, ViewingMode};
 use barepdf_i18n::{t, LanguageExt as _, ResolvedLanguage};
 use barepdf_render::RenderKind;
-use barepdf_ui::{AppWindow, FreeTextItem, PageItem, TabItem, ThumbnailItem};
+use barepdf_ui::{AppWindow, CustomThemeItem, FreeTextItem, PageItem, TabItem, ThumbnailItem};
 use slint::{Image, Model, ModelRc, Rgba8Pixel, SharedPixelBuffer, SharedString, VecModel};
 
 pub(crate) const PAGE_ANNOTATION_BUDGET: usize = 8 * 1024 * 1024;
@@ -970,6 +970,119 @@ fn build_thumbnail_item(app: &mut AppState, index: u32, is_selected: bool) -> Th
 
 fn thumbnail_page_label(language: ResolvedLanguage, index: u32) -> SharedString {
     SharedString::from(format!("{} {}", t(language, "page.thumbnail"), index + 1))
+}
+
+#[must_use]
+pub(crate) fn studio_target_profile(
+    preferences: &barepdf_core::UserPreferences,
+) -> Option<&barepdf_core::CustomThemeProfile> {
+    preferences
+        .active_custom_theme()
+        .or_else(|| preferences.custom_themes.first())
+}
+
+pub(crate) fn refresh_custom_theme_models(
+    app: &AppState,
+    window: &AppWindow,
+    sync_picker_hsv: bool,
+) {
+    let active_id = app.preferences.active_custom_theme_id.as_deref();
+    let items: Vec<CustomThemeItem> = app
+        .preferences
+        .custom_themes
+        .iter()
+        .map(|profile| {
+            let (cr, cg, cb) = profile.resolved_slot_rgb(0);
+            let (tr, tg, tb) = profile.resolved_slot_rgb(1);
+            let (ar, ag, ab) = profile.resolved_slot_rgb(4);
+            CustomThemeItem {
+                id: SharedString::from(profile.id.as_str()),
+                name: SharedString::from(profile.name.as_str()),
+                is_dark: profile.is_dark,
+                is_active: active_id == Some(profile.id.as_str()),
+                canvas_color: slint::Color::from_argb_u8(255, cr, cg, cb),
+                toolbar_color: slint::Color::from_argb_u8(255, tr, tg, tb),
+                accent_color: slint::Color::from_argb_u8(255, ar, ag, ab),
+            }
+        })
+        .collect();
+    window.set_custom_theme_items(ModelRc::new(VecModel::from(items)));
+    window.set_active_custom_theme_id(SharedString::from(active_id.unwrap_or("")));
+
+    let total_slots = barepdf_core::CustomThemeProfile::TOTAL_SLOT_COUNT;
+    let Some(profile) = studio_target_profile(&app.preferences) else {
+        window.set_studio_theme_name(SharedString::default());
+        window.set_studio_theme_is_dark(false);
+        window.set_studio_slot_hexes(ModelRc::new(VecModel::from(vec![
+            SharedString::default();
+            total_slots
+        ])));
+        window.set_studio_slot_is_override(ModelRc::new(VecModel::from(vec![false; total_slots])));
+        window.set_studio_slot_colors(ModelRc::new(VecModel::from(vec![
+            slint::Color::default();
+            total_slots
+        ])));
+        if sync_picker_hsv {
+            window.set_studio_picker_h(0.0);
+            window.set_studio_picker_s(0.0);
+            window.set_studio_picker_v(0.0);
+        }
+        window.set_studio_picker_hex(SharedString::default());
+        window.set_studio_contrast_note(SharedString::default());
+        return;
+    };
+
+    window.set_studio_theme_name(SharedString::from(profile.name.as_str()));
+    window.set_studio_theme_is_dark(profile.is_dark);
+
+    let mut hexes = Vec::with_capacity(total_slots);
+    let mut overrides = Vec::with_capacity(total_slots);
+    let mut colors = Vec::with_capacity(total_slots);
+    for slot in 0..total_slots {
+        let (r, g, b) = profile.resolved_slot_rgb(slot);
+        hexes.push(SharedString::from(profile.resolved_slot_hex(slot)));
+        overrides.push(profile.is_slot_override(slot));
+        colors.push(slint::Color::from_argb_u8(255, r, g, b));
+    }
+    window.set_studio_slot_hexes(ModelRc::new(VecModel::from(hexes)));
+    window.set_studio_slot_is_override(ModelRc::new(VecModel::from(overrides)));
+    window.set_studio_slot_colors(ModelRc::new(VecModel::from(colors)));
+
+    let slot = usize::try_from(window.get_studio_selected_slot())
+        .unwrap_or(0)
+        .min(total_slots - 1);
+    window.set_studio_selected_slot(slot as i32);
+
+    let (sr, sg, sb) = profile.resolved_slot_rgb(slot);
+    window.set_studio_picker_hex(SharedString::from(profile.resolved_slot_hex(slot)));
+    if sync_picker_hsv {
+        let (h, s, v) = barepdf_core::rgb_to_hsv(sr, sg, sb);
+        window.set_studio_picker_h(h);
+        window.set_studio_picker_s(s);
+        window.set_studio_picker_v(v);
+    }
+
+    let (fg, bg) = match slot {
+        1 => (profile.resolved_slot_rgb(5), profile.resolved_slot_rgb(1)),
+        2 => (profile.resolved_slot_rgb(5), profile.resolved_slot_rgb(2)),
+        4 => (
+            profile.resolved_accent_content_rgb(),
+            profile.resolved_slot_rgb(4),
+        ),
+        6 => (profile.resolved_slot_rgb(6), profile.resolved_slot_rgb(3)),
+        _ => (profile.resolved_slot_rgb(5), profile.resolved_slot_rgb(3)),
+    };
+    let ratio = barepdf_core::contrast_ratio(fg, bg);
+    let ratio_str = format!("{ratio:.1}");
+    let lang = app.preferences.language.resolve();
+    let note_key = if ratio >= 4.5 {
+        "theme.studio.contrast_ok"
+    } else {
+        "theme.studio.contrast_low"
+    };
+    window.set_studio_contrast_note(SharedString::from(
+        t(lang, note_key).replace("{ratio}", &ratio_str),
+    ));
 }
 
 #[cfg(test)]

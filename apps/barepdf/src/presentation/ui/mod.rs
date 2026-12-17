@@ -23,7 +23,7 @@ pub(crate) use render_dispatch::{
     request_visible_tool_thumbnails, send_render_command,
 };
 pub(crate) use theme_i18n::{
-    apply_theme, is_pdf_path, normalize_viewing_mode, parse_drop_paths, persist_preferences,
+    apply_active_theme, is_pdf_path, normalize_viewing_mode, parse_drop_paths, persist_preferences,
     show_banner, theme_from_index, update_ui_strings, validated_page_input, view_mode_index,
     view_mode_label,
 };

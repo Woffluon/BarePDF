@@ -10,6 +10,7 @@ import {
     OutlineItem,
     RecentFileItem,
     ToolLogItem,
+    CustomThemeItem,
 } from "./types.slint";
 import { IconButton } from "./components/icon_button.slint";
 import { TextButton } from "./components/button.slint";
@@ -27,6 +28,7 @@ import { PasswordDialog as PasswordPopover } from "./dialogs/password_dialog.sli
 import { PrintPreviewDialog as PrintPreview } from "./dialogs/print_preview_dialog.slint";
 import { SignatureDialog } from "./dialogs/signature_dialog.slint";
 import { TextAnnotationDialog } from "./dialogs/text_annotation_dialog.slint";
+import { ThemeStudioDialog } from "./dialogs/theme_studio_dialog.slint";
 import { ToolsModal } from "./dialogs/tools_dialog.slint";
 import { FloatingToastCard, FloatingPrintCard } from "./components/toast.slint";
 import { OnboardingTour } from "./components/onboarding_tour.slint";
@@ -43,6 +45,7 @@ export {
     OutlineItem,
     RecentFileItem,
     ToolLogItem,
+    CustomThemeItem,
 }
 
 export component AppWindow inherits Window {
@@ -96,6 +99,21 @@ export component AppWindow inherits Window {
     property <length> fit-anchor-x: 412px;
     in-out property <bool> theme-menu-open: false;
     property <length> theme-anchor-x: 0px;
+    in-out property <bool> theme-studio-open: false;
+    in property <[CustomThemeItem]> custom-theme-items: [];
+    in property <string> active-custom-theme-id: "";
+    in-out property <string> studio-theme-name: "";
+    in-out property <bool> studio-theme-is-dark: false;
+    in-out property <int> studio-selected-slot: 0;
+    in-out property <[string]> studio-slot-hexes: ["#e3e5e8", "#f8f9fa", "#f3f4f6", "#ffffff", "#f69423", "#18191b", "#4a4e57", "#d4d7dd", "#f1f2f4", "#ffffff", "#ffffff", "#dfe2e7", "#0b66c3", "#107c41", "#9a5b00", "#c42b1c"];
+    in-out property <[bool]> studio-slot-is-override: [true, true, true, true, true, true, true, true, false, false, false, false, false, false, false, false];
+    in-out property <[color]> studio-slot-colors: [#e3e5e8, #f8f9fa, #f3f4f6, #ffffff, #f69423, #18191b, #4a4e57, #d4d7dd, #f1f2f4, #ffffff, #ffffff, #dfe2e7, #0b66c3, #107c41, #9a5b00, #c42b1c];
+    in-out property <float> studio-picker-h: 0.0;
+    in-out property <float> studio-picker-s: 0.0;
+    in-out property <float> studio-picker-v: 0.9;
+    in-out property <string> studio-picker-hex: "#e3e5e8";
+    in property <string> studio-contrast-note: "";
+    in property <string> studio-status-message: "";
     in-out property <bool> settings-open: false;
     in-out property <bool> toolbar-more-open: false;
     in-out property <bool> context-menu-open: false;
@@ -292,6 +310,29 @@ export component AppWindow inherits Window {
     in property <string> text-settings-manifesto: "Manifesto";
     in property <string> text-settings-manifesto-button: "Read the Manifesto ↗";
     in property <string> text-settings-invert-colors: "Invert page colors";
+    in property <string> text-paper-tint-label: "Reading Canvas Tint";
+    in property <string> text-paper-tint-normal: "Theme Default";
+    in property <string> text-paper-tint-sepia: "Sepia";
+    in property <string> text-paper-tint-night: "Night";
+    in property <string> text-paper-tint-amber: "Amber";
+    in property <string> text-theme-customize: "Customize Theme…";
+    in property <string> text-custom-themes-title: "Custom Themes";
+    in property <string> text-studio-title: "Theme Studio";
+    in property <string> text-studio-new-from: "New from:";
+    in property <string> text-studio-rename: "Theme Name";
+    in property <string> text-studio-dark-mode: "Dark Polarity";
+    in property <string> text-studio-core-colors: "Core Colors";
+    in property <string> text-studio-advanced-colors: "Advanced Colors";
+    in property <string> text-studio-auto: "Auto";
+    in property <string> text-studio-reset: "Reset";
+    in property <string> text-studio-delete: "Delete";
+    in property <string> text-studio-duplicate: "Duplicate";
+    in property <string> text-studio-export-file: "Export JSON…";
+    in property <string> text-studio-import-file: "Import JSON…";
+    in property <string> text-studio-copy-json: "Copy JSON";
+    in property <string> text-studio-paste-json: "Paste JSON";
+    in property <string> text-studio-empty: "Create a custom theme from any preset to edit colors live.";
+    in property <[string]> text-studio-slot-labels: ["PDF Canvas", "Top Toolbar", "Sidebar", "Panel / Card", "Accent", "Text", "Muted Text", "Border", "Window", "Elevated Layer", "Control", "Divider", "Info", "Success", "Warning", "Danger"];
     in property <string> text-new-tab: "New tab";
     in property <string> text-print: "Print";
     in property <string> text-cancel-print: "Cancel";
@@ -518,6 +559,7 @@ export component AppWindow inherits Window {
     property <bool> modal-overlay-open: root.tools-open
         || root.print-preview-open
         || root.settings-open
+        || root.theme-studio-open
         || root.sign-modal-open
         || root.command-palette-open
         || root.password-required
@@ -563,6 +605,22 @@ export component AppWindow inherits Window {
     callback request-toggle-view-mode();
     callback request-change-language(int);
     callback request-change-theme(int);
+    callback request-open-theme-studio();
+    callback request-select-custom-theme(string);
+    callback request-create-custom-theme(int);
+    callback request-duplicate-custom-theme(string);
+    callback request-rename-custom-theme(string, string);
+    callback request-set-custom-theme-dark(string, bool);
+    callback request-delete-custom-theme(string);
+    callback request-reset-custom-theme(string);
+    callback request-studio-select-slot(int);
+    callback request-studio-hsv-changed(float, float, float);
+    callback request-studio-hex-submitted(string);
+    callback request-studio-reset-slot(int);
+    callback request-export-custom-theme-file(string);
+    callback request-import-custom-theme-file();
+    callback request-copy-custom-theme-json(string);
+    callback request-paste-custom-theme-json();
     callback request-change-update-checks(bool);
     callback request-check-update();
     callback request-update-action();
@@ -711,6 +769,11 @@ export component AppWindow inherits Window {
             main-focus.focus();
         }
     }
+    changed theme-studio-open => {
+        if (!root.theme-studio-open && root.window-mode != 2) {
+            main-focus.focus();
+        }
+    }
     changed search-open => {
         if (!root.search-open && root.window-mode != 2) {
             main-focus.focus();
@@ -844,6 +907,7 @@ export component AppWindow inherits Window {
             if (event.text == "\u{001b}" || event.text == Key.Escape) {
                 if (root.onboarding-open) { root.request-finish-onboarding(); return accept; }
                 if (root.numpad-open) { root.numpad-open = false; return accept; }
+                if (root.theme-studio-open) { root.theme-studio-open = false; return accept; }
                 if (root.tools-open) {
                     if (root.tools-working) {
                         root.request-hide-tools-to-background();
@@ -860,6 +924,7 @@ export component AppWindow inherits Window {
                     root.toolbar-more-open = false;
                     root.context-menu-open = false;
                     root.settings-open = false;
+                    root.theme-studio-open = false;
                     root.sign-modal-open = false;
                     root.request-exit-special-mode();
                     return accept;
@@ -881,6 +946,7 @@ export component AppWindow inherits Window {
             if (root.tools-open
                 || root.print-preview-open
                 || root.settings-open
+                || root.theme-studio-open
                 || root.sign-modal-open
                 || root.text-note-dialog-open
                 || root.password-required
@@ -1374,17 +1440,35 @@ export component AppWindow inherits Window {
                                     height: 16px;
                                     y: (parent.height - self.height) / 2;
                                     border-radius: 4px;
-                                    background: ThemeTokens.window;
-                                    border-width: 1px;
-                                    border-color: ThemeTokens.stroke;
+                                    background: ThemeTokens.canvas;
+                                    clip: true;
 
                                     Rectangle {
-                                        x: (parent.width - self.width) / 2;
-                                        y: (parent.height - self.height) / 2;
-                                        width: 8px;
-                                        height: 8px;
-                                        border-radius: 4px;
+                                        x: 0px;
+                                        y: 0px;
+                                        width: 16px;
+                                        height: 5px;
+                                        background: ThemeTokens.window;
+                                    }
+
+                                    Rectangle {
+                                        x: 8px;
+                                        y: 8px;
+                                        width: 6px;
+                                        height: 6px;
+                                        border-radius: 3px;
                                         background: ThemeTokens.accent;
+                                    }
+
+                                    Rectangle {
+                                        x: 0px;
+                                        y: 0px;
+                                        width: 16px;
+                                        height: 16px;
+                                        border-radius: 4px;
+                                        border-width: 1px;
+                                        border-color: ThemeTokens.stroke;
+                                        background: #00000000;
                                     }
                                 }
 
@@ -2862,11 +2946,11 @@ export component AppWindow inherits Window {
                                                 horizontal-stretch: 1;
                                                 height: 32px;
                                                 border-radius: ThemeTokens.control-radius;
-                                                background: root.current-theme == t-opt.idx ? ThemeTokens.accent-soft
+                                                background: (root.active-custom-theme-id == "" && root.current-theme == t-opt.idx) ? ThemeTokens.accent-soft
                                                     : (theme-opt-touch-1.pressed ? ThemeTokens.control-pressed
                                                     : (theme-opt-touch-1.has-hover ? ThemeTokens.control-hover : ThemeTokens.control));
                                                 border-width: 1px;
-                                                border-color: root.current-theme == t-opt.idx ? ThemeTokens.accent : ThemeTokens.stroke;
+                                                border-color: (root.active-custom-theme-id == "" && root.current-theme == t-opt.idx) ? ThemeTokens.accent : ThemeTokens.stroke;
                                                 animate background { duration: ThemeTokens.motion-fast; }
                                                 accessible-role: button;
                                                 accessible-label: t-opt.label;
@@ -2903,7 +2987,7 @@ export component AppWindow inherits Window {
                                                         text: t-opt.label;
                                                         color: ThemeTokens.text;
                                                         font-size: 12px;
-                                                        font-weight: root.current-theme == t-opt.idx ? 600 : 500;
+                                                        font-weight: (root.active-custom-theme-id == "" && root.current-theme == t-opt.idx) ? 600 : 500;
                                                         vertical-alignment: center;
                                                         overflow: elide;
                                                     }
@@ -2919,11 +3003,11 @@ export component AppWindow inherits Window {
                                                 horizontal-stretch: 1;
                                                 height: 32px;
                                                 border-radius: ThemeTokens.control-radius;
-                                                background: root.current-theme == t-opt.idx ? ThemeTokens.accent-soft
+                                                background: (root.active-custom-theme-id == "" && root.current-theme == t-opt.idx) ? ThemeTokens.accent-soft
                                                     : (theme-opt-touch-2.pressed ? ThemeTokens.control-pressed
                                                     : (theme-opt-touch-2.has-hover ? ThemeTokens.control-hover : ThemeTokens.control));
                                                 border-width: 1px;
-                                                border-color: root.current-theme == t-opt.idx ? ThemeTokens.accent : ThemeTokens.stroke;
+                                                border-color: (root.active-custom-theme-id == "" && root.current-theme == t-opt.idx) ? ThemeTokens.accent : ThemeTokens.stroke;
                                                 animate background { duration: ThemeTokens.motion-fast; }
                                                 accessible-role: button;
                                                 accessible-label: t-opt.label;
@@ -2960,7 +3044,174 @@ export component AppWindow inherits Window {
                                                         text: t-opt.label;
                                                         color: ThemeTokens.text;
                                                         font-size: 12px;
-                                                        font-weight: root.current-theme == t-opt.idx ? 600 : 500;
+                                                        font-weight: (root.active-custom-theme-id == "" && root.current-theme == t-opt.idx) ? 600 : 500;
+                                                        vertical-alignment: center;
+                                                        overflow: elide;
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                    if root.custom-theme-items.length > 0 : VerticalLayout {
+                                        spacing: 6px;
+                                        Text { text: root.text-custom-themes-title; color: ThemeTokens.text-muted; font-size: 11px; font-weight: 600; }
+                                        for c-item in root.custom-theme-items : Rectangle {
+                                            height: 32px;
+                                            border-radius: ThemeTokens.control-radius;
+                                            background: c-item.is_active ? ThemeTokens.accent-soft
+                                                : (custom-opt-touch.pressed ? ThemeTokens.control-pressed
+                                                : (custom-opt-touch.has-hover ? ThemeTokens.control-hover : ThemeTokens.control));
+                                            border-width: 1px;
+                                            border-color: c-item.is_active ? ThemeTokens.accent : ThemeTokens.stroke;
+                                            animate background { duration: ThemeTokens.motion-fast; }
+                                            accessible-role: button;
+                                            accessible-label: c-item.name;
+
+                                            custom-opt-touch := TouchArea {
+                                                clicked => { root.request-select-custom-theme(c-item.id); }
+                                            }
+
+                                            HorizontalLayout {
+                                                padding-left: 8px;
+                                                padding-right: 8px;
+                                                spacing: 8px;
+
+                                                Rectangle {
+                                                    width: 14px;
+                                                    height: 14px;
+                                                    y: (parent.height - self.height) / 2;
+                                                    border-radius: 3px;
+                                                    background: c-item.canvas_color;
+                                                    border-width: 1px;
+                                                    border-color: ThemeTokens.stroke;
+                                                    Rectangle {
+                                                        x: (parent.width - self.width) / 2;
+                                                        y: (parent.height - self.height) / 2;
+                                                        width: 6px;
+                                                        height: 6px;
+                                                        border-radius: 3px;
+                                                        background: c-item.accent_color;
+                                                    }
+                                                }
+
+                                                Text {
+                                                    text: c-item.name;
+                                                    color: ThemeTokens.text;
+                                                    font-size: 12px;
+                                                    font-weight: c-item.is_active ? 600 : 500;
+                                                    vertical-alignment: center;
+                                                    overflow: elide;
+                                                    horizontal-stretch: 1;
+                                                }
+                                            }
+                                        }
+                                    }
+                                    HorizontalLayout {
+                                        TextButton {
+                                            horizontal-stretch: 1;
+                                            primary: true;
+                                            text: root.text-theme-customize;
+                                            clicked => {
+                                                root.settings-open = false;
+                                                root.request-open-theme-studio();
+                                            }
+                                        }
+                                    }
+                                    Text { text: root.text-paper-tint-label; color: ThemeTokens.text-muted; font-size: 11px; font-weight: 600; }
+                                    VerticalLayout {
+                                        spacing: 6px;
+                                        HorizontalLayout {
+                                            spacing: 6px;
+                                            for tint-opt in [
+                                                { idx: 0, label: root.text-paper-tint-normal, swatch: ThemeTokens.window },
+                                                { idx: 1, label: root.text-paper-tint-sepia, swatch: #f4ecd8 },
+                                            ] : Rectangle {
+                                                horizontal-stretch: 1;
+                                                height: 32px;
+                                                border-radius: ThemeTokens.control-radius;
+                                                background: root.paper-tint == tint-opt.idx ? ThemeTokens.accent-soft
+                                                    : (tint-opt-touch-1.pressed ? ThemeTokens.control-pressed
+                                                    : (tint-opt-touch-1.has-hover ? ThemeTokens.control-hover : ThemeTokens.control));
+                                                border-width: 1px;
+                                                border-color: root.paper-tint == tint-opt.idx ? ThemeTokens.accent : ThemeTokens.stroke;
+                                                animate background { duration: ThemeTokens.motion-fast; }
+                                                accessible-role: button;
+                                                accessible-label: tint-opt.label;
+
+                                                tint-opt-touch-1 := TouchArea {
+                                                    clicked => { root.request-set-paper-tint(tint-opt.idx); }
+                                                }
+
+                                                HorizontalLayout {
+                                                    padding-left: 8px;
+                                                    padding-right: 8px;
+                                                    spacing: 6px;
+                                                    alignment: center;
+
+                                                    Rectangle {
+                                                        width: 12px;
+                                                        height: 12px;
+                                                        y: (parent.height - self.height) / 2;
+                                                        border-radius: 6px;
+                                                        background: tint-opt.swatch;
+                                                        border-width: 1px;
+                                                        border-color: ThemeTokens.stroke;
+                                                    }
+
+                                                    Text {
+                                                        text: tint-opt.label;
+                                                        color: ThemeTokens.text;
+                                                        font-size: 12px;
+                                                        font-weight: root.paper-tint == tint-opt.idx ? 600 : 500;
+                                                        vertical-alignment: center;
+                                                        overflow: elide;
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        HorizontalLayout {
+                                            spacing: 6px;
+                                            for tint-opt in [
+                                                { idx: 2, label: root.text-paper-tint-night, swatch: #111111 },
+                                                { idx: 3, label: root.text-paper-tint-amber, swatch: #1a1600 },
+                                            ] : Rectangle {
+                                                horizontal-stretch: 1;
+                                                height: 32px;
+                                                border-radius: ThemeTokens.control-radius;
+                                                background: root.paper-tint == tint-opt.idx ? ThemeTokens.accent-soft
+                                                    : (tint-opt-touch-2.pressed ? ThemeTokens.control-pressed
+                                                    : (tint-opt-touch-2.has-hover ? ThemeTokens.control-hover : ThemeTokens.control));
+                                                border-width: 1px;
+                                                border-color: root.paper-tint == tint-opt.idx ? ThemeTokens.accent : ThemeTokens.stroke;
+                                                animate background { duration: ThemeTokens.motion-fast; }
+                                                accessible-role: button;
+                                                accessible-label: tint-opt.label;
+
+                                                tint-opt-touch-2 := TouchArea {
+                                                    clicked => { root.request-set-paper-tint(tint-opt.idx); }
+                                                }
+
+                                                HorizontalLayout {
+                                                    padding-left: 8px;
+                                                    padding-right: 8px;
+                                                    spacing: 6px;
+                                                    alignment: center;
+
+                                                    Rectangle {
+                                                        width: 12px;
+                                                        height: 12px;
+                                                        y: (parent.height - self.height) / 2;
+                                                        border-radius: 6px;
+                                                        background: tint-opt.swatch;
+                                                        border-width: 1px;
+                                                        border-color: ThemeTokens.stroke;
+                                                    }
+
+                                                    Text {
+                                                        text: tint-opt.label;
+                                                        color: ThemeTokens.text;
+                                                        font-size: 12px;
+                                                        font-weight: root.paper-tint == tint-opt.idx ? 600 : 500;
                                                         vertical-alignment: center;
                                                         overflow: elide;
                                                     }
@@ -3359,18 +3610,23 @@ export component AppWindow inherits Window {
 
     // Theme Picker Flyout
     Flyout {
+        property <length> custom-list-cap: Math.max(34px, Math.min(136px, root.height - 440px));
+        property <length> custom-list-height: root.custom-theme-items.length > 0
+            ? Math.min(root.custom-theme-items.length * 34px, self.custom-list-cap)
+            : 0px;
+
         open <=> root.theme-menu-open;
-        anchor-x: Math.max(8px, Math.min(root.width - 198px, root.theme-anchor-x));
+        anchor-x: Math.max(8px, Math.min(root.width - 236px, root.theme-anchor-x));
         anchor-y: 84px;
-        flyout-width: 190px;
-        flyout-height: 180px;
+        flyout-width: 228px;
+        flyout-height: Math.min(root.height - 96px, 310px + (root.custom-theme-items.length > 0 ? (25px + self.custom-list-height) : 0px));
 
         MenuItem {
             has-swatch: true;
             swatch-bg: ThemeTokens.swatch-system-bg;
             swatch-accent: ThemeTokens.swatch-system-accent;
             text: root.text-settings-system;
-            checked: root.current-theme == 0;
+            checked: root.active-custom-theme-id == "" && root.current-theme == 0;
             activated => {
                 root.theme-menu-open = false;
                 root.request-change-theme(0);
@@ -3381,7 +3637,7 @@ export component AppWindow inherits Window {
             swatch-bg: ThemeTokens.swatch-light-bg;
             swatch-accent: ThemeTokens.swatch-light-accent;
             text: root.text-settings-light;
-            checked: root.current-theme == 1;
+            checked: root.active-custom-theme-id == "" && root.current-theme == 1;
             activated => {
                 root.theme-menu-open = false;
                 root.request-change-theme(1);
@@ -3392,7 +3648,7 @@ export component AppWindow inherits Window {
             swatch-bg: ThemeTokens.swatch-dark-bg;
             swatch-accent: ThemeTokens.swatch-dark-accent;
             text: root.text-settings-dark;
-            checked: root.current-theme == 2;
+            checked: root.active-custom-theme-id == "" && root.current-theme == 2;
             activated => {
                 root.theme-menu-open = false;
                 root.request-change-theme(2);
@@ -3403,7 +3659,7 @@ export component AppWindow inherits Window {
             swatch-bg: ThemeTokens.swatch-sepia-bg;
             swatch-accent: ThemeTokens.swatch-sepia-accent;
             text: root.text-settings-sepia;
-            checked: root.current-theme == 3;
+            checked: root.active-custom-theme-id == "" && root.current-theme == 3;
             activated => {
                 root.theme-menu-open = false;
                 root.request-change-theme(3);
@@ -3414,10 +3670,184 @@ export component AppWindow inherits Window {
             swatch-bg: ThemeTokens.swatch-midnight-bg;
             swatch-accent: ThemeTokens.swatch-midnight-accent;
             text: root.text-settings-midnight;
-            checked: root.current-theme == 4;
+            checked: root.active-custom-theme-id == "" && root.current-theme == 4;
             activated => {
                 root.theme-menu-open = false;
                 root.request-change-theme(4);
+            }
+        }
+
+        if root.custom-theme-items.length > 0 : Rectangle {
+            height: 1px;
+            background: ThemeTokens.divider;
+        }
+        if root.custom-theme-items.length > 0 : HorizontalLayout {
+            padding-left: 8px;
+            padding-right: 8px;
+            height: 18px;
+            Text {
+                text: root.text-custom-themes-title;
+                color: ThemeTokens.text-muted;
+                font-size: 11px;
+                font-weight: 600;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+        }
+        if root.custom-theme-items.length > 0 : ScrollView {
+            height: parent.custom-list-height;
+            content-height: root.custom-theme-items.length * 34px;
+            VerticalLayout {
+                spacing: 2px;
+                for item in root.custom-theme-items : MenuItem {
+                    has-swatch: true;
+                    swatch-bg: item.canvas_color;
+                    swatch-accent: item.accent_color;
+                    text: item.name;
+                    checked: item.is_active;
+                    activated => {
+                        root.theme-menu-open = false;
+                        root.request-select-custom-theme(item.id);
+                    }
+                }
+            }
+        }
+
+        Rectangle {
+            height: 1px;
+            background: ThemeTokens.divider;
+        }
+
+        VerticalLayout {
+            padding-left: 6px;
+            padding-right: 6px;
+            padding-top: 4px;
+            padding-bottom: 4px;
+            spacing: 5px;
+
+            Text {
+                height: 16px;
+                text: root.text-paper-tint-label;
+                color: ThemeTokens.text-muted;
+                font-size: 11px;
+                font-weight: 600;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+
+            HorizontalLayout {
+                spacing: 4px;
+                for tint-opt in [
+                    { idx: 0, label: root.text-paper-tint-normal, swatch: ThemeTokens.window },
+                    { idx: 1, label: root.text-paper-tint-sepia, swatch: #f4ecd8 },
+                ] : Rectangle {
+                    horizontal-stretch: 1;
+                    height: 26px;
+                    border-radius: ThemeTokens.control-radius;
+                    background: root.paper-tint == tint-opt.idx ? ThemeTokens.accent-soft
+                        : (flyout-tint-touch-1.pressed ? ThemeTokens.control-pressed
+                        : (flyout-tint-touch-1.has-hover ? ThemeTokens.control-hover : ThemeTokens.control));
+                    border-width: 1px;
+                    border-color: root.paper-tint == tint-opt.idx ? ThemeTokens.accent : ThemeTokens.stroke;
+                    animate background { duration: ThemeTokens.motion-fast; }
+                    accessible-role: button;
+                    accessible-label: tint-opt.label;
+
+                    flyout-tint-touch-1 := TouchArea {
+                        clicked => { root.request-set-paper-tint(tint-opt.idx); }
+                    }
+
+                    HorizontalLayout {
+                        padding-left: 6px;
+                        padding-right: 6px;
+                        spacing: 5px;
+                        alignment: center;
+
+                        Rectangle {
+                            width: 10px;
+                            height: 10px;
+                            y: (parent.height - self.height) / 2;
+                            border-radius: 5px;
+                            background: tint-opt.swatch;
+                            border-width: 1px;
+                            border-color: ThemeTokens.stroke;
+                        }
+
+                        Text {
+                            text: tint-opt.label;
+                            color: ThemeTokens.text;
+                            font-size: 11px;
+                            font-weight: root.paper-tint == tint-opt.idx ? 600 : 500;
+                            vertical-alignment: center;
+                            overflow: elide;
+                        }
+                    }
+                }
+            }
+
+            HorizontalLayout {
+                spacing: 4px;
+                for tint-opt in [
+                    { idx: 2, label: root.text-paper-tint-night, swatch: #111111 },
+                    { idx: 3, label: root.text-paper-tint-amber, swatch: #1a1600 },
+                ] : Rectangle {
+                    horizontal-stretch: 1;
+                    height: 26px;
+                    border-radius: ThemeTokens.control-radius;
+                    background: root.paper-tint == tint-opt.idx ? ThemeTokens.accent-soft
+                        : (flyout-tint-touch-2.pressed ? ThemeTokens.control-pressed
+                        : (flyout-tint-touch-2.has-hover ? ThemeTokens.control-hover : ThemeTokens.control));
+                    border-width: 1px;
+                    border-color: root.paper-tint == tint-opt.idx ? ThemeTokens.accent : ThemeTokens.stroke;
+                    animate background { duration: ThemeTokens.motion-fast; }
+                    accessible-role: button;
+                    accessible-label: tint-opt.label;
+
+                    flyout-tint-touch-2 := TouchArea {
+                        clicked => { root.request-set-paper-tint(tint-opt.idx); }
+                    }
+
+                    HorizontalLayout {
+                        padding-left: 6px;
+                        padding-right: 6px;
+                        spacing: 5px;
+                        alignment: center;
+
+                        Rectangle {
+                            width: 10px;
+                            height: 10px;
+                            y: (parent.height - self.height) / 2;
+                            border-radius: 5px;
+                            background: tint-opt.swatch;
+                            border-width: 1px;
+                            border-color: ThemeTokens.stroke;
+                        }
+
+                        Text {
+                            text: tint-opt.label;
+                            color: ThemeTokens.text;
+                            font-size: 11px;
+                            font-weight: root.paper-tint == tint-opt.idx ? 600 : 500;
+                            vertical-alignment: center;
+                            overflow: elide;
+                        }
+                    }
+                }
+            }
+        }
+
+        Rectangle {
+            height: 1px;
+            background: ThemeTokens.divider;
+        }
+
+        MenuItem {
+            has-icon: true;
+            icon: @image-url("../../../assets/icons/pen_20_regular.svg");
+            text: root.text-theme-customize;
+            activated => {
+                root.theme-menu-open = false;
+                root.request-open-theme-studio();
             }
         }
     }
@@ -3653,6 +4083,64 @@ export component AppWindow inherits Window {
             root.text-note-dialog-open = false;
             root.request-add-free-text(root.text-note-page-index, root.text-note-norm-x, root.text-note-norm-y, text, size, color);
         }
+    }
+
+    // Theme Studio Modal
+    if root.theme-studio-open : ThemeStudioDialog {
+        z: 970;
+        is-open <=> root.theme-studio-open;
+        custom-themes: root.custom-theme-items;
+        active-custom-theme-id: root.active-custom-theme-id;
+        theme-name <=> root.studio-theme-name;
+        theme-is-dark <=> root.studio-theme-is-dark;
+        selected-slot <=> root.studio-selected-slot;
+        slot-hexes <=> root.studio-slot-hexes;
+        slot-is-override <=> root.studio-slot-is-override;
+        slot-colors <=> root.studio-slot-colors;
+        picker-h <=> root.studio-picker-h;
+        picker-s <=> root.studio-picker-s;
+        picker-v <=> root.studio-picker-v;
+        picker-hex <=> root.studio-picker-hex;
+        contrast-note: root.studio-contrast-note;
+        status-message: root.studio-status-message;
+        text-title: root.text-studio-title;
+        text-close: root.text-close;
+        text-new-from: root.text-studio-new-from;
+        text-system: root.text-settings-system;
+        text-light: root.text-settings-light;
+        text-dark: root.text-settings-dark;
+        text-sepia: root.text-settings-sepia;
+        text-midnight: root.text-settings-midnight;
+        text-rename: root.text-studio-rename;
+        text-dark-mode: root.text-studio-dark-mode;
+        text-core-colors: root.text-studio-core-colors;
+        text-advanced-colors: root.text-studio-advanced-colors;
+        text-auto: root.text-studio-auto;
+        text-reset: root.text-studio-reset;
+        text-delete: root.text-studio-delete;
+        text-duplicate: root.text-studio-duplicate;
+        text-export-file: root.text-studio-export-file;
+        text-import-file: root.text-studio-import-file;
+        text-copy-json: root.text-studio-copy-json;
+        text-paste-json: root.text-studio-paste-json;
+        text-empty: root.text-studio-empty;
+        slot-labels: root.text-studio-slot-labels;
+        close => { root.theme-studio-open = false; }
+        select-custom-theme(id) => { root.request-select-custom-theme(id); }
+        create-from-preset(preset) => { root.request-create-custom-theme(preset); }
+        duplicate-theme(id) => { root.request-duplicate-custom-theme(id); }
+        rename-theme(id, name) => { root.request-rename-custom-theme(id, name); }
+        set-theme-dark(id, is-dark) => { root.request-set-custom-theme-dark(id, is-dark); }
+        delete-theme(id) => { root.request-delete-custom-theme(id); }
+        reset-theme(id) => { root.request-reset-custom-theme(id); }
+        select-slot(slot) => { root.request-studio-select-slot(slot); }
+        hsv-changed(h, s, v) => { root.request-studio-hsv-changed(h, s, v); }
+        hex-submitted(hex) => { root.request-studio-hex-submitted(hex); }
+        reset-slot(slot) => { root.request-studio-reset-slot(slot); }
+        export-file(id) => { root.request-export-custom-theme-file(id); }
+        import-file => { root.request-import-custom-theme-file(); }
+        copy-json(id) => { root.request-copy-custom-theme-json(id); }
+        paste-json => { root.request-paste-custom-theme-json(); }
     }
 
     // Unsaved Drawings Modal Dialog

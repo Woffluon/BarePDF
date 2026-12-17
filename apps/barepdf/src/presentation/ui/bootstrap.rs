@@ -3,7 +3,7 @@ use super::document_open::{
     should_open_welcome_document, snapshot_sessions,
 };
 use super::theme_i18n::{
-    apply_theme, language_index, normalize_viewing_mode, persist_preferences,
+    apply_active_theme, language_index, normalize_viewing_mode, persist_preferences,
     update_smartboard_scale, update_ui_strings, view_mode_index, view_mode_label,
 };
 use super::zoom_mode_index;
@@ -141,10 +141,15 @@ pub(crate) fn run() -> Result<(), AppError> {
 
     initialize_window(&runtime.window, &runtime.state.borrow());
     update_smartboard_scale(&runtime.window, None);
-    apply_theme(&runtime.window, runtime.state.borrow().preferences.theme);
+    apply_active_theme(&runtime.window, &runtime.state.borrow().preferences);
     update_ui_strings(
         &runtime.window,
         runtime.state.borrow().preferences.language.resolve(),
+    );
+    crate::presentation::models::refresh_custom_theme_models(
+        &runtime.state.borrow(),
+        &runtime.window,
+        true,
     );
     refresh_recent_files(&mut runtime.state.borrow_mut(), &runtime.window);
 

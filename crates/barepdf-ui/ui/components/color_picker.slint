@@ -1,0 +1,356 @@
+import { ThemeTokens } from "../tokens.slint";
+
+struct ColorSwatchItem {
+    hex: string,
+    col: color,
+}
+
+export component ColorPicker inherits Rectangle {
+    in-out property <float> hue: 0.0;
+    in-out property <float> saturation: 0.0;
+    in-out property <float> value: 0.9;
+    in-out property <string> hex: "#e3e5e8";
+    in property <bool> enabled: true;
+    in property <string> hex-label: "Hex";
+    in property <length> sv-height: 152px;
+
+    callback hsv-changed(float, float, float);
+    callback hex-submitted(string);
+
+    property <[ColorSwatchItem]> row-top-swatches: [
+        { hex: "#f8f9fa", col: #f8f9fa },
+        { hex: "#f4ecd8", col: #f4ecd8 },
+        { hex: "#e3e5e8", col: #e3e5e8 },
+        { hex: "#1c1c1c", col: #1c1c1c },
+        { hex: "#0f172a", col: #0f172a },
+    ];
+
+    property <[ColorSwatchItem]> row-bottom-swatches: [
+        { hex: "#f69423", col: #f69423 },
+        { hex: "#2563eb", col: #2563eb },
+        { hex: "#0f766e", col: #0f766e },
+        { hex: "#b8560b", col: #b8560b },
+        { hex: "#dc2626", col: #dc2626 },
+    ];
+
+    VerticalLayout {
+        spacing: 10px;
+
+        // 2D Saturation / Value square
+        sv-box := Rectangle {
+            height: root.sv-height;
+            border-radius: 6px;
+            clip: true;
+
+            Rectangle {
+                width: 100%;
+                height: 100%;
+                background: @linear-gradient(90deg, #ffffff 0%, Colors.hsv(root.hue, 1.0, 1.0) 100%);
+            }
+
+            Rectangle {
+                width: 100%;
+                height: 100%;
+                background: @linear-gradient(180deg, #00000000 0%, #000000ff 100%);
+            }
+
+            // Draggable SV cursor
+            Rectangle {
+                width: 14px;
+                height: 14px;
+                x: Math.max(0.0, Math.min(1.0, root.saturation)) * parent.width - self.width / 2;
+                y: (1.0 - Math.max(0.0, Math.min(1.0, root.value))) * parent.height - self.height / 2;
+                border-radius: 7px;
+                background: Colors.hsv(root.hue, root.saturation, root.value);
+                border-width: 2px;
+                border-color: #ffffff;
+                drop-shadow-blur: 3px;
+                drop-shadow-color: #00000099;
+
+                Rectangle {
+                    x: 2px;
+                    y: 2px;
+                    width: parent.width - 4px;
+                    height: parent.height - 4px;
+                    border-radius: 5px;
+                    border-width: 1px;
+                    border-color: #00000055;
+                }
+            }
+
+            // Crisp border above gradient edges
+            Rectangle {
+                width: 100%;
+                height: 100%;
+                border-radius: 6px;
+                border-width: 1px;
+                border-color: ThemeTokens.stroke;
+            }
+
+            sv-touch := TouchArea {
+                width: 100%;
+                height: 100%;
+                enabled: root.enabled;
+                mouse-cursor: root.enabled ? crosshair : default;
+                property <bool> dragging: false;
+
+                function update-sv(mx: length, my: length) {
+                    if (self.width > 0px && self.height > 0px) {
+                        let s = Math.max(0.0, Math.min(1.0, mx / self.width));
+                        let v = 1.0 - Math.max(0.0, Math.min(1.0, my / self.height));
+                        root.saturation = s;
+                        root.value = v;
+                        root.hsv-changed(root.hue, s, v);
+                    }
+                }
+
+                pointer-event(ev) => {
+                    if (!root.enabled) {
+                        return;
+                    }
+                    if (ev.button == PointerEventButton.left) {
+                        if (ev.kind == PointerEventKind.down) {
+                            self.dragging = true;
+                            self.update-sv(self.mouse-x, self.mouse-y);
+                        } else if (ev.kind == PointerEventKind.up || ev.kind == PointerEventKind.cancel) {
+                            self.dragging = false;
+                        }
+                    }
+                }
+
+                moved => {
+                    if (self.dragging && root.enabled) {
+                        self.update-sv(self.mouse-x, self.mouse-y);
+                    }
+                }
+            }
+        }
+
+        // Rainbow Hue bar (0..360)
+        hue-hit := Rectangle {
+            height: 20px;
+
+            hue-track := Rectangle {
+                y: (parent.height - self.height) / 2;
+                width: 100%;
+                height: 12px;
+                border-radius: 6px;
+                border-width: 1px;
+                border-color: ThemeTokens.stroke;
+                background: @linear-gradient(
+                    90deg,
+                    #ff0000 0%,
+                    #ffff00 16.67%,
+                    #00ff00 33.33%,
+                    #00ffff 50%,
+                    #0000ff 66.67%,
+                    #ff00ff 83.33%,
+                    #ff0000 100%
+                );
+            }
+
+            hue-thumb := Rectangle {
+                width: 16px;
+                height: 16px;
+                x: Math.max(0.0, Math.min(1.0, root.hue / 360.0)) * parent.width - self.width / 2;
+                y: (parent.height - self.height) / 2;
+                border-radius: 8px;
+                background: Colors.hsv(root.hue, 1.0, 1.0);
+                border-width: 2px;
+                border-color: #ffffff;
+                drop-shadow-blur: 3px;
+                drop-shadow-color: #00000088;
+            }
+
+            hue-touch := TouchArea {
+                width: 100%;
+                height: 100%;
+                enabled: root.enabled;
+                mouse-cursor: root.enabled ? pointer : default;
+                property <bool> dragging: false;
+
+                function update-hue(mx: length) {
+                    if (self.width > 0px) {
+                        let h = Math.max(0.0, Math.min(360.0, (mx / self.width) * 360.0));
+                        root.hue = h;
+                        root.hsv-changed(h, root.saturation, root.value);
+                    }
+                }
+
+                pointer-event(ev) => {
+                    if (!root.enabled) {
+                        return;
+                    }
+                    if (ev.button == PointerEventButton.left) {
+                        if (ev.kind == PointerEventKind.down) {
+                            self.dragging = true;
+                            self.update-hue(self.mouse-x);
+                        } else if (ev.kind == PointerEventKind.up || ev.kind == PointerEventKind.cancel) {
+                            self.dragging = false;
+                        }
+                    }
+                }
+
+                moved => {
+                    if (self.dragging && root.enabled) {
+                        self.update-hue(self.mouse-x);
+                    }
+                }
+            }
+        }
+
+        // Large live color preview + #RRGGBB Hex input
+        HorizontalLayout {
+            height: 32px;
+            spacing: 8px;
+
+            Rectangle {
+                width: 40px;
+                height: 32px;
+                border-radius: ThemeTokens.control-radius;
+                background: Colors.hsv(root.hue, root.saturation, root.value);
+                border-width: 1px;
+                border-color: ThemeTokens.stroke;
+            }
+
+            Rectangle {
+                horizontal-stretch: 1;
+                height: 32px;
+                border-radius: ThemeTokens.control-radius;
+                background: ThemeTokens.control;
+                border-width: hex-input.has-focus ? ThemeTokens.focus-width : 1px;
+                border-color: hex-input.has-focus ? ThemeTokens.focus : ThemeTokens.stroke;
+                animate border-color { duration: ThemeTokens.motion-fast; }
+
+                HorizontalLayout {
+                    padding-left: 8px;
+                    padding-right: 8px;
+
+                    hex-input := TextInput {
+                        enabled: root.enabled;
+                        read-only: !root.enabled;
+                        text <=> root.hex;
+                        color: root.enabled ? ThemeTokens.text : ThemeTokens.text-muted;
+                        selection-background-color: ThemeTokens.accent-soft;
+                        selection-foreground-color: ThemeTokens.text;
+                        font-size: 12px;
+                        font-weight: 500;
+                        vertical-alignment: center;
+                        single-line: true;
+                        accessible-label: root.hex-label;
+
+                        property <bool> dirty: false;
+                        property <string> before-edit: "";
+
+                        edited => {
+                            self.dirty = true;
+                        }
+
+                        accepted => {
+                            self.dirty = false;
+                            root.hex-submitted(self.text);
+                        }
+
+                        changed has-focus => {
+                            if (self.has-focus) {
+                                self.dirty = false;
+                                self.before-edit = self.text;
+                                self.select-all();
+                            } else if (self.dirty) {
+                                self.dirty = false;
+                                root.hex-submitted(self.text);
+                            }
+                        }
+
+                        key-pressed(event) => {
+                            if (event.text == "\u{001b}" || event.text == Key.Escape) {
+                                self.text = self.before-edit;
+                                self.dirty = false;
+                                self.clear-selection();
+                                return accept;
+                            }
+                            if (event.modifiers.control && (event.text == "V" || event.text == "v" || event.text == "\u{0016}")) {
+                                self.paste();
+                                self.dirty = true;
+                                return accept;
+                            }
+                            if (event.modifiers.control && (event.text == "A" || event.text == "a" || event.text == "\u{0001}")) {
+                                self.select-all();
+                                return accept;
+                            }
+                            if (event.modifiers.control && (event.text == "C" || event.text == "c" || event.text == "\u{0003}")) {
+                                self.copy();
+                                return accept;
+                            }
+                            if (event.modifiers.control && (event.text == "X" || event.text == "x" || event.text == "\u{0018}")) {
+                                self.cut();
+                                self.dirty = true;
+                                return accept;
+                            }
+                            return reject;
+                        }
+                    }
+                }
+            }
+        }
+
+        // 10 curated quick swatches (2 rows x 5)
+        VerticalLayout {
+            spacing: 6px;
+
+            HorizontalLayout {
+                spacing: 6px;
+                for swatch in root.row-top-swatches : Rectangle {
+                    horizontal-stretch: 1;
+                    height: 22px;
+                    border-radius: ThemeTokens.control-radius;
+                    background: swatch.col;
+                    border-width: root.hex == swatch.hex ? 2px : 1px;
+                    border-color: root.hex == swatch.hex ? ThemeTokens.accent : ThemeTokens.stroke;
+                    accessible-role: button;
+                    accessible-label: swatch.hex;
+
+                    TouchArea {
+                        enabled: root.enabled;
+                        mouse-cursor: root.enabled ? pointer : default;
+                        clicked => {
+                            let hsv = swatch.col.to-hsv();
+                            root.hue = hsv.hue;
+                            root.saturation = hsv.saturation;
+                            root.value = hsv.value;
+                            root.hex = swatch.hex;
+                            root.hex-submitted(swatch.hex);
+                        }
+                    }
+                }
+            }
+
+            HorizontalLayout {
+                spacing: 6px;
+                for swatch in root.row-bottom-swatches : Rectangle {
+                    horizontal-stretch: 1;
+                    height: 22px;
+                    border-radius: ThemeTokens.control-radius;
+                    background: swatch.col;
+                    border-width: root.hex == swatch.hex ? 2px : 1px;
+                    border-color: root.hex == swatch.hex ? ThemeTokens.accent : ThemeTokens.stroke;
+                    accessible-role: button;
+                    accessible-label: swatch.hex;
+
+                    TouchArea {
+                        enabled: root.enabled;
+                        mouse-cursor: root.enabled ? pointer : default;
+                        clicked => {
+                            let hsv = swatch.col.to-hsv();
+                            root.hue = hsv.hue;
+                            root.saturation = hsv.saturation;
+                            root.value = hsv.value;
+                            root.hex = swatch.hex;
+                            root.hex-submitted(swatch.hex);
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

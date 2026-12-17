@@ -6,7 +6,9 @@ use super::render_dispatch::{
     presentation_render_size, run_generation_refreshes, thumbnail_render_window,
     trim_caches_to_window, user_is_scrolling,
 };
-use super::theme_i18n::{opened_document_status, theme_index, update_smartboard_scale};
+use super::theme_i18n::{
+    apply_theme, opened_document_status, theme_index, update_smartboard_scale,
+};
 use super::viewport_layout::{update_viewport_from_sample, ViewportSample};
 use super::*;
 use crate::application::DocumentController;
@@ -1371,5 +1373,69 @@ fn process_view_changes_tracks_tool_scroll_and_crop_preview_avoids_page_cache() 
         );
 
         let _ = scheduler.shutdown();
+    });
+}
+
+#[test]
+fn apply_active_theme_and_custom_models_sync_tokens_and_studio_slots() {
+    use barepdf_core::CustomThemeProfile;
+    use slint::Model;
+
+    crate::presentation::test_support::run_on_ui_thread(|| {
+        let window = AppWindow::new().expect("slint app window");
+        let mut custom =
+            CustomThemeProfile::from_preset(ThemeMode::Midnight, "custom-nord", "Nord");
+        assert!(custom.set_slot_hex(0, "#101820"));
+        assert!(custom.set_slot_hex(8, "#0c1218"));
+
+        let mut prefs = UserPreferences {
+            theme: ThemeMode::Dark,
+            custom_themes: vec![custom],
+            active_custom_theme_id: Some("custom-nord".into()),
+            ..UserPreferences::default()
+        };
+
+        apply_active_theme(&window, &prefs);
+        let tokens = window.global::<ThemeTokens>();
+        assert!(tokens.get_custom_active());
+        assert!(tokens.get_custom_is_dark());
+        assert_eq!(window.get_active_custom_theme_id().as_str(), "custom-nord");
+        assert_eq!(
+            tokens.get_custom_canvas(),
+            slint::Color::from_argb_u8(255, 0x10, 0x18, 0x20)
+        );
+        assert_eq!(
+            tokens.get_custom_window(),
+            slint::Color::from_argb_u8(255, 0x0c, 0x12, 0x18)
+        );
+
+        let app = AppState::new(prefs.clone());
+        crate::presentation::models::refresh_custom_theme_models(&app, &window, true);
+        assert_eq!(window.get_custom_theme_items().row_count(), 1);
+        assert!(
+            window
+                .get_custom_theme_items()
+                .row_data(0)
+                .unwrap()
+                .is_active
+        );
+        assert_eq!(window.get_studio_theme_name().as_str(), "Nord");
+        assert_eq!(window.get_studio_slot_hexes().row_count(), 16);
+        assert_eq!(
+            window.get_studio_slot_hexes().row_data(0).unwrap().as_str(),
+            "#101820"
+        );
+        assert!(window.get_studio_slot_is_override().row_data(8).unwrap());
+        assert!(!window.get_studio_slot_is_override().row_data(9).unwrap());
+
+        update_ui_strings(&window, ResolvedLanguage::English);
+        assert_eq!(window.get_text_studio_slot_labels().row_count(), 16);
+        assert_eq!(window.get_text_paper_tint_label().as_str(), "Paper Tint");
+
+        prefs.active_custom_theme_id = None;
+        apply_active_theme(&window, &prefs);
+        assert!(!window.global::<ThemeTokens>().get_custom_active());
+        assert_eq!(window.get_active_custom_theme_id().as_str(), "");
+        assert_eq!(window.get_current_theme(), 2);
     });
 }

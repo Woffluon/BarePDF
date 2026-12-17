@@ -68,3 +68,13 @@ export struct ToolLogItem {
     level: int, // 0: Info, 1: Success, 2: Warning, 3: Error
     message: string,
 }
+
+export struct CustomThemeItem {
+    id: string,
+    name: string,
+    is_dark: bool,
+    is_active: bool,
+    canvas_color: color,
+    toolbar_color: color,
+    accent_color: color,
+}

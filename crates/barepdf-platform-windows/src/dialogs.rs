@@ -58,4 +58,19 @@ impl WindowsFileDialogs {
             .add_filter("Image", &["png", "jpg", "jpeg"])
             .pick_file()
     }
+
+    #[must_use]
+    pub fn pick_json_file(&self) -> Option<PathBuf> {
+        FileDialog::new()
+            .add_filter("BarePDF Theme JSON", &["json"])
+            .pick_file()
+    }
+
+    #[must_use]
+    pub fn save_json_file(&self, default_name: &str) -> Option<PathBuf> {
+        FileDialog::new()
+            .add_filter("BarePDF Theme JSON", &["json"])
+            .set_file_name(default_name)
+            .save_file()
+    }
 }

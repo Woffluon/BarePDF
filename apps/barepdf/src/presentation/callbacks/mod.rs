@@ -3,6 +3,7 @@ mod features;
 mod navigation;
 mod print;
 mod tabs;
+mod themes;
 mod tools;
 
 #[cfg(test)]
@@ -25,10 +26,10 @@ use barepdf_ui::AppWindow;
 use slint::{ComponentHandle, SharedString};
 use std::path::{Path, PathBuf};
 
-use super::models::refresh_thumbnail_model;
+use super::models::{refresh_custom_theme_models, refresh_thumbnail_model};
 use super::ui::{
-    apply_theme, begin_open, parse_drop_paths, persist_preferences, show_banner, theme_from_index,
-    update_ui_strings, view_mode_label, CallbackWiringContext,
+    begin_open, parse_drop_paths, persist_preferences, show_banner, update_ui_strings,
+    view_mode_label, CallbackWiringContext,
 };
 use super::update_ui::{queue_update_check, render_update_ui};
 
@@ -79,10 +80,11 @@ pub(super) fn wire_callbacks(ctx: CallbackWiringContext<'_>) {
     navigation::connect_navigation_callbacks(window, state, scheduler);
     navigation::connect_zoom_callbacks(window, state, scheduler);
     navigation::connect_view_callbacks(window, state, scheduler);
-    navigation::connect_selection_callbacks(window, state, scheduler, clipboard);
+    navigation::connect_selection_callbacks(window, state, scheduler, clipboard.clone());
     tabs::connect_tab_callbacks(window, state, scheduler);
     print::connect_print_callbacks(window, state, scheduler, print_controller);
     tools::connect_tools_callbacks(window, state, scheduler, dialogs.clone());
+    themes::connect_theme_callbacks(window, state, preferences_path, dialogs.clone(), clipboard);
     features::connect_niche_feature_callbacks(window, state, scheduler, preferences_path);
     drawing::connect_annotation_and_signature_callbacks(window, state, scheduler, dialogs);
     super::window_chrome::connect_window_chrome_callbacks(window);
@@ -163,25 +165,12 @@ pub(super) fn wire_callbacks(ctx: CallbackWiringContext<'_>) {
                 window.get_command_palette_query().as_str(),
             );
             refresh_thumbnail_model(&mut app, &window);
+            refresh_custom_theme_models(&app, &window, false);
             if !window.get_tools_running_in_background()
                 && window.get_tools_background_output_path().is_empty()
             {
                 render_update_ui(&window, &app);
             }
-        }
-    });
-
-    let weak = window.as_weak();
-    let state_theme = state.clone();
-    let preferences_path_theme = preferences_path.to_path_buf();
-    window.on_request_change_theme(move |index| {
-        let theme = theme_from_index(index);
-        let mut app = state_theme.borrow_mut();
-        app.preferences.theme = theme;
-        let window = weak.upgrade();
-        persist_preferences(&app.preferences, &preferences_path_theme, window.as_ref());
-        if let Some(window) = window {
-            apply_theme(&window, theme);
         }
     });
 

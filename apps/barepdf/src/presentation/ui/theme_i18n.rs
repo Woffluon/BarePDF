@@ -7,9 +7,44 @@ use std::path::{Path, PathBuf};
 
 pub(crate) fn apply_theme(window: &AppWindow, theme: ThemeMode) {
     window.set_current_theme(theme_index(theme));
-    window
-        .global::<ThemeTokens>()
-        .set_theme_mode(theme_index(theme));
+    window.set_active_custom_theme_id(SharedString::default());
+    let tokens = window.global::<ThemeTokens>();
+    tokens.set_custom_active(false);
+    tokens.set_theme_mode(theme_index(theme));
+}
+
+fn color_from_rgb(rgb: (u8, u8, u8)) -> slint::Color {
+    slint::Color::from_argb_u8(255, rgb.0, rgb.1, rgb.2)
+}
+
+pub(crate) fn apply_active_theme(window: &AppWindow, preferences: &UserPreferences) {
+    if let Some(profile) = preferences.active_custom_theme() {
+        window.set_current_theme(theme_index(preferences.theme));
+        window.set_active_custom_theme_id(SharedString::from(profile.id.as_str()));
+        let tokens = window.global::<ThemeTokens>();
+        tokens.set_theme_mode(theme_index(preferences.theme));
+        tokens.set_custom_is_dark(profile.is_dark);
+        tokens.set_custom_canvas(color_from_rgb(profile.resolved_slot_rgb(0)));
+        tokens.set_custom_toolbar(color_from_rgb(profile.resolved_slot_rgb(1)));
+        tokens.set_custom_sidebar(color_from_rgb(profile.resolved_slot_rgb(2)));
+        tokens.set_custom_layer(color_from_rgb(profile.resolved_slot_rgb(3)));
+        tokens.set_custom_accent(color_from_rgb(profile.resolved_slot_rgb(4)));
+        tokens.set_custom_accent_content(color_from_rgb(profile.resolved_accent_content_rgb()));
+        tokens.set_custom_text(color_from_rgb(profile.resolved_slot_rgb(5)));
+        tokens.set_custom_text_muted(color_from_rgb(profile.resolved_slot_rgb(6)));
+        tokens.set_custom_stroke(color_from_rgb(profile.resolved_slot_rgb(7)));
+        tokens.set_custom_window(color_from_rgb(profile.resolved_slot_rgb(8)));
+        tokens.set_custom_layer_elevated(color_from_rgb(profile.resolved_slot_rgb(9)));
+        tokens.set_custom_control(color_from_rgb(profile.resolved_slot_rgb(10)));
+        tokens.set_custom_divider(color_from_rgb(profile.resolved_slot_rgb(11)));
+        tokens.set_custom_info(color_from_rgb(profile.resolved_slot_rgb(12)));
+        tokens.set_custom_success(color_from_rgb(profile.resolved_slot_rgb(13)));
+        tokens.set_custom_warning(color_from_rgb(profile.resolved_slot_rgb(14)));
+        tokens.set_custom_danger(color_from_rgb(profile.resolved_slot_rgb(15)));
+        tokens.set_custom_active(true);
+    } else {
+        apply_theme(window, preferences.theme);
+    }
 }
 
 pub(crate) fn show_banner(window: &AppWindow, message: impl Into<SharedString>, can_retry: bool) {
@@ -391,6 +426,55 @@ pub(crate) fn update_ui_strings(window: &AppWindow, language: ResolvedLanguage) 
         set_text_tools_merge_dragged_hint,
         "tools.merge.dragged_hint"
     );
+    set_text!(set_text_paper_tint_label, "paper_tint.label");
+    set_text!(set_text_paper_tint_normal, "paper_tint.normal");
+    set_text!(set_text_paper_tint_sepia, "paper_tint.sepia");
+    set_text!(set_text_paper_tint_night, "paper_tint.night");
+    set_text!(set_text_paper_tint_amber, "paper_tint.amber");
+    set_text!(set_text_theme_customize, "theme.customize");
+    set_text!(set_text_custom_themes_title, "theme.custom_title");
+    set_text!(set_text_studio_title, "theme.studio.title");
+    set_text!(set_text_studio_new_from, "theme.studio.new_from");
+    set_text!(set_text_studio_rename, "theme.studio.rename");
+    set_text!(set_text_studio_dark_mode, "theme.studio.dark_mode");
+    set_text!(set_text_studio_core_colors, "theme.studio.core_colors");
+    set_text!(
+        set_text_studio_advanced_colors,
+        "theme.studio.advanced_colors"
+    );
+    set_text!(set_text_studio_auto, "theme.studio.auto");
+    set_text!(set_text_studio_reset, "theme.studio.reset");
+    set_text!(set_text_studio_delete, "theme.studio.delete");
+    set_text!(set_text_studio_duplicate, "theme.studio.duplicate");
+    set_text!(set_text_studio_export_file, "theme.studio.export_file");
+    set_text!(set_text_studio_import_file, "theme.studio.import_file");
+    set_text!(set_text_studio_copy_json, "theme.studio.copy_json");
+    set_text!(set_text_studio_paste_json, "theme.studio.paste_json");
+    set_text!(set_text_studio_empty, "theme.studio.empty");
+
+    let slot_keys = [
+        "theme.slot.canvas",
+        "theme.slot.toolbar",
+        "theme.slot.sidebar",
+        "theme.slot.layer",
+        "theme.slot.accent",
+        "theme.slot.text",
+        "theme.slot.text_muted",
+        "theme.slot.stroke",
+        "theme.slot.window",
+        "theme.slot.layer_elevated",
+        "theme.slot.control",
+        "theme.slot.divider",
+        "theme.slot.info",
+        "theme.slot.success",
+        "theme.slot.warning",
+        "theme.slot.danger",
+    ];
+    let slot_labels: Vec<SharedString> = slot_keys
+        .iter()
+        .map(|key| SharedString::from(barepdf_i18n::t(language, key)))
+        .collect();
+    window.set_text_studio_slot_labels(slint::ModelRc::new(slint::VecModel::from(slot_labels)));
 }
 
 pub fn update_smartboard_scale(window: &AppWindow, manual_scale: Option<f32>) {

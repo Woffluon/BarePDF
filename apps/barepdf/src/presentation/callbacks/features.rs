@@ -470,13 +470,16 @@ pub(super) fn connect_niche_feature_callbacks(
     let weak = window.as_weak();
     let state_tint = state.clone();
     let scheduler_tint = scheduler.clone();
+    let preferences_path_tint = preferences_path.to_path_buf();
     window.on_request_set_paper_tint(move |tint| {
         let Some(window) = weak.upgrade() else {
             return;
         };
+        let clamped_tint = tint.clamp(0, 3);
         let mut app = state_tint.borrow_mut();
-        app.preferences.paper_tint = tint as u8;
-        window.set_paper_tint(tint);
+        app.preferences.paper_tint = u8::try_from(clamped_tint).unwrap_or(0);
+        window.set_paper_tint(clamped_tint);
+        persist_preferences(&app.preferences, &preferences_path_tint, Some(&window));
         invalidate_layout_and_render(&mut app, &scheduler_tint, &window, false);
     });
 
@@ -732,6 +735,44 @@ mod tests {
             assert!(window.get_current_page_bookmarked());
             window.invoke_request_toggle_bookmark();
             assert!(!window.get_current_page_bookmarked());
+
+            let _ = scheduler.shutdown();
+        });
+    }
+
+    #[test]
+    fn paper_tint_callback_clamps_and_persists_to_preferences_file() {
+        crate::presentation::test_support::run_on_ui_thread(|| {
+            let dir = tempfile::tempdir().expect("temp dir");
+            let prefs_path = dir.path().join("prefs.json");
+            let state = Rc::new(RefCell::new(AppState::new(UserPreferences::default())));
+            let window = AppWindow::new().expect("headless AppWindow constructs");
+            let scheduler = Rc::new(RenderScheduler::spawn(
+                MockBackend,
+                barepdf_core::MemoryBudget::new(1024 * 1024),
+            ));
+
+            connect_niche_feature_callbacks(&window, &state, &scheduler, &prefs_path);
+
+            window.invoke_request_set_paper_tint(2);
+            assert_eq!(state.borrow().preferences.paper_tint, 2);
+            assert_eq!(window.get_paper_tint(), 2);
+
+            window.invoke_request_set_paper_tint(99);
+            assert_eq!(state.borrow().preferences.paper_tint, 3);
+            assert_eq!(window.get_paper_tint(), 3);
+
+            let mut loaded = None;
+            for _ in 0..100 {
+                if let Ok(prefs) = try_load_from_file(&prefs_path) {
+                    if prefs.paper_tint == 3 {
+                        loaded = Some(prefs);
+                        break;
+                    }
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            assert_eq!(loaded.expect("persisted prefs").paper_tint, 3);
 
             let _ = scheduler.shutdown();
         });

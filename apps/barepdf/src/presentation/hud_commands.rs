@@ -303,11 +303,16 @@ pub fn execute_hud_action(
         }
         HudAction::SetTheme(theme) => {
             app.preferences.theme = theme;
-            crate::presentation::ui::apply_theme(window, theme);
+            app.preferences.active_custom_theme_id = None;
+            app.preferences.paper_tint = 0;
+            window.set_paper_tint(0);
+            crate::presentation::ui::apply_active_theme(window, &app.preferences);
+            crate::presentation::models::refresh_custom_theme_models(app, window, true);
         }
         HudAction::SetPaperTint(tint) => {
-            app.preferences.paper_tint = tint;
-            window.set_paper_tint(i32::from(tint));
+            let clamped = tint.min(3);
+            app.preferences.paper_tint = clamped;
+            window.set_paper_tint(i32::from(clamped));
             invalidate_layout_and_render(app, scheduler, window, false);
         }
         HudAction::RequestPrint => {}
@@ -376,6 +381,7 @@ pub fn handle_hud_query(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use slint::ComponentHandle;
     use std::cell::RefCell;
     use std::rc::Rc;
     use std::sync::atomic::{AtomicBool, Ordering};
@@ -500,8 +506,8 @@ mod tests {
     }
 
     #[test]
-    fn parse_and_execute_hud_theme_commands_preserve_paper_tint() {
-        use barepdf_core::ThemeMode;
+    fn parse_and_execute_hud_theme_commands_reset_paper_tint() {
+        use barepdf_core::{CustomThemeProfile, ThemeMode};
 
         for (query, expected) in [
             ("theme_system", HudAction::SetTheme(ThemeMode::System)),
@@ -543,6 +549,12 @@ mod tests {
         crate::presentation::test_support::run_on_ui_thread(|| {
             let mut app = AppState::new(barepdf_core::UserPreferences {
                 paper_tint: 2,
+                custom_themes: vec![CustomThemeProfile::from_preset(
+                    ThemeMode::Dark,
+                    "custom-dark",
+                    "Custom Dark",
+                )],
+                active_custom_theme_id: Some("custom-dark".into()),
                 ..Default::default()
             });
             let engine =
@@ -550,18 +562,27 @@ mod tests {
             let scheduler =
                 RenderScheduler::spawn(engine, barepdf_core::MemoryBudget::new(1024 * 1024));
             let window = AppWindow::new().expect("slint app window");
+            window.set_paper_tint(2);
 
             let action = execute_hud_command(&mut app, &scheduler, &window, "theme_sepia");
             assert_eq!(action, HudAction::SetTheme(ThemeMode::Sepia));
             assert_eq!(app.preferences.theme, ThemeMode::Sepia);
             assert_eq!(window.get_current_theme(), 3);
-            assert_eq!(app.preferences.paper_tint, 2);
+            assert_eq!(app.preferences.paper_tint, 0);
+            assert_eq!(window.get_paper_tint(), 0);
+            assert_eq!(app.preferences.active_custom_theme_id, None);
+            assert!(!window
+                .global::<barepdf_ui::ThemeTokens>()
+                .get_custom_active());
 
+            app.preferences.paper_tint = 3;
+            window.set_paper_tint(3);
             let action = execute_hud_command(&mut app, &scheduler, &window, "theme_midnight");
             assert_eq!(action, HudAction::SetTheme(ThemeMode::Midnight));
             assert_eq!(app.preferences.theme, ThemeMode::Midnight);
             assert_eq!(window.get_current_theme(), 4);
-            assert_eq!(app.preferences.paper_tint, 2);
+            assert_eq!(app.preferences.paper_tint, 0);
+            assert_eq!(window.get_paper_tint(), 0);
 
             let _ = scheduler.shutdown();
         });
