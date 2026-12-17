@@ -1,2 +1,9 @@
 [profile.default]
 test-threads = 4
+
+[test-groups.slint-ui]
+max-threads = 1
+
+[[profile.default.overrides]]
+filter = "package(barepdf-ui) | (package(barepdf) & test(/presentation::/))"
+test-group = "slint-ui"
