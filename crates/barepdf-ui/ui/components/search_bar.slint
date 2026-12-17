@@ -61,11 +61,22 @@ export component SearchBar inherits Rectangle {
             }
         }
 
-        if root.match_counter != "" : Text {
-            text: root.match_counter;
-            color: root.has_matches ? ThemeTokens.text-muted : ThemeTokens.danger;
-            font-size: 12px;
-            vertical-alignment: center;
+        if root.match_counter != "" : Rectangle {
+            height: 24px;
+            y: (parent.height - self.height) / 2;
+            border-radius: ThemeTokens.control-radius;
+            background: root.has_matches ? ThemeTokens.info-soft : ThemeTokens.danger-soft;
+            HorizontalLayout {
+                padding-left: 6px;
+                padding-right: 6px;
+                Text {
+                    text: root.match_counter;
+                    color: root.has_matches ? ThemeTokens.info : ThemeTokens.danger;
+                    font-size: 12px;
+                    font-weight: 500;
+                    vertical-alignment: center;
+                }
+            }
         }
 
         HorizontalLayout {

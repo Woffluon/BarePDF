@@ -12,11 +12,11 @@ export component TextButton inherits Rectangle {
     min-width: root.compact ? 44px : 52px;
     border-radius: ThemeTokens.control-radius;
     background: !root.enabled ? #00000000
-        : root.primary ? (touch.pressed ? #df7d13 : (touch.has-hover ? ThemeTokens.accent-hover : ThemeTokens.accent))
-        : root.active ? ThemeTokens.selection
+        : root.primary ? (touch.pressed ? ThemeTokens.accent-pressed : (touch.has-hover ? ThemeTokens.accent-hover : ThemeTokens.accent))
+        : root.active ? (touch.pressed ? ThemeTokens.control-pressed : (touch.has-hover ? ThemeTokens.selection : ThemeTokens.accent-soft))
         : (touch.pressed ? ThemeTokens.control-pressed : (touch.has-hover ? ThemeTokens.control-hover : ThemeTokens.control));
     border-width: root.enabled ? 1px : 0px;
-    border-color: root.primary ? #d87912 : (root.active ? ThemeTokens.accent : ThemeTokens.stroke);
+    border-color: root.primary ? ThemeTokens.accent-pressed : (root.active ? ThemeTokens.accent-border : ThemeTokens.stroke);
     accessible-role: button;
     accessible-label: root.text;
     accessible-enabled: root.enabled;

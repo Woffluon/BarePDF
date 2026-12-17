@@ -807,6 +807,31 @@ pub(crate) fn refresh_tab_model(app: &AppState, window: &AppWindow) {
     window.set_tab_items(ModelRc::new(VecModel::from(items)));
 }
 
+pub(crate) fn is_current_page_bookmarked(app: &AppState) -> bool {
+    let Some(page) = barepdf_core::types::PageIndex::checked_new(app.current_page) else {
+        return false;
+    };
+    let Some(path) = app
+        .application
+        .tabs
+        .active()
+        .and_then(|tab| tab.path.as_ref())
+    else {
+        return false;
+    };
+    app.preferences
+        .open_tabs
+        .iter()
+        .find(|session| &session.path == path)
+        .is_some_and(|session| {
+            crate::application::bookmark_controller::is_bookmarked(&session.bookmarks, page)
+        })
+}
+
+pub(crate) fn sync_current_page_bookmarked(app: &AppState, window: &AppWindow) {
+    window.set_current_page_bookmarked(is_current_page_bookmarked(app));
+}
+
 pub(crate) fn refresh_bookmark_model(app: &AppState, window: &AppWindow) {
     use barepdf_ui::BookmarkItem;
     let model = VecModel::default();
@@ -828,6 +853,7 @@ pub(crate) fn refresh_bookmark_model(app: &AppState, window: &AppWindow) {
     }
 
     window.set_bookmark_items(ModelRc::new(model));
+    sync_current_page_bookmarked(app, window);
 }
 
 pub(crate) fn refresh_thumbnail_row(app: &mut AppState, window: &AppWindow, index: u32) {

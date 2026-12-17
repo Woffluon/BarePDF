@@ -66,8 +66,8 @@ export component TextAnnotationDialog inherits Rectangle {
                     spacing: 6px;
                     Text {
                         text: "Text Content";
-                        font-size: 11px;
-                        font-weight: 500;
+                        font-size: 11.5px;
+                        font-weight: 600;
                         color: ThemeTokens.text-muted;
                     }
                     input-field := LineEdit {
@@ -93,8 +93,8 @@ export component TextAnnotationDialog inherits Rectangle {
                         spacing: 6px;
                         Text {
                             text: "Font Size";
-                            font-size: 11px;
-                            font-weight: 500;
+                            font-size: 11.5px;
+                            font-weight: 600;
                             color: ThemeTokens.text-muted;
                         }
                         HorizontalLayout {
@@ -131,8 +131,8 @@ export component TextAnnotationDialog inherits Rectangle {
                         spacing: 6px;
                         Text {
                             text: "Color";
-                            font-size: 11px;
-                            font-weight: 500;
+                            font-size: 11.5px;
+                            font-weight: 600;
                             color: ThemeTokens.text-muted;
                         }
                         HorizontalLayout {
@@ -141,10 +141,13 @@ export component TextAnnotationDialog inherits Rectangle {
                                 width: 28px;
                                 height: 28px;
                                 border-radius: ThemeTokens.control-radius;
-                                background: root.color-index == cidx ? ThemeTokens.selection : #00000000;
-                                border-width: root.color-index == cidx ? 1px : 0px;
-                                border-color: ThemeTokens.accent;
+                                background: root.color-index == cidx ? ThemeTokens.accent-soft
+                                    : (swatch-touch.has-hover ? ThemeTokens.control-hover : transparent);
+                                border-width: root.color-index == cidx ? 1.5px : 0px;
+                                border-color: ThemeTokens.accent-border;
+                                animate background { duration: ThemeTokens.motion-fast; }
                                 accessible-role: button;
+                                accessible-checked: root.color-index == cidx;
 
                                 Rectangle {
                                     width: 18px;
@@ -157,7 +160,8 @@ export component TextAnnotationDialog inherits Rectangle {
                                     border-color: ThemeTokens.stroke;
                                 }
 
-                                TouchArea {
+                                swatch-touch := TouchArea {
+                                    mouse-cursor: pointer;
                                     clicked => { root.color-index = cidx; }
                                 }
                             }

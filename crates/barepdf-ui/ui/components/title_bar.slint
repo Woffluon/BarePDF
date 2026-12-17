@@ -18,7 +18,7 @@ export component TitleBar inherits Rectangle {
     callback close-window();
 
     height: ThemeTokens.bar-height;
-    background: ThemeTokens.window;
+    background: ThemeTokens.toolbar;
 
     caption-touch := TouchArea {
         width: parent.width;
@@ -204,7 +204,7 @@ export component TitleBar inherits Rectangle {
                     border-width: 1px;
                     border-color: ThemeTokens.text;
                     background: max-touch.pressed ? ThemeTokens.control-pressed
-                        : (max-touch.has-hover ? ThemeTokens.control-hover : ThemeTokens.window);
+                        : (max-touch.has-hover ? ThemeTokens.control-hover : ThemeTokens.toolbar);
                 }
             }
         }
@@ -213,7 +213,7 @@ export component TitleBar inherits Rectangle {
         close-btn := Rectangle {
             width: 46px;
             height: 40px;
-            background: close-touch.pressed ? #b22518
+            background: close-touch.pressed ? ThemeTokens.caption-close-hover.darker(0.12)
                 : (close-touch.has-hover ? ThemeTokens.caption-close-hover : #00000000);
             accessible-role: button;
             accessible-label: root.text-close;

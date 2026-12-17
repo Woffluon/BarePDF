@@ -37,6 +37,8 @@ export component PreferencesDialog inherits Rectangle {
                 TextButton { text: "System"; active: root.current-theme == 0; clicked => { root.change-theme(0); } }
                 TextButton { text: "Light"; active: root.current-theme == 1; clicked => { root.change-theme(1); } }
                 TextButton { text: "Dark"; active: root.current-theme == 2; clicked => { root.change-theme(2); } }
+                TextButton { text: "Sepia"; active: root.current-theme == 3; clicked => { root.change-theme(3); } }
+                TextButton { text: "Midnight"; active: root.current-theme == 4; clicked => { root.change-theme(4); } }
             }
         }
 

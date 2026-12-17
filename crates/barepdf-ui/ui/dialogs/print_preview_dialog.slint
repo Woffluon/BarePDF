@@ -87,13 +87,14 @@ export component PrintPreviewDialog inherits Rectangle {
         Rectangle {
             width: 100%;
             height: 100%;
-            background: ThemeTokens.layer;
+            background: ThemeTokens.layer-elevated;
             border-radius: ThemeTokens.overlay-radius;
             border-width: 1px;
             border-color: ThemeTokens.stroke;
             drop-shadow-blur: ThemeTokens.overlay-shadow-blur;
             drop-shadow-offset-y: ThemeTokens.overlay-shadow-offset-y;
             drop-shadow-color: ThemeTokens.overlay-shadow;
+            clip: true;
             accessible-role: groupbox;
             accessible-label: root.text-title;
 
@@ -105,6 +106,7 @@ export component PrintPreviewDialog inherits Rectangle {
                 // Standardized 44px Header
                 Rectangle {
                     height: 44px;
+                    background: ThemeTokens.toolbar;
 
                     HorizontalLayout {
                         padding-left: 16px;
@@ -126,12 +128,13 @@ export component PrintPreviewDialog inherits Rectangle {
                             y: (parent.height - self.height) / 2;
                             border-radius: ThemeTokens.control-radius;
                             background: close-touch.pressed ? ThemeTokens.control-pressed
-                                : (close-touch.has-hover ? ThemeTokens.control-hover : #00000000);
+                                : (close-touch.has-hover ? ThemeTokens.control-hover : transparent);
                             animate background { duration: ThemeTokens.motion-fast; }
                             accessible-role: button;
                             accessible-label: root.text-cancel-tooltip != "" ? root.text-cancel-tooltip : "Kapat";
 
                             close-touch := TouchArea {
+                                mouse-cursor: pointer;
                                 clicked => { root.cancel(); }
                             }
 
@@ -139,7 +142,9 @@ export component PrintPreviewDialog inherits Rectangle {
                                 source: @image-url("../../../../assets/icons/dismiss_20_regular.svg");
                                 width: 16px;
                                 height: 16px;
-                                colorize: ThemeTokens.text;
+                                x: (parent.width - self.width) / 2;
+                                y: (parent.height - self.height) / 2;
+                                colorize: ThemeTokens.text-muted;
                                 image-fit: contain;
                             }
                         }
@@ -465,7 +470,7 @@ export component PrintPreviewDialog inherits Rectangle {
 
                                     Rectangle {
                                         height: 26px;
-                                        background: ThemeTokens.control;
+                                        background: ThemeTokens.layer-elevated;
                                         border-radius: 13px;
                                         border-width: 1px;
                                         border-color: ThemeTokens.stroke;
@@ -575,7 +580,9 @@ export component PrintPreviewDialog inherits Rectangle {
                                             for printer-name[idx] in root.printers : Rectangle {
                                                 height: 30px;
                                                 border-radius: ThemeTokens.control-radius;
-                                                background: root.selected-printer == idx ? ThemeTokens.selection : (p-touch.has-hover ? ThemeTokens.control-hover : #00000000);
+                                                background: root.selected-printer == idx ? ThemeTokens.accent-soft : (p-touch.has-hover ? ThemeTokens.control-hover : transparent);
+                                                border-width: root.selected-printer == idx ? 1px : 0px;
+                                                border-color: ThemeTokens.accent-border;
                                                 animate background { duration: ThemeTokens.motion-fast; }
 
                                                 p-touch := TouchArea {
@@ -699,7 +706,7 @@ export component PrintPreviewDialog inherits Rectangle {
                                         Rectangle {
                                             border-radius: ThemeTokens.control-radius;
                                             border-width: !root.range-valid ? 1.5px : 0px;
-                                            border-color: #e03131;
+                                            border-color: ThemeTokens.danger;
                                             LineEdit {
                                                 text <=> root.range;
                                                 placeholder-text: root.text-range-placeholder != "" ? root.text-range-placeholder : "1-3, 5, 8-10";
@@ -708,10 +715,23 @@ export component PrintPreviewDialog inherits Rectangle {
                                                 changed text => { root.range-changed(self.text); }
                                             }
                                         }
-                                        if !root.range-valid && root.range-error != "" : Text {
-                                            text: root.range-error;
-                                            color: #e03131;
-                                            font-size: 11px;
+                                        if !root.range-valid && root.range-error != "" : Rectangle {
+                                            border-radius: ThemeTokens.control-radius;
+                                            background: ThemeTokens.danger-soft;
+                                            border-width: 1px;
+                                            border-color: ThemeTokens.danger.with-alpha(0.35);
+                                            HorizontalLayout {
+                                                padding-left: 8px;
+                                                padding-right: 8px;
+                                                padding-top: 4px;
+                                                padding-bottom: 4px;
+                                                Text {
+                                                    text: root.range-error;
+                                                    color: ThemeTokens.danger;
+                                                    font-size: 11px;
+                                                    wrap: word-wrap;
+                                                }
+                                            }
                                         }
                                     }
                                 }
@@ -724,7 +744,7 @@ export component PrintPreviewDialog inherits Rectangle {
                                         height: 32px;
                                         border-radius: ThemeTokens.control-radius;
                                         background: accordion-touch.pressed ? ThemeTokens.control-pressed
-                                            : (accordion-touch.has-hover ? ThemeTokens.control-hover : #00000000);
+                                            : (accordion-touch.has-hover ? ThemeTokens.control-hover : transparent);
                                         animate background { duration: ThemeTokens.motion-fast; }
 
                                         accordion-touch := TouchArea {

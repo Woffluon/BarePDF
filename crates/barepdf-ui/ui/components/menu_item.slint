@@ -3,6 +3,9 @@ import { ThemeTokens } from "../tokens.slint";
 export component MenuItem inherits Rectangle {
     in property <image> icon;
     in property <bool> has-icon: false;
+    in property <bool> has-swatch: false;
+    in property <color> swatch-bg: ThemeTokens.window;
+    in property <color> swatch-accent: ThemeTokens.accent;
     in property <string> text: "";
     in property <string> shortcut: "";
     in property <bool> enabled: true;
@@ -13,20 +16,14 @@ export component MenuItem inherits Rectangle {
     border-radius: ThemeTokens.control-radius;
     background: !root.enabled ? #00000000
         : (touch.pressed ? ThemeTokens.control-pressed
-        : (touch.has-hover ? ThemeTokens.control-hover : #00000000));
+        : (touch.has-hover ? (root.checked ? ThemeTokens.selection : ThemeTokens.control-hover)
+        : (root.checked ? ThemeTokens.accent-soft : #00000000)));
+    border-width: root.checked && root.enabled ? 1px : 0px;
+    border-color: root.checked && root.enabled ? ThemeTokens.accent-border : #00000000;
     animate background { duration: ThemeTokens.motion-fast; }
     accessible-role: button;
     accessible-label: root.text;
     accessible-enabled: root.enabled;
-
-    if root.checked : Rectangle {
-        x: 2px;
-        y: (parent.height - self.height) / 2;
-        width: 3px;
-        height: 16px;
-        border-radius: 1.5px;
-        background: ThemeTokens.accent;
-    }
 
     HorizontalLayout {
         padding-left: 10px;
@@ -38,7 +35,39 @@ export component MenuItem inherits Rectangle {
             spacing: 8px;
             alignment: start;
 
-            if root.has-icon : Rectangle {
+            if root.has-swatch : Rectangle {
+                width: 16px;
+                height: parent.height;
+
+                Rectangle {
+                    y: (parent.height - self.height) / 2;
+                    width: 16px;
+                    height: 16px;
+                    border-radius: 8px;
+                    background: root.swatch-bg;
+                    clip: true;
+
+                    Rectangle {
+                        x: 8px;
+                        y: 0px;
+                        width: 8px;
+                        height: 16px;
+                        background: root.swatch-accent;
+                    }
+                }
+
+                Rectangle {
+                    y: (parent.height - self.height) / 2;
+                    width: 16px;
+                    height: 16px;
+                    border-radius: 8px;
+                    border-width: 1px;
+                    border-color: root.checked ? ThemeTokens.accent-border : ThemeTokens.stroke;
+                    background: #00000000;
+                }
+            }
+
+            if !root.has-swatch && root.has-icon : Rectangle {
                 width: 16px;
                 height: parent.height;
                 Image {
@@ -55,6 +84,7 @@ export component MenuItem inherits Rectangle {
                 text: root.text;
                 color: root.enabled ? ThemeTokens.text : ThemeTokens.text-muted.with-alpha(0.45);
                 font-size: 12px;
+                font-weight: root.checked ? 600 : 400;
                 vertical-alignment: center;
                 overflow: elide;
             }

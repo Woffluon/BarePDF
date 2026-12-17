@@ -57,11 +57,21 @@ export component SignatureDialog inherits Rectangle {
             spacing: 8px;
             Rectangle {
                 vertical-stretch: 1;
-                background: #FFFFFF;
+                background: #ffffff;
                 border-radius: ThemeTokens.control-radius;
-                border-width: 1px;
-                border-color: ThemeTokens.stroke;
+                border-width: root.has-preview ? 1.5px : 1px;
+                border-color: root.has-preview ? ThemeTokens.accent-border : ThemeTokens.stroke;
                 clip: true;
+
+                // Subtle signature baseline guide inside the paper pad
+                Rectangle {
+                    x: 24px;
+                    y: parent.height - 34px;
+                    width: Math.max(0px, parent.width - 48px);
+                    height: 1px;
+                    background: #00000018;
+                }
+
                 Image {
                     width: 100%;
                     height: 100%;
@@ -112,32 +122,48 @@ export component SignatureDialog inherits Rectangle {
                         root.pen-thickness-changed(root.pen-thickness);
                     }
                 }
-                Text {
-                    min-width: 38px;
-                    text: Math.round(root.pen-thickness * 10.0) / 10.0 + " pt";
-                    color: ThemeTokens.text;
-                    font-size: 11px;
-                    font-weight: 600;
-                    vertical-alignment: center;
-                    horizontal-alignment: right;
+                Rectangle {
+                    min-width: 44px;
+                    height: 22px;
+                    border-radius: ThemeTokens.control-radius;
+                    background: ThemeTokens.accent-soft;
+                    border-width: 1px;
+                    border-color: ThemeTokens.accent-border;
+                    Text {
+                        text: Math.round(root.pen-thickness * 10.0) / 10.0 + " pt";
+                        color: ThemeTokens.text;
+                        font-size: 11px;
+                        font-weight: 600;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
                 }
             }
         }
 
         if root.tab-index == 1 : Rectangle {
             vertical-stretch: 1;
-            background: ThemeTokens.control;
+            background: ThemeTokens.canvas;
             border-radius: ThemeTokens.control-radius;
             border-width: 1px;
-            border-color: ThemeTokens.stroke;
+            border-color: root.has-preview ? ThemeTokens.accent-border : ThemeTokens.stroke;
             VerticalLayout {
                 alignment: center;
                 spacing: 12px;
                 padding: 16px;
-                if root.has-preview : Image {
-                    height: 110px;
-                    source: root.pad-preview;
-                    image-fit: contain;
+                if root.has-preview : Rectangle {
+                    height: 116px;
+                    border-radius: ThemeTokens.page-radius;
+                    background: #ffffff;
+                    border-width: 1px;
+                    border-color: ThemeTokens.stroke;
+                    clip: true;
+                    Image {
+                        width: 100%;
+                        height: 100%;
+                        source: root.pad-preview;
+                        image-fit: contain;
+                    }
                 }
                 HorizontalLayout {
                     alignment: center;

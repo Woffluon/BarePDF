@@ -45,6 +45,36 @@ pub const HUD_COMMAND_DEFS: &[HudCommandDef] = &[
         action: HudAction::ToggleInvertColors,
     },
     HudCommandDef {
+        id: "theme_system",
+        title_key: "hud.cmd.theme_system.title",
+        subtitle_key: "hud.cmd.theme_system.subtitle",
+        action: HudAction::SetTheme(barepdf_core::ThemeMode::System),
+    },
+    HudCommandDef {
+        id: "theme_light",
+        title_key: "hud.cmd.theme_light.title",
+        subtitle_key: "hud.cmd.theme_light.subtitle",
+        action: HudAction::SetTheme(barepdf_core::ThemeMode::Light),
+    },
+    HudCommandDef {
+        id: "theme_dark",
+        title_key: "hud.cmd.theme_dark.title",
+        subtitle_key: "hud.cmd.theme_dark.subtitle",
+        action: HudAction::SetTheme(barepdf_core::ThemeMode::Dark),
+    },
+    HudCommandDef {
+        id: "theme_sepia",
+        title_key: "hud.cmd.theme_sepia.title",
+        subtitle_key: "hud.cmd.theme_sepia.subtitle",
+        action: HudAction::SetTheme(barepdf_core::ThemeMode::Sepia),
+    },
+    HudCommandDef {
+        id: "theme_midnight",
+        title_key: "hud.cmd.theme_midnight.title",
+        subtitle_key: "hud.cmd.theme_midnight.subtitle",
+        action: HudAction::SetTheme(barepdf_core::ThemeMode::Midnight),
+    },
+    HudCommandDef {
         id: "tint_sepia",
         title_key: "hud.cmd.tint_sepia.title",
         subtitle_key: "hud.cmd.tint_sepia.subtitle",
@@ -161,6 +191,7 @@ pub enum HudAction {
     NavigateToPage(u32),
     ToggleFullscreen,
     ToggleInvertColors,
+    SetTheme(barepdf_core::ThemeMode),
     SetPaperTint(u8),
     RequestPrint,
     SetZoomMode(barepdf_core::ZoomMode),
@@ -195,6 +226,22 @@ pub fn parse_hud_action(lang: ResolvedLanguage, query: &str) -> HudAction {
         || lower.contains("f11")
     {
         HudAction::ToggleFullscreen
+    } else if lower.contains("theme") || lower.contains("tema") {
+        if lower.contains("midnight") || lower.contains("gece") {
+            HudAction::SetTheme(barepdf_core::ThemeMode::Midnight)
+        } else if lower.contains("sepia") || lower.contains("sepya") {
+            HudAction::SetTheme(barepdf_core::ThemeMode::Sepia)
+        } else if lower.contains("dark") || lower.contains("koyu") {
+            HudAction::SetTheme(barepdf_core::ThemeMode::Dark)
+        } else if lower.contains("light") || lower.contains("açık") || lower.contains("acik") {
+            HudAction::SetTheme(barepdf_core::ThemeMode::Light)
+        } else if lower.contains("system") || lower.contains("sistem") {
+            HudAction::SetTheme(barepdf_core::ThemeMode::System)
+        } else {
+            HudAction::None
+        }
+    } else if lower.contains("midnight") || lower.contains("gece mavisi") {
+        HudAction::SetTheme(barepdf_core::ThemeMode::Midnight)
     } else if lower.contains("night") || lower.contains("gece") || lower.contains("dark") {
         HudAction::SetPaperTint(2)
     } else if lower.contains("invert") || lower.contains("ters") {
@@ -253,6 +300,10 @@ pub fn execute_hud_action(
             scheduler.set_invert_colors(app.preferences.invert_colors);
             window.set_invert_page_colors(app.preferences.invert_colors);
             invalidate_layout_and_render(app, scheduler, window, true);
+        }
+        HudAction::SetTheme(theme) => {
+            app.preferences.theme = theme;
+            crate::presentation::ui::apply_theme(window, theme);
         }
         HudAction::SetPaperTint(tint) => {
             app.preferences.paper_tint = tint;
@@ -445,6 +496,74 @@ mod tests {
                     banner
                 );
             }
+        });
+    }
+
+    #[test]
+    fn parse_and_execute_hud_theme_commands_preserve_paper_tint() {
+        use barepdf_core::ThemeMode;
+
+        for (query, expected) in [
+            ("theme_system", HudAction::SetTheme(ThemeMode::System)),
+            ("theme_light", HudAction::SetTheme(ThemeMode::Light)),
+            ("theme_dark", HudAction::SetTheme(ThemeMode::Dark)),
+            ("theme_sepia", HudAction::SetTheme(ThemeMode::Sepia)),
+            ("theme_midnight", HudAction::SetTheme(ThemeMode::Midnight)),
+            ("theme sepia", HudAction::SetTheme(ThemeMode::Sepia)),
+            ("tema gece mavisi", HudAction::SetTheme(ThemeMode::Midnight)),
+            ("midnight", HudAction::SetTheme(ThemeMode::Midnight)),
+            ("sepia", HudAction::SetPaperTint(1)),
+            ("night", HudAction::SetPaperTint(2)),
+            ("amber", HudAction::SetPaperTint(3)),
+            ("normal", HudAction::SetPaperTint(0)),
+        ] {
+            assert_eq!(
+                parse_hud_action(ResolvedLanguage::English, query),
+                expected,
+                "EN mismatch for '{query}'"
+            );
+        }
+
+        for (query, expected) in [
+            ("tema sistem", HudAction::SetTheme(ThemeMode::System)),
+            ("tema açık", HudAction::SetTheme(ThemeMode::Light)),
+            ("tema koyu", HudAction::SetTheme(ThemeMode::Dark)),
+            ("tema sepya", HudAction::SetTheme(ThemeMode::Sepia)),
+            ("gece mavisi", HudAction::SetTheme(ThemeMode::Midnight)),
+            ("sepya", HudAction::SetPaperTint(1)),
+            ("gece", HudAction::SetPaperTint(2)),
+        ] {
+            assert_eq!(
+                parse_hud_action(ResolvedLanguage::Turkish, query),
+                expected,
+                "TR mismatch for '{query}'"
+            );
+        }
+
+        crate::presentation::test_support::run_on_ui_thread(|| {
+            let mut app = AppState::new(barepdf_core::UserPreferences {
+                paper_tint: 2,
+                ..Default::default()
+            });
+            let engine =
+                crate::infrastructure::pdf_runtime::TestPdfiumEngine::new().expect("pdf engine");
+            let scheduler =
+                RenderScheduler::spawn(engine, barepdf_core::MemoryBudget::new(1024 * 1024));
+            let window = AppWindow::new().expect("slint app window");
+
+            let action = execute_hud_command(&mut app, &scheduler, &window, "theme_sepia");
+            assert_eq!(action, HudAction::SetTheme(ThemeMode::Sepia));
+            assert_eq!(app.preferences.theme, ThemeMode::Sepia);
+            assert_eq!(window.get_current_theme(), 3);
+            assert_eq!(app.preferences.paper_tint, 2);
+
+            let action = execute_hud_command(&mut app, &scheduler, &window, "theme_midnight");
+            assert_eq!(action, HudAction::SetTheme(ThemeMode::Midnight));
+            assert_eq!(app.preferences.theme, ThemeMode::Midnight);
+            assert_eq!(window.get_current_theme(), 4);
+            assert_eq!(app.preferences.paper_tint, 2);
+
+            let _ = scheduler.shutdown();
         });
     }
 }

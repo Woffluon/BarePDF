@@ -6,12 +6,14 @@ use super::render_dispatch::{
     presentation_render_size, run_generation_refreshes, thumbnail_render_window,
     trim_caches_to_window, user_is_scrolling,
 };
-use super::theme_i18n::{opened_document_status, update_smartboard_scale};
+use super::theme_i18n::{opened_document_status, theme_index, update_smartboard_scale};
 use super::viewport_layout::{update_viewport_from_sample, ViewportSample};
 use super::*;
 use crate::application::DocumentController;
 use crate::infrastructure::pdf_runtime::{OutlineNode, PdfBackend, PdfDocument, TextSpan};
-use crate::presentation::models::refresh_thumbnail_model;
+use crate::presentation::models::{
+    refresh_bookmark_model, refresh_thumbnail_model, sync_current_page_bookmarked,
+};
 use crate::presentation::state::{fit_bitmap_to_budget, AppState, CROP_PREVIEW_REQUEST_MASK};
 use barepdf_core::{
     ContinuousLayout, DocumentId, DocumentSession, PageCount, PageIndex, PageTextGeometry,
@@ -113,9 +115,99 @@ fn dropped_file_must_be_one_pdf() {
 
 #[test]
 fn theme_indices_map_to_all_supported_modes() {
-    assert_eq!(theme_from_index(0), ThemeMode::System);
-    assert_eq!(theme_from_index(1), ThemeMode::Light);
-    assert_eq!(theme_from_index(2), ThemeMode::Dark);
+    let cases = [
+        (0, ThemeMode::System),
+        (1, ThemeMode::Light),
+        (2, ThemeMode::Dark),
+        (3, ThemeMode::Sepia),
+        (4, ThemeMode::Midnight),
+    ];
+    for (idx, mode) in cases {
+        assert_eq!(theme_from_index(idx), mode);
+        assert_eq!(theme_index(mode), idx);
+    }
+    assert_eq!(theme_from_index(-1), ThemeMode::System);
+    assert_eq!(theme_from_index(5), ThemeMode::System);
+}
+
+#[test]
+fn apply_theme_updates_window_and_theme_tokens_for_all_five_modes() {
+    crate::presentation::test_support::run_on_ui_thread(|| {
+        let window = AppWindow::new().expect("slint app window");
+        for (idx, mode) in [
+            (0, ThemeMode::System),
+            (1, ThemeMode::Light),
+            (2, ThemeMode::Dark),
+            (3, ThemeMode::Sepia),
+            (4, ThemeMode::Midnight),
+        ] {
+            apply_theme(&window, mode);
+            assert_eq!(window.get_current_theme(), idx);
+            assert_eq!(window.global::<ThemeTokens>().get_theme_mode(), idx);
+        }
+    });
+}
+
+#[test]
+fn bookmark_sync_and_theme_i18n_strings_update_window_properties() {
+    use barepdf_core::preferences::BookmarkEntry;
+    use slint::Model;
+
+    crate::presentation::test_support::run_on_ui_thread(|| {
+        let window = AppWindow::new().expect("slint app window");
+
+        update_ui_strings(&window, ResolvedLanguage::English);
+        assert_eq!(window.get_text_theme_quick().as_str(), "Theme");
+        assert_eq!(window.get_text_settings_sepia().as_str(), "Sepia");
+        assert_eq!(window.get_text_settings_midnight().as_str(), "Midnight");
+        assert_eq!(window.get_text_bookmark_add().as_str(), "Bookmark page");
+        assert_eq!(
+            window.get_text_bookmark_remove().as_str(),
+            "Remove bookmark"
+        );
+        assert_eq!(
+            window.get_text_bookmark_title_placeholder().as_str(),
+            "Bookmark note (optional)…"
+        );
+
+        update_ui_strings(&window, ResolvedLanguage::Turkish);
+        assert_eq!(window.get_text_theme_quick().as_str(), "Tema");
+        assert_eq!(window.get_text_settings_sepia().as_str(), "Sepya");
+        assert_eq!(window.get_text_settings_midnight().as_str(), "Gece Mavisi");
+        assert_eq!(window.get_text_bookmark_add().as_str(), "Yer imi ekle");
+        assert_eq!(
+            window.get_text_bookmark_remove().as_str(),
+            "Yer imini kaldır"
+        );
+        assert_eq!(
+            window.get_text_bookmark_title_placeholder().as_str(),
+            "Yer imi notu (isteğe bağlı)…"
+        );
+
+        let mut app = AppState::new(UserPreferences::default());
+        let path = PathBuf::from("bookmarked.pdf");
+        let _ = app.application.tabs.open(path.clone(), "bookmarked".into());
+        app.preferences.open_tabs = vec![DocumentSession {
+            path,
+            page_index: PageIndex::from_raw(0),
+            scroll_y: 0.0,
+            zoom_mode: ZoomMode::FitWidth,
+            bookmarks: vec![BookmarkEntry {
+                page_index: PageIndex::from_raw(2),
+                title: "Summary".into(),
+                created_unix: 0,
+            }],
+        }];
+
+        app.current_page = 0;
+        refresh_bookmark_model(&app, &window);
+        assert_eq!(window.get_bookmark_items().row_count(), 1);
+        assert!(!window.get_current_page_bookmarked());
+
+        app.current_page = 2;
+        sync_current_page_bookmarked(&app, &window);
+        assert!(window.get_current_page_bookmarked());
+    });
 }
 
 #[test]

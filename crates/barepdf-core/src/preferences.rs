@@ -33,6 +33,8 @@ pub enum ThemeMode {
     System,
     Light,
     Dark,
+    Sepia,
+    Midnight,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -327,5 +329,29 @@ mod tests {
 
         let serialized = serde_json::to_string(&prefs.open_tabs[0]).expect("serializes");
         assert!(serialized.contains(&format!(r#""page_index":{}"#, max_page.get())));
+    }
+
+    #[test]
+    fn theme_mode_serde_roundtrip_and_legacy_compatibility() {
+        let legacy_default: UserPreferences = serde_json::from_str("{}").unwrap();
+        assert_eq!(legacy_default.theme, ThemeMode::System);
+
+        let cases = [
+            (r#"{"theme":"System"}"#, ThemeMode::System),
+            (r#"{"theme":"Light"}"#, ThemeMode::Light),
+            (r#"{"theme":"Dark"}"#, ThemeMode::Dark),
+            (r#"{"theme":"Sepia"}"#, ThemeMode::Sepia),
+            (r#"{"theme":"Midnight"}"#, ThemeMode::Midnight),
+        ];
+
+        for (json, expected) in cases {
+            let loaded: UserPreferences = serde_json::from_str(json).expect("deserializes theme");
+            assert_eq!(loaded.theme, expected);
+
+            let serialized = serde_json::to_string(&loaded).expect("serializes theme");
+            let restored: UserPreferences =
+                serde_json::from_str(&serialized).expect("roundtrips theme");
+            assert_eq!(restored.theme, expected);
+        }
     }
 }

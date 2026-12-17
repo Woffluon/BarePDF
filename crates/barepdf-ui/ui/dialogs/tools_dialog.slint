@@ -7,6 +7,7 @@ import { DialogFooter } from "../components/dialog.slint";
 component ToolSidebarItem inherits Rectangle {
     in property <string> label;
     in property <image> icon;
+    in property <color> category-color: ThemeTokens.accent;
     in property <bool> active: false;
     in property <bool> enabled: true;
     callback selected();
@@ -14,12 +15,12 @@ component ToolSidebarItem inherits Rectangle {
     height: 40px;
     border-radius: 6px;
     background: !root.enabled ? transparent
-        : root.active ? ThemeTokens.selection
+        : root.active ? root.category-color.with-alpha(ThemeTokens.dark ? 0.14 : 0.09)
         : item-touch.pressed ? ThemeTokens.control-pressed
         : item-touch.has-hover ? ThemeTokens.control-hover
         : transparent;
     border-width: item-focus.has-focus ? ThemeTokens.focus-width : (root.active ? 1px : 0px);
-    border-color: item-focus.has-focus ? ThemeTokens.focus : ThemeTokens.accent.with-alpha(0.35);
+    border-color: item-focus.has-focus ? ThemeTokens.focus : root.category-color.with-alpha(0.32);
     animate background { duration: ThemeTokens.motion-fast; }
     accessible-role: button;
     accessible-label: root.label;
@@ -47,39 +48,37 @@ component ToolSidebarItem inherits Rectangle {
         }
     }
 
-    // Left accent indicator pill
-    Rectangle {
-        x: 3px;
-        y: (parent.height - self.height) / 2;
-        width: 3px;
-        height: root.active ? 18px : 0px;
-        border-radius: 1.5px;
-        background: ThemeTokens.accent;
-        opacity: root.active ? 1.0 : 0.0;
-        animate height { duration: ThemeTokens.motion-fast; easing: ease-out; }
-        animate opacity { duration: ThemeTokens.motion-fast; }
-    }
-
     HorizontalLayout {
-        padding-left: 12px;
+        padding-left: 8px;
         padding-right: 10px;
-        spacing: 10px;
+        spacing: 9px;
         Rectangle {
-            width: 18px;
-            height: parent.height;
+            width: 26px;
+            height: 26px;
+            y: (parent.height - self.height) / 2;
+            border-radius: 6px;
+            background: !root.enabled ? ThemeTokens.control-subtle
+                : root.active ? root.category-color.with-alpha(ThemeTokens.dark ? 0.24 : 0.16)
+                : root.category-color.with-alpha(ThemeTokens.dark ? 0.11 : 0.08);
+            border-width: root.active ? 1px : 0px;
+            border-color: root.category-color.with-alpha(0.28);
+            animate background { duration: ThemeTokens.motion-fast; }
             Image {
                 source: root.icon;
-                width: 18px;
-                height: 18px;
-                x: 0px;
+                width: 16px;
+                height: 16px;
+                x: (parent.width - self.width) / 2;
                 y: (parent.height - self.height) / 2;
-                colorize: root.active ? ThemeTokens.accent : ThemeTokens.text-muted;
+                colorize: !root.enabled ? ThemeTokens.text-muted.with-alpha(0.5)
+                    : (root.active || item-touch.has-hover) ? root.category-color
+                    : root.category-color.with-alpha(0.85);
                 image-fit: contain;
             }
         }
         Text {
             text: root.label;
-            color: root.active ? ThemeTokens.text : ThemeTokens.text-muted;
+            color: !root.enabled ? ThemeTokens.text-muted.with-alpha(0.55)
+                : (root.active ? ThemeTokens.text : ThemeTokens.text-muted);
             font-size: 12px;
             font-weight: root.active ? 600 : 500;
             vertical-alignment: center;
@@ -119,7 +118,7 @@ component SegmentedItem inherits Rectangle {
         : transparent;
     border-width: seg-focus.has-focus ? ThemeTokens.focus-width : (root.active ? 1px : 0px);
     border-color: seg-focus.has-focus ? ThemeTokens.focus
-        : (root.active ? ThemeTokens.accent.with-alpha(0.6) : transparent);
+        : (root.active ? ThemeTokens.accent-border : transparent);
     animate background { duration: ThemeTokens.motion-fast; }
     accessible-role: button;
     accessible-label: root.label;
@@ -166,9 +165,9 @@ component ToolDropZone inherits Rectangle {
 
     height: 36px;
     border-radius: ThemeTokens.control-radius;
-    background: drop-target.has-drag ? ThemeTokens.selection : ThemeTokens.control-subtle;
+    background: drop-target.has-drag ? ThemeTokens.accent-soft : ThemeTokens.control-subtle;
     border-width: drop-target.has-drag ? 2px : 1px;
-    border-color: drop-target.has-drag ? ThemeTokens.accent : ThemeTokens.stroke;
+    border-color: drop-target.has-drag ? ThemeTokens.accent-border : ThemeTokens.stroke;
     animate background { duration: ThemeTokens.motion-fast; }
 
     drop-target := DropArea {
@@ -215,7 +214,7 @@ component PageSelectionCard inherits Rectangle {
 
     border-radius: 6px;
     background: !root.interactive ? ThemeTokens.control.with-alpha(0.55)
-        : root.item.is-selected ? root.active-accent.with-alpha(ThemeTokens.dark ? 0.18 : 0.12)
+        : root.item.is-selected ? (root.destructive ? ThemeTokens.danger-soft : ThemeTokens.accent-soft)
         : card-touch.pressed ? ThemeTokens.control-pressed
         : card-touch.has-hover ? ThemeTokens.control-hover
         : ThemeTokens.control;
@@ -299,7 +298,7 @@ component PageSelectionCard inherits Rectangle {
                 background: root.active-accent;
                 Text {
                     text: root.destructive ? "×" : "✓";
-                    color: white;
+                    color: root.destructive ? (ThemeTokens.dark ? ThemeTokens.window : #ffffff) : ThemeTokens.accent-content;
                     font-size: 10px;
                     font-weight: 700;
                     horizontal-alignment: center;
@@ -489,11 +488,11 @@ component CropDragHandle inherits Rectangle {
         width: root.knob-width;
         height: root.knob-height;
         border-radius: root.knob-radius;
-        background: root.interacting ? ThemeTokens.accent : #ffffff;
+        background: root.interacting ? ThemeTokens.accent : ThemeTokens.layer-elevated;
         border-width: 1.5px;
-        border-color: root.interacting ? #ffffff : ThemeTokens.accent;
+        border-color: root.interacting ? ThemeTokens.accent-content : ThemeTokens.accent;
         drop-shadow-blur: 2px;
-        drop-shadow-color: #00000038;
+        drop-shadow-color: ThemeTokens.overlay-shadow;
         animate background { duration: ThemeTokens.motion-fast; }
     }
 }
@@ -686,6 +685,20 @@ export component ToolsModal inherits Rectangle {
     callback clear-pages();
     callback tool-thumbnails-scrolled(int, int);
 
+    private property <color> current-category-color:
+        (root.current-tool == 0 || root.current-tool == 1 || root.current-tool == 2 || root.current-tool == 6) ? ThemeTokens.cat-organize
+        : (root.current-tool == 3 || root.current-tool == 5) ? ThemeTokens.cat-transform
+        : root.current-tool == 4 ? ThemeTokens.cat-export
+        : ThemeTokens.cat-optimize;
+    private property <image> current-tool-icon:
+        root.current-tool == 0 ? @image-url("../../../../assets/icons/tool_merge_20_regular.svg")
+        : root.current-tool == 1 ? @image-url("../../../../assets/icons/tool_split_20_regular.svg")
+        : root.current-tool == 2 ? @image-url("../../../../assets/icons/tool_delete_20_regular.svg")
+        : root.current-tool == 3 ? @image-url("../../../../assets/icons/arrow_rotate_clockwise_20_regular.svg")
+        : root.current-tool == 4 ? @image-url("../../../../assets/icons/tool_convert_20_regular.svg")
+        : root.current-tool == 5 ? @image-url("../../../../assets/icons/tool_crop_20_regular.svg")
+        : root.current-tool == 6 ? @image-url("../../../../assets/icons/tool_reorder_20_regular.svg")
+        : @image-url("../../../../assets/icons/tool_compress_20_regular.svg");
     private property <float> px-per-pt: 96.0 / 72.0;
     private property <float> pt-per-px: 72.0 / 96.0;
     private property <bool> sync-unit-px: false;
@@ -962,7 +975,7 @@ export component ToolsModal inherits Rectangle {
 
     width: 100%;
     height: 100%;
-    background: #00000080;
+    background: ThemeTokens.dark ? #00000088 : #00000055;
 
     // Backdrop click to close or hide to background while working
     TouchArea {
@@ -1022,7 +1035,7 @@ export component ToolsModal inherits Rectangle {
             Rectangle {
                 width: 220px;
                 height: 100%;
-                background: ThemeTokens.layer;
+                background: ThemeTokens.sidebar;
 
                 VerticalLayout {
                     width: 100%;
@@ -1060,6 +1073,7 @@ export component ToolsModal inherits Rectangle {
                             ToolSidebarItem {
                                 label: root.text-merge;
                                 icon: @image-url("../../../../assets/icons/tool_merge_20_regular.svg");
+                                category-color: ThemeTokens.cat-organize;
                                 active: root.current-tool == 0;
                                 enabled: !root.is-working;
                                 selected => { root.select-tool(0); }
@@ -1067,6 +1081,7 @@ export component ToolsModal inherits Rectangle {
                             ToolSidebarItem {
                                 label: root.text-split;
                                 icon: @image-url("../../../../assets/icons/tool_split_20_regular.svg");
+                                category-color: ThemeTokens.cat-organize;
                                 active: root.current-tool == 1;
                                 enabled: !root.is-working;
                                 selected => { root.select-tool(1); }
@@ -1074,6 +1089,7 @@ export component ToolsModal inherits Rectangle {
                             ToolSidebarItem {
                                 label: root.text-delete;
                                 icon: @image-url("../../../../assets/icons/tool_delete_20_regular.svg");
+                                category-color: ThemeTokens.cat-organize;
                                 active: root.current-tool == 2;
                                 enabled: !root.is-working;
                                 selected => { root.select-tool(2); }
@@ -1081,6 +1097,7 @@ export component ToolsModal inherits Rectangle {
                             ToolSidebarItem {
                                 label: root.text-rotate;
                                 icon: @image-url("../../../../assets/icons/arrow_rotate_clockwise_20_regular.svg");
+                                category-color: ThemeTokens.cat-transform;
                                 active: root.current-tool == 3;
                                 enabled: !root.is-working;
                                 selected => { root.select-tool(3); }
@@ -1088,6 +1105,7 @@ export component ToolsModal inherits Rectangle {
                             ToolSidebarItem {
                                 label: root.text-convert;
                                 icon: @image-url("../../../../assets/icons/tool_convert_20_regular.svg");
+                                category-color: ThemeTokens.cat-export;
                                 active: root.current-tool == 4;
                                 enabled: !root.is-working;
                                 selected => { root.select-tool(4); }
@@ -1095,6 +1113,7 @@ export component ToolsModal inherits Rectangle {
                             ToolSidebarItem {
                                 label: root.text-crop;
                                 icon: @image-url("../../../../assets/icons/tool_crop_20_regular.svg");
+                                category-color: ThemeTokens.cat-transform;
                                 active: root.current-tool == 5;
                                 enabled: !root.is-working;
                                 selected => { root.select-tool(5); }
@@ -1102,6 +1121,7 @@ export component ToolsModal inherits Rectangle {
                             ToolSidebarItem {
                                 label: root.text-reorder;
                                 icon: @image-url("../../../../assets/icons/tool_reorder_20_regular.svg");
+                                category-color: ThemeTokens.cat-organize;
                                 active: root.current-tool == 6;
                                 enabled: !root.is-working;
                                 selected => { root.select-tool(6); }
@@ -1109,6 +1129,7 @@ export component ToolsModal inherits Rectangle {
                             ToolSidebarItem {
                                 label: root.text-compress;
                                 icon: @image-url("../../../../assets/icons/tool_compress_20_regular.svg");
+                                category-color: ThemeTokens.cat-optimize;
                                 active: root.current-tool == 7;
                                 enabled: !root.is-working;
                                 selected => { root.select-tool(7); }
@@ -1119,6 +1140,7 @@ export component ToolsModal inherits Rectangle {
                     // Active document footer summary inside sidebar
                     if root.active-doc-title != "" : Rectangle {
                         height: 46px;
+                        background: ThemeTokens.control-subtle;
                         Rectangle { y: 0px; width: 100%; height: 1px; background: ThemeTokens.divider; }
                         VerticalLayout {
                             padding-left: 14px;
@@ -1160,11 +1182,31 @@ export component ToolsModal inherits Rectangle {
                 // Detail Header
                 Rectangle {
                     height: 62px;
+                    background: ThemeTokens.toolbar;
                     HorizontalLayout {
                         padding-left: 20px;
                         padding-right: 16px;
                         spacing: 12px;
                         alignment: space-between;
+
+                        Rectangle {
+                            width: 34px;
+                            height: 34px;
+                            y: (parent.height - self.height) / 2;
+                            border-radius: 7px;
+                            background: root.current-category-color.with-alpha(ThemeTokens.dark ? 0.20 : 0.12);
+                            border-width: 1px;
+                            border-color: root.current-category-color.with-alpha(0.30);
+                            Image {
+                                source: root.current-tool-icon;
+                                width: 18px;
+                                height: 18px;
+                                x: (parent.width - self.width) / 2;
+                                y: (parent.height - self.height) / 2;
+                                colorize: root.current-category-color;
+                                image-fit: contain;
+                            }
+                        }
 
                         VerticalLayout {
                             horizontal-stretch: 1;
@@ -1261,9 +1303,9 @@ export component ToolsModal inherits Rectangle {
                     if root.error-text != "" : Rectangle {
                         min-height: 30px;
                         border-radius: 4px;
-                        background: ThemeTokens.danger.with-alpha(0.14);
+                        background: ThemeTokens.danger-soft;
                         border-width: 1px;
-                        border-color: ThemeTokens.danger.with-alpha(0.4);
+                        border-color: ThemeTokens.danger.with-alpha(0.42);
                         HorizontalLayout {
                             padding-left: 10px;
                             padding-right: 10px;
@@ -1321,13 +1363,13 @@ export component ToolsModal inherits Rectangle {
                                 height: 100%;
                                 for file-path[fidx] in root.merge-files : Rectangle {
                                     height: 60px;
-                                    background: root.merge-drag-index == fidx ? ThemeTokens.selection
-                                        : root.merge-hover-index == fidx && root.merge-drag-index >= 0 ? ThemeTokens.accent.with-alpha(0.16)
-                                        : root.selected-merge-index == fidx ? ThemeTokens.selection
+                                    background: root.merge-drag-index == fidx ? ThemeTokens.accent-soft
+                                        : root.merge-hover-index == fidx && root.merge-drag-index >= 0 ? ThemeTokens.accent-soft
+                                        : root.selected-merge-index == fidx ? ThemeTokens.accent-soft
                                         : (f-touch.has-hover ? ThemeTokens.control-hover : transparent);
                                     border-width: focus-row.has-focus ? ThemeTokens.focus-width
                                         : (root.merge-hover-index == fidx && root.merge-drag-index >= 0 && root.merge-drag-index != fidx ? 1.5px : 0px);
-                                    border-color: focus-row.has-focus ? ThemeTokens.focus : ThemeTokens.accent;
+                                    border-color: focus-row.has-focus ? ThemeTokens.focus : ThemeTokens.accent-border;
 
                                     f-touch := TouchArea {
                                         mouse-cursor: pointer;
@@ -2128,7 +2170,7 @@ export component ToolsModal inherits Rectangle {
                                     crop-stage := Rectangle {
                                         vertical-stretch: 1;
                                         min-height: 210px;
-                                        background: ThemeTokens.dark ? #16171b : #e9ecf0;
+                                        background: ThemeTokens.canvas;
                                         border-radius: 6px;
                                         border-width: 1px;
                                         border-color: ThemeTokens.divider;
@@ -2145,10 +2187,10 @@ export component ToolsModal inherits Rectangle {
                                             y: (parent.height - self.height) / 2;
                                             background: white;
                                             border-width: 1px;
-                                            border-color: ThemeTokens.dark ? #ffffff22 : #00000024;
+                                            border-color: ThemeTokens.stroke;
                                             drop-shadow-blur: 8px;
                                             drop-shadow-offset-y: 2px;
-                                            drop-shadow-color: ThemeTokens.dark ? #00000066 : #00000018;
+                                            drop-shadow-color: ThemeTokens.overlay-shadow;
                                             clip: true;
 
                                             if root.crop-preview-has-image : Image {
@@ -2587,14 +2629,14 @@ export component ToolsModal inherits Rectangle {
                                         width: reorder-scroll.card-w;
                                         height: reorder-scroll.card-h;
                                         border-radius: 6px;
-                                        background: self.is-drop-target ? ThemeTokens.accent.with-alpha(0.18)
-                                            : self.is-sel || self.is-drag-src ? ThemeTokens.selection
+                                        background: self.is-drop-target ? ThemeTokens.accent-soft
+                                            : self.is-sel || self.is-drag-src ? ThemeTokens.accent-soft
                                             : r-touch.has-hover ? ThemeTokens.control-hover
                                             : ThemeTokens.control;
                                         border-width: r-focus.has-focus ? ThemeTokens.focus-width
                                             : (self.is-drop-target ? 2px : (self.is-sel ? 1.5px : 1px));
                                         border-color: r-focus.has-focus ? ThemeTokens.focus
-                                            : (self.is-drop-target || self.is-sel ? ThemeTokens.accent : ThemeTokens.stroke);
+                                            : (self.is-drop-target ? ThemeTokens.accent : (self.is-sel ? ThemeTokens.accent-border : ThemeTokens.stroke));
                                         opacity: self.is-drag-src && root.reorder-hover-index != ridx ? 0.65 : 1.0;
                                         animate background { duration: ThemeTokens.motion-fast; }
                                         accessible-role: button;
@@ -2697,7 +2739,7 @@ export component ToolsModal inherits Rectangle {
                                                     background: is-sel ? ThemeTokens.accent : #00000099;
                                                     Text {
                                                         text: "#" + (ridx + 1);
-                                                        color: white;
+                                                        color: is-sel ? ThemeTokens.accent-content : white;
                                                         font-size: 9.5px;
                                                         font-weight: 700;
                                                         horizontal-alignment: center;
@@ -2830,28 +2872,38 @@ export component ToolsModal inherits Rectangle {
 
                                 Rectangle { height: 1px; background: ThemeTokens.divider; }
 
-                                HorizontalLayout {
-                                    spacing: 8px;
-                                    Rectangle {
-                                        width: 18px;
-                                        height: 18px;
-                                        border-radius: 9px;
-                                        background: #107c4128;
+                                Rectangle {
+                                    border-radius: 5px;
+                                    background: ThemeTokens.info-soft;
+                                    border-width: 1px;
+                                    border-color: ThemeTokens.info.with-alpha(0.30);
+
+                                    HorizontalLayout {
+                                        padding: 9px;
+                                        spacing: 8px;
+                                        Rectangle {
+                                            width: 18px;
+                                            height: 18px;
+                                            y: (parent.height - self.height) / 2;
+                                            border-radius: 9px;
+                                            background: ThemeTokens.info.with-alpha(0.20);
+                                            Text {
+                                                text: "✓";
+                                                color: ThemeTokens.info;
+                                                font-size: 11px;
+                                                font-weight: 700;
+                                                horizontal-alignment: center;
+                                                vertical-alignment: center;
+                                            }
+                                        }
                                         Text {
-                                            text: "✓";
-                                            color: #107c41;
-                                            font-size: 11px;
-                                            font-weight: 700;
-                                            horizontal-alignment: center;
+                                            text: root.text-compress-vector-note;
+                                            color: ThemeTokens.text;
+                                            font-size: 11.5px;
+                                            wrap: word-wrap;
+                                            horizontal-stretch: 1;
                                             vertical-alignment: center;
                                         }
-                                    }
-                                    Text {
-                                        text: root.text-compress-vector-note;
-                                        color: ThemeTokens.text-muted;
-                                        font-size: 11.5px;
-                                        wrap: word-wrap;
-                                        horizontal-stretch: 1;
                                     }
                                 }
                             }
@@ -2861,10 +2913,12 @@ export component ToolsModal inherits Rectangle {
                         if root.compress-has-result : Rectangle {
                             border-radius: 6px;
                             background: root.compress-unchanged
-                                ? ThemeTokens.control
-                                : (ThemeTokens.dark ? #107c4124 : #107c4112);
+                                ? ThemeTokens.info-soft
+                                : ThemeTokens.success-soft;
                             border-width: 1px;
-                            border-color: root.compress-unchanged ? ThemeTokens.stroke : #107c4155;
+                            border-color: root.compress-unchanged
+                                ? ThemeTokens.info.with-alpha(0.35)
+                                : ThemeTokens.success.with-alpha(0.42);
 
                             VerticalLayout {
                                 padding: 14px;
@@ -2924,9 +2978,9 @@ export component ToolsModal inherits Rectangle {
                                         horizontal-stretch: 1;
                                         height: 54px;
                                         border-radius: 4px;
-                                        background: root.compress-unchanged ? ThemeTokens.layer-elevated : ThemeTokens.accent.with-alpha(0.14);
+                                        background: root.compress-unchanged ? ThemeTokens.layer-elevated : ThemeTokens.success.with-alpha(0.16);
                                         border-width: 1px;
-                                        border-color: root.compress-unchanged ? ThemeTokens.stroke : ThemeTokens.accent.with-alpha(0.45);
+                                        border-color: root.compress-unchanged ? ThemeTokens.stroke : ThemeTokens.success.with-alpha(0.48);
                                         VerticalLayout {
                                             alignment: center;
                                             padding: 8px;
@@ -2934,7 +2988,7 @@ export component ToolsModal inherits Rectangle {
                                             Text { text: root.text-compress-saved; color: ThemeTokens.text-muted; font-size: 10.5px; horizontal-alignment: center; }
                                             Text {
                                                 text: root.compress-saved-percent;
-                                                color: root.compress-unchanged ? ThemeTokens.text : ThemeTokens.accent;
+                                                color: root.compress-unchanged ? ThemeTokens.text : ThemeTokens.success;
                                                 font-size: 13.5px;
                                                 font-weight: 700;
                                                 horizontal-alignment: center;
@@ -3023,7 +3077,7 @@ export component ToolsModal inherits Rectangle {
                                     if root.tools-progress-status != "" : Text {
                                         height: parent.height;
                                         text: "· " + root.tools-progress-status;
-                                        color: ThemeTokens.text-muted;
+                                        color: root.is-working ? ThemeTokens.info : ThemeTokens.text-muted;
                                         font-size: 11px;
                                         vertical-alignment: center;
                                         overflow: elide;
@@ -3037,7 +3091,7 @@ export component ToolsModal inherits Rectangle {
                                     if root.is-working || root.tools-progress > 0.0 : Text {
                                         height: parent.height;
                                         text: Math.round(Math.clamp(root.tools-progress, 0.0, 1.0) * 100.0) + "%";
-                                        color: ThemeTokens.accent;
+                                        color: root.is-working ? ThemeTokens.info : ThemeTokens.accent;
                                         font-size: 11px;
                                         font-weight: 700;
                                         vertical-alignment: center;
@@ -3057,7 +3111,7 @@ export component ToolsModal inherits Rectangle {
                         // Smart Live Progress Bar
                         if root.is-working || root.tools-progress > 0.0 : Rectangle {
                             height: 4px;
-                            background: ThemeTokens.dark ? #3a3a3a : #e6e6e6;
+                            background: ThemeTokens.divider;
                             clip: true;
 
                             Rectangle {
@@ -3065,7 +3119,7 @@ export component ToolsModal inherits Rectangle {
                                 y: 0px;
                                 width: parent.width * Math.clamp(root.tools-progress, 0.0, 1.0);
                                 height: parent.height;
-                                background: ThemeTokens.accent;
+                                background: root.is-working ? ThemeTokens.info : ThemeTokens.accent;
                                 animate width { duration: ThemeTokens.motion-medium; easing: ease-out; }
                             }
                         }
@@ -3101,9 +3155,9 @@ export component ToolsModal inherits Rectangle {
                                             height: 6px;
                                             y: (parent.height - self.height) / 2;
                                             border-radius: 3px;
-                                            background: log-entry.level == 1 ? (ThemeTokens.dark ? #54b078 : #107c41)
-                                                : (log-entry.level == 2 ? (ThemeTokens.dark ? #f6a14a : #b86e00)
-                                                : (log-entry.level == 3 ? ThemeTokens.danger : ThemeTokens.text-muted));
+                                            background: log-entry.level == 1 ? ThemeTokens.success
+                                                : (log-entry.level == 2 ? ThemeTokens.warning
+                                                : (log-entry.level == 3 ? ThemeTokens.danger : ThemeTokens.info));
                                         }
 
                                         if log-entry.timestamp != "" : Text {
@@ -3118,8 +3172,8 @@ export component ToolsModal inherits Rectangle {
                                             height: parent.height;
                                             text: log-entry.message;
                                             color: log-entry.level == 3 ? ThemeTokens.danger
-                                                : (log-entry.level == 1 ? (ThemeTokens.dark ? #8ce0aa : #107c41)
-                                                : (log-entry.level == 2 ? (ThemeTokens.dark ? #f6a14a : #9a5b00)
+                                                : (log-entry.level == 1 ? ThemeTokens.success
+                                                : (log-entry.level == 2 ? ThemeTokens.warning
                                                 : ThemeTokens.text));
                                             font-size: 11px;
                                             vertical-alignment: center;
@@ -3138,6 +3192,7 @@ export component ToolsModal inherits Rectangle {
                 // Unified Detail Footer
                 Rectangle {
                     height: 52px;
+                    background: ThemeTokens.toolbar;
                     HorizontalLayout {
                         padding-left: 20px;
                         padding-right: 20px;

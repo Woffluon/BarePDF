@@ -49,6 +49,34 @@ pub(super) fn sync_onboarding_i18n(window: &AppWindow, language: ResolvedLanguag
     apply_onboarding_step(window, language, window.get_onboarding_step());
 }
 
+fn ensure_active_session_mut<'a>(
+    app: &'a mut AppState,
+    path: &Path,
+    page_index: barepdf_core::types::PageIndex,
+) -> &'a mut barepdf_core::DocumentSession {
+    let zoom_mode = app.zoom_mode;
+    let pos = if let Some(pos) = app
+        .preferences
+        .open_tabs
+        .iter()
+        .position(|s| s.path == path)
+    {
+        pos
+    } else {
+        app.preferences
+            .open_tabs
+            .push(barepdf_core::DocumentSession {
+                path: path.to_path_buf(),
+                page_index,
+                scroll_y: 0.0,
+                zoom_mode,
+                bookmarks: Vec::new(),
+            });
+        app.preferences.open_tabs.len() - 1
+    };
+    &mut app.preferences.open_tabs[pos]
+}
+
 pub(super) fn connect_niche_feature_callbacks(
     window: &AppWindow,
     state: &Rc<RefCell<AppState>>,
@@ -145,27 +173,7 @@ pub(super) fn connect_niche_feature_callbacks(
         let Some(bookmark_page) = barepdf_core::types::PageIndex::checked_new(current_page) else {
             return;
         };
-        let zoom_mode = app.zoom_mode;
-        let pos = if let Some(pos) = app
-            .preferences
-            .open_tabs
-            .iter()
-            .position(|s| s.path == path)
-        {
-            pos
-        } else {
-            app.preferences
-                .open_tabs
-                .push(barepdf_core::DocumentSession {
-                    path: path.clone(),
-                    page_index: bookmark_page,
-                    scroll_y: 0.0,
-                    zoom_mode,
-                    bookmarks: Vec::new(),
-                });
-            app.preferences.open_tabs.len() - 1
-        };
-        let session = &mut app.preferences.open_tabs[pos];
+        let session = ensure_active_session_mut(&mut app, &path, bookmark_page);
 
         let added = crate::application::bookmark_controller::toggle_bookmark(
             &mut session.bookmarks,
@@ -182,6 +190,87 @@ pub(super) fn connect_niche_feature_callbacks(
             barepdf_i18n::t(app.preferences.language.resolve(), "bookmark.removed")
         };
         show_banner(&window, msg, false);
+    });
+
+    let weak = window.as_weak();
+    let state_add_bm = state.clone();
+    let preferences_path_add_bm = preferences_path.to_path_buf();
+    window.on_request_add_bookmark(move |title_raw| {
+        let Some(window) = weak.upgrade() else {
+            return;
+        };
+        let mut app = state_add_bm.borrow_mut();
+        let current_page = app.current_page;
+        let Some(path) = app.application.tabs.active().and_then(|t| t.path.clone()) else {
+            return;
+        };
+        let Some(bookmark_page) = barepdf_core::types::PageIndex::checked_new(current_page) else {
+            return;
+        };
+
+        let trimmed = title_raw.as_str().trim();
+        let title = (!trimmed.is_empty()).then(|| trimmed.to_string());
+
+        let session = ensure_active_session_mut(&mut app, &path, bookmark_page);
+        let already_bookmarked = crate::application::bookmark_controller::is_bookmarked(
+            &session.bookmarks,
+            bookmark_page,
+        );
+        if already_bookmarked {
+            if let Some(new_title) = title {
+                let _ = crate::application::bookmark_controller::rename_bookmark(
+                    &mut session.bookmarks,
+                    bookmark_page.get(),
+                    new_title,
+                );
+            }
+        } else {
+            let _ = crate::application::bookmark_controller::toggle_bookmark(
+                &mut session.bookmarks,
+                bookmark_page,
+                title,
+            );
+        }
+
+        refresh_bookmark_model(&app, &window);
+        persist_preferences(&app.preferences, &preferences_path_add_bm, Some(&window));
+
+        let msg = barepdf_i18n::t(app.preferences.language.resolve(), "bookmark.added");
+        show_banner(&window, msg, false);
+    });
+
+    let weak = window.as_weak();
+    let state_remove_bm = state.clone();
+    let preferences_path_remove_bm = preferences_path.to_path_buf();
+    window.on_request_remove_bookmark(move |page_index| {
+        let Some(window) = weak.upgrade() else {
+            return;
+        };
+        let Ok(page_raw) = u32::try_from(page_index) else {
+            return;
+        };
+        let mut app = state_remove_bm.borrow_mut();
+        let Some(path) = app.application.tabs.active().and_then(|t| t.path.clone()) else {
+            return;
+        };
+        let Some(session) = app
+            .preferences
+            .open_tabs
+            .iter_mut()
+            .find(|s| s.path == path)
+        else {
+            return;
+        };
+
+        if crate::application::bookmark_controller::remove_bookmark(
+            &mut session.bookmarks,
+            page_raw,
+        ) {
+            refresh_bookmark_model(&app, &window);
+            persist_preferences(&app.preferences, &preferences_path_remove_bm, Some(&window));
+            let msg = barepdf_i18n::t(app.preferences.language.resolve(), "bookmark.removed");
+            show_banner(&window, msg, false);
+        }
     });
 
     let weak = window.as_weak();
@@ -581,6 +670,68 @@ mod tests {
             window.invoke_request_start_onboarding();
             assert!(window.get_onboarding_open());
             assert_eq!(window.get_onboarding_step(), 0);
+
+            let _ = scheduler.shutdown();
+        });
+    }
+
+    #[test]
+    fn bookmark_add_toggle_and_remove_callbacks_update_model_and_current_page_state() {
+        use slint::Model;
+        crate::presentation::test_support::run_on_ui_thread(|| {
+            let dir = tempfile::tempdir().expect("temp dir");
+            let prefs_path = dir.path().join("prefs.json");
+            let doc_path = dir.path().join("sample.pdf");
+            let mut app = AppState::new(UserPreferences::default());
+            app.application
+                .tabs
+                .open(doc_path.clone(), "sample.pdf".to_string());
+            app.current_page = 2;
+
+            let state = Rc::new(RefCell::new(app));
+            let window = AppWindow::new().expect("headless AppWindow constructs");
+            let scheduler = Rc::new(RenderScheduler::spawn(
+                MockBackend,
+                barepdf_core::MemoryBudget::new(1024 * 1024),
+            ));
+
+            connect_niche_feature_callbacks(&window, &state, &scheduler, &prefs_path);
+
+            assert!(!window.get_current_page_bookmarked());
+            assert_eq!(window.get_bookmark_items().row_count(), 0);
+
+            // Empty note adds default "Page N" title and marks current page bookmarked.
+            window.invoke_request_add_bookmark(slint::SharedString::from("   "));
+            assert!(window.get_current_page_bookmarked());
+            assert_eq!(window.get_bookmark_items().row_count(), 1);
+            let item = window.get_bookmark_items().row_data(0).unwrap();
+            assert_eq!(item.title.as_str(), "Page 3");
+            assert_eq!(item.page_index, 2);
+
+            // Custom note on already-bookmarked page renames without removing.
+            window.invoke_request_add_bookmark(slint::SharedString::from("Key Theorem"));
+            assert!(window.get_current_page_bookmarked());
+            assert_eq!(window.get_bookmark_items().row_count(), 1);
+            assert_eq!(
+                window
+                    .get_bookmark_items()
+                    .row_data(0)
+                    .unwrap()
+                    .title
+                    .as_str(),
+                "Key Theorem"
+            );
+
+            // Remove by page index clears the bookmark and updates current_page_bookmarked.
+            window.invoke_request_remove_bookmark(2);
+            assert!(!window.get_current_page_bookmarked());
+            assert_eq!(window.get_bookmark_items().row_count(), 0);
+
+            // Toggle adds and then removes.
+            window.invoke_request_toggle_bookmark();
+            assert!(window.get_current_page_bookmarked());
+            window.invoke_request_toggle_bookmark();
+            assert!(!window.get_current_page_bookmarked());
 
             let _ = scheduler.shutdown();
         });

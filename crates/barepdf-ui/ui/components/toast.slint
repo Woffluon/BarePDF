@@ -24,7 +24,7 @@ export component FloatingToastCard inherits Rectangle {
     animate opacity { duration: ThemeTokens.motion-medium; easing: ease-out; }
     animate y { duration: ThemeTokens.motion-medium; easing: ease-out; }
 
-    background: ThemeTokens.dark ? #2c2c2c : #ffffff;
+    background: ThemeTokens.layer-elevated;
     border-radius: ThemeTokens.overlay-radius;
     border-width: 1px;
     border-color: ThemeTokens.stroke;
@@ -41,8 +41,8 @@ export component FloatingToastCard inherits Rectangle {
         border-radius: 1.5px;
         background: root.kind == 1 ? ThemeTokens.accent
             : (root.kind == 2 ? ThemeTokens.danger
-            : (root.kind == 3 ? #107c41
-            : (ThemeTokens.dark ? #60cdff : #0078d4)));
+            : (root.kind == 3 ? ThemeTokens.success
+            : ThemeTokens.info));
     }
 
     toast-layout := VerticalLayout {
@@ -57,14 +57,19 @@ export component FloatingToastCard inherits Rectangle {
             spacing: 8px;
             alignment: center;
 
-            // Icon
+            // Icon badge
             Rectangle {
-                width: 20px;
-                height: 20px;
+                width: 24px;
+                height: 24px;
                 y: (parent.height - self.height) / 2;
+                border-radius: ThemeTokens.control-radius;
+                background: root.kind == 1 ? ThemeTokens.accent-soft
+                    : (root.kind == 2 ? ThemeTokens.danger-soft
+                    : (root.kind == 3 ? ThemeTokens.success-soft
+                    : ThemeTokens.info-soft));
                 Image {
-                    width: 18px;
-                    height: 18px;
+                    width: 16px;
+                    height: 16px;
                     x: (parent.width - self.width) / 2;
                     y: (parent.height - self.height) / 2;
                     source: root.kind == 1 ? @image-url("../../../../assets/icons/arrow_rotate_clockwise_20_regular.svg")
@@ -73,8 +78,8 @@ export component FloatingToastCard inherits Rectangle {
                         : @image-url("../../../../assets/icons/document_pdf_20_regular.svg")));
                     colorize: root.kind == 1 ? ThemeTokens.accent
                         : (root.kind == 2 ? ThemeTokens.danger
-                        : (root.kind == 3 ? #107c41
-                        : (ThemeTokens.dark ? #60cdff : #0078d4)));
+                        : (root.kind == 3 ? ThemeTokens.success
+                        : ThemeTokens.info));
                     image-fit: contain;
                 }
             }
@@ -153,7 +158,7 @@ export component FloatingToastCard inherits Rectangle {
         if root.show-progress : Rectangle {
             height: 4px;
             border-radius: 2px;
-            background: ThemeTokens.dark ? #3e3e3e : #e8e8e8;
+            background: ThemeTokens.control-hover;
             clip: true;
 
             Rectangle {
@@ -203,7 +208,7 @@ export component FloatingPrintCard inherits Rectangle {
     animate opacity { duration: ThemeTokens.motion-medium; easing: ease-out; }
     animate y { duration: ThemeTokens.motion-medium; easing: ease-out; }
 
-    background: ThemeTokens.dark ? #2c2c2c : #ffffff;
+    background: ThemeTokens.layer-elevated;
     border-radius: ThemeTokens.overlay-radius;
     border-width: 1px;
     border-color: ThemeTokens.stroke;
@@ -234,13 +239,15 @@ export component FloatingPrintCard inherits Rectangle {
             alignment: center;
 
             Rectangle {
-                width: 20px;
-                height: 20px;
+                width: 24px;
+                height: 24px;
                 y: (parent.height - self.height) / 2;
+                border-radius: ThemeTokens.control-radius;
+                background: ThemeTokens.accent-soft;
                 Image {
                     source: @image-url("../../../../assets/icons/print_20_regular.svg");
-                    width: 18px;
-                    height: 18px;
+                    width: 16px;
+                    height: 16px;
                     x: (parent.width - self.width) / 2;
                     y: (parent.height - self.height) / 2;
                     colorize: ThemeTokens.accent;
@@ -302,7 +309,7 @@ export component FloatingPrintCard inherits Rectangle {
         Rectangle {
             height: 4px;
             border-radius: 2px;
-            background: ThemeTokens.dark ? #3e3e3e : #e8e8e8;
+            background: ThemeTokens.control-hover;
 
             Rectangle {
                 x: 0px;

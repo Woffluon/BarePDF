@@ -180,3 +180,56 @@ fn app_window_registers_and_invokes_core_callbacks() {
         assert_eq!(numpad_page.lock().unwrap().as_str(), "15");
     });
 }
+
+#[test]
+fn app_window_binds_theme_and_bookmark_controls() {
+    run_on_ui_thread(|| {
+        let app = AppWindow::new().expect("headless AppWindow should initialize");
+
+        assert_eq!(app.get_current_theme(), 0);
+        assert!(!app.get_current_page_bookmarked());
+        assert!(!app.get_theme_menu_open());
+
+        app.set_current_theme(3);
+        assert_eq!(app.get_current_theme(), 3);
+        app.set_current_theme(4);
+        assert_eq!(app.get_current_theme(), 4);
+
+        app.set_current_page_bookmarked(true);
+        assert!(app.get_current_page_bookmarked());
+
+        app.set_theme_menu_open(true);
+        assert!(app.get_theme_menu_open());
+
+        let selected_theme = Rc::new(AtomicI32::new(-1));
+        let added_bookmark_note = Rc::new(Mutex::new(String::new()));
+        let removed_bookmark_page = Rc::new(AtomicI32::new(-1));
+
+        {
+            let selected_theme = Rc::clone(&selected_theme);
+            app.on_request_change_theme(move |theme_idx| {
+                selected_theme.store(theme_idx, Ordering::SeqCst);
+            });
+        }
+        {
+            let added_bookmark_note = Rc::clone(&added_bookmark_note);
+            app.on_request_add_bookmark(move |note| {
+                *added_bookmark_note.lock().unwrap() = note.as_str().to_string();
+            });
+        }
+        {
+            let removed_bookmark_page = Rc::clone(&removed_bookmark_page);
+            app.on_request_remove_bookmark(move |page_idx| {
+                removed_bookmark_page.store(page_idx, Ordering::SeqCst);
+            });
+        }
+
+        app.invoke_request_change_theme(4);
+        app.invoke_request_add_bookmark(SharedString::from("Section 2"));
+        app.invoke_request_remove_bookmark(7);
+
+        assert_eq!(selected_theme.load(Ordering::SeqCst), 4);
+        assert_eq!(added_bookmark_note.lock().unwrap().as_str(), "Section 2");
+        assert_eq!(removed_bookmark_page.load(Ordering::SeqCst), 7);
+    });
+}

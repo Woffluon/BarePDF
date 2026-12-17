@@ -9,7 +9,9 @@ use super::render_dispatch::{
 };
 use super::THUMB_ROW_HEIGHT;
 use crate::application::DocumentController;
-use crate::presentation::models::{refresh_thumbnail_selection, refresh_tool_thumbnails};
+use crate::presentation::models::{
+    refresh_thumbnail_selection, refresh_tool_thumbnails, sync_current_page_bookmarked,
+};
 use crate::presentation::state::{AppState, LayoutKey};
 use barepdf_core::{ContinuousLayout, PageIndex, ViewingMode, WindowMode, ZoomFactor, ZoomMode};
 use barepdf_render::{RenderCommand, RenderScheduler};
@@ -191,6 +193,9 @@ pub(crate) fn process_view_changes(
             }
         }
         refresh_thumbnail_selection(&mut app, window, previous_page);
+        if previous_page != page {
+            sync_current_page_bookmarked(&app, window);
+        }
     }
 
     if (thumbnail_scroll - app.last_thumbnail_scroll_y).abs() > THUMB_ROW_HEIGHT * 0.5 {
@@ -306,6 +311,7 @@ pub(crate) fn navigate_to_page_inner(
     request_next_dimensions_batch(app, scheduler);
     refresh_generation_bound_views(app, scheduler, window);
     refresh_thumbnail_selection(app, window, previous_page);
+    sync_current_page_bookmarked(app, window);
 }
 
 #[allow(

@@ -90,6 +90,8 @@ pub(crate) fn theme_from_index(index: i32) -> ThemeMode {
     match index {
         1 => ThemeMode::Light,
         2 => ThemeMode::Dark,
+        3 => ThemeMode::Sepia,
+        4 => ThemeMode::Midnight,
         _ => ThemeMode::System,
     }
 }
@@ -99,6 +101,8 @@ pub(super) const fn theme_index(theme: ThemeMode) -> i32 {
         ThemeMode::System => 0,
         ThemeMode::Light => 1,
         ThemeMode::Dark => 2,
+        ThemeMode::Sepia => 3,
+        ThemeMode::Midnight => 4,
     }
 }
 
@@ -152,6 +156,9 @@ pub(crate) fn update_ui_strings(window: &AppWindow, language: ResolvedLanguage) 
     set_text!(set_text_thumbnails, "sidebar.thumbnails");
     set_text!(set_text_outline, "sidebar.outline");
     set_text!(set_text_bookmarks, "sidebar.bookmarks");
+    set_text!(set_text_bookmark_add, "bookmark.add");
+    set_text!(set_text_bookmark_remove, "bookmark.remove");
+    set_text!(set_text_bookmark_title_placeholder, "bookmark.placeholder");
     set_text!(set_text_new_tab, "tab.new");
     set_text!(set_text_view, "view.mode");
     set_text!(set_text_zoom_in, "zoom.in");
@@ -298,6 +305,9 @@ pub(crate) fn update_ui_strings(window: &AppWindow, language: ResolvedLanguage) 
     set_text!(set_text_settings_turkish, "language.turkish");
     set_text!(set_text_settings_light, "settings.theme.light");
     set_text!(set_text_settings_dark, "settings.theme.dark");
+    set_text!(set_text_settings_sepia, "settings.theme.sepia");
+    set_text!(set_text_settings_midnight, "settings.theme.midnight");
+    set_text!(set_text_theme_quick, "toolbar.theme");
     set_text!(set_text_settings_appearance, "settings.appearance");
     set_text!(set_text_minimize, "window.minimize");
     set_text!(set_text_maximize, "window.maximize");
