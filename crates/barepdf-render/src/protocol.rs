@@ -176,7 +176,6 @@ pub enum RenderEvent {
 }
 
 #[cfg(test)]
-#[allow(deprecated)]
 mod tests {
     use super::*;
 
@@ -185,7 +184,7 @@ mod tests {
             request_id: RequestId::new(1),
             generation,
             document_id: DocumentId::new(7),
-            page_index: PageIndex::from_raw(2),
+            page_index: PageIndex::checked_new(2).expect("valid test page index"),
             target_width: 800,
             target_height: 1000,
             rotation: Rotation::Degrees0,

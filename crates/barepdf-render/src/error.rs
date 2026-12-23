@@ -2,8 +2,10 @@ use barepdf_core::PdfError;
 
 #[derive(Debug, thiserror::Error)]
 pub enum RenderError {
+    /// Returned when event channels are disconnected after the worker exits and queued events drain.
     #[error("Render worker stopped")]
     WorkerStopped,
+    /// Returned when the worker panics or fails to stop within the bounded shutdown deadline.
     #[error("Render worker did not terminate cleanly")]
     WorkerTerminated,
     #[error(transparent)]

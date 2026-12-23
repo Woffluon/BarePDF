@@ -68,7 +68,7 @@ impl PdfDocument for MockSearchDocument {
             .chars()
             .enumerate()
             .map(|(i, ch)| GlyphRect {
-                x: i as f32 * 10.0,
+                x: f32::from(u16::try_from(i).expect("mock glyph index fits in u16")) * 10.0,
                 y: 20.0,
                 width: 8.0,
                 height: 12.0,
@@ -226,7 +226,7 @@ fn search_document_flow_empty_query_returns_empty_results() {
 
     assert!(scheduler.send_command(RenderCommand::SearchDocument {
         document_id: doc_id,
-        query: "".to_string(),
+        query: String::new(),
         range: None,
     }));
 
@@ -247,7 +247,7 @@ fn search_document_flow_empty_query_returns_empty_results() {
     }
 
     let matches = results.expect("should receive empty search results");
-    assert!(matches.is_empty());
+    assert_eq!(matches, [] as [SearchMatchRecord; 0]);
 }
 
 #[test]
@@ -295,7 +295,7 @@ fn search_document_flow_no_matches_found() {
     }
 
     let matches = results.expect("should receive search results");
-    assert!(matches.is_empty());
+    assert_eq!(matches, [] as [SearchMatchRecord; 0]);
 }
 
 #[test]

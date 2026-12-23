@@ -53,14 +53,6 @@ fn resolve_total_ram_mb(env_override: Option<&str>, platform_ram_mb: Option<u64>
 }
 
 fn detect_system_ram_mb() -> Option<u64> {
-    if let Ok(val) = std::env::var("BAREPDF_TOTAL_RAM_MB") {
-        if let Ok(mb) = val.trim().parse::<u64>() {
-            if mb > 0 {
-                return Some(mb);
-            }
-        }
-    }
-
     #[cfg(target_os = "linux")]
     {
         if let Ok(meminfo) = std::fs::read_to_string("/proc/meminfo") {

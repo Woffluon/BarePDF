@@ -294,6 +294,10 @@ impl<B: PdfBackend> RenderWorker<B> {
         });
         match result {
             Ok((document, (count, first_page_dimensions))) => {
+                if self.shutdown_requested() {
+                    return false;
+                }
+                self.cache.evict_document(document_id);
                 self.active_docs.put(document_id, document);
                 emit_critical(
                     &self.shutdown_receiver,
@@ -346,26 +350,28 @@ impl<B: PdfBackend> RenderWorker<B> {
             self.observability.cache_hit();
             return self.emit_rendered(job, bitmap);
         }
-        if let Some(bitmap) = self.cache.get_larger_compatible(
-            job.document_id,
-            job.page_index.get(),
-            job.rotation,
-            invert_colors,
-            job.target_width,
-            job.target_height,
-        ) {
-            tracing::debug!(
-                target: "barepdf_render::worker",
-                document_id = job.document_id.get(),
-                page = job.page_index.get(),
-                cached_w = bitmap.width(),
-                cached_h = bitmap.height(),
-                target_w = job.target_width,
-                target_h = job.target_height,
-                "reusing larger compatible cached bitmap for downscale-serve"
-            );
-            self.observability.cache_hit();
-            return self.emit_rendered(job, bitmap);
+        if matches!(job.kind, RenderKind::Page) {
+            if let Some(bitmap) = self.cache.get_larger_compatible(
+                job.document_id,
+                job.page_index.get(),
+                job.rotation,
+                invert_colors,
+                job.target_width,
+                job.target_height,
+            ) {
+                tracing::debug!(
+                    target: "barepdf_render::worker",
+                    document_id = job.document_id.get(),
+                    page = job.page_index.get(),
+                    cached_w = bitmap.width(),
+                    cached_h = bitmap.height(),
+                    target_w = job.target_width,
+                    target_h = job.target_height,
+                    "reusing larger compatible cached bitmap for downscale-serve"
+                );
+                self.observability.cache_hit();
+                return self.emit_rendered(job, bitmap);
+            }
         }
         self.observability.cache_miss();
         let Some(document) = self.active_docs.get(&job.document_id) else {
@@ -1237,6 +1243,60 @@ mod tests {
                 assert_eq!(bitmap.height(), 10);
             }
             other => panic!("expected PageRendered, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn worker_does_not_reuse_larger_page_bitmap_for_thumbnail_request() {
+        let (_shutdown_tx, shutdown_rx) = unbounded();
+        let (critical_tx, _critical_rx) = unbounded();
+        let (event_tx, event_rx) = unbounded();
+        let mut worker = RenderWorker::new(
+            TestBackend,
+            MemoryBudget::new(1024 * 1024),
+            Arc::new(AtomicU64::new(1)),
+            Arc::new(Mutex::new(HashSet::new())),
+            shutdown_rx,
+            critical_tx,
+            event_tx,
+        );
+        let doc_id = DocumentId::new(1);
+        assert!(worker.open_document(doc_id, Path::new("dummy.pdf"), None));
+
+        assert!(worker.render_page(&RenderJob {
+            request_id: RequestId::new(1),
+            generation: 1,
+            document_id: doc_id,
+            page_index: PageIndex::zero(),
+            target_width: 10,
+            target_height: 10,
+            rotation: Rotation::Degrees0,
+            priority: Priority::Visible,
+            kind: RenderKind::Page,
+        }));
+        let _ = event_rx.try_recv().expect("page render event received");
+
+        assert!(worker.render_page(&RenderJob {
+            request_id: RequestId::new(2),
+            generation: 1,
+            document_id: doc_id,
+            page_index: PageIndex::zero(),
+            target_width: 5,
+            target_height: 5,
+            rotation: Rotation::Degrees0,
+            priority: Priority::Thumbnail,
+            kind: RenderKind::Thumbnail,
+        }));
+        let thumb_event = event_rx
+            .try_recv()
+            .expect("thumbnail render event received");
+        match thumb_event {
+            RenderEvent::PageRendered { bitmap, kind, .. } => {
+                assert_eq!(kind, RenderKind::Thumbnail);
+                assert_eq!(bitmap.width(), 5);
+                assert_eq!(bitmap.height(), 5);
+            }
+            other => panic!("expected thumbnail PageRendered, got {other:?}"),
         }
     }
 

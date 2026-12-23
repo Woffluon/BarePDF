@@ -164,7 +164,7 @@ impl RenderScheduler {
         self.shutdown_requested.store(true, Ordering::Release);
         !matches!(
             self.shutdown_sender.try_send(()),
-            Err(TrySendError::Disconnected(_))
+            Err(TrySendError::Disconnected(()))
         )
     }
 
@@ -966,91 +966,88 @@ mod tests {
         }
     }
 
+    struct GateOnceBackend {
+        gate: Arc<AtomicBool>,
+        render_started: Sender<()>,
+        render_release: Receiver<()>,
+    }
+    struct GateOnceDocument {
+        gate: Arc<AtomicBool>,
+        render_started: Sender<()>,
+        render_release: Receiver<()>,
+    }
+    impl PdfBackend for GateOnceBackend {
+        fn open_path(
+            &self,
+            _path: &Path,
+            _password: Option<&str>,
+        ) -> Result<Box<dyn PdfDocument>, PdfError> {
+            Ok(Box::new(GateOnceDocument {
+                gate: Arc::clone(&self.gate),
+                render_started: self.render_started.clone(),
+                render_release: self.render_release.clone(),
+            }))
+        }
+        fn open_bytes(
+            &self,
+            _bytes: Vec<u8>,
+            _password: Option<&str>,
+        ) -> Result<Box<dyn PdfDocument>, PdfError> {
+            self.open_path(Path::new("gate.pdf"), None)
+        }
+    }
+    impl PdfDocument for GateOnceDocument {
+        fn page_count(&self) -> Result<PageCount, PdfError> {
+            Ok(PageCount::new(256).expect("non-zero"))
+        }
+        fn page_dimensions(&self, _page_index: PageIndex) -> Result<(f32, f32), PdfError> {
+            Ok((600.0, 800.0))
+        }
+        fn render_page(
+            &self,
+            _page_index: PageIndex,
+            _target_width: u32,
+            _target_height: u32,
+            _rotation: Rotation,
+        ) -> Result<RawBitmap, PdfError> {
+            if self.gate.swap(false, Ordering::AcqRel) {
+                let _ = self.render_started.try_send(());
+                let _ = self.render_release.recv_timeout(Duration::from_secs(5));
+            }
+            RawBitmap::new(1, 1, vec![0; 4]).map_err(|_| PdfError::RenderingFailed {
+                page_index: 0,
+                reason: "mock bitmap layout is invalid".into(),
+            })
+        }
+        fn extract_text(&self, _page_index: PageIndex) -> Result<String, PdfError> {
+            Ok(String::new())
+        }
+        fn extract_text_spans(&self, _page_index: PageIndex) -> Result<Vec<TextSpan>, PdfError> {
+            Ok(Vec::new())
+        }
+        fn get_page_text_geometry(
+            &self,
+            page_index: PageIndex,
+        ) -> Result<PageTextGeometry, PdfError> {
+            Ok(PageTextGeometry {
+                page_index,
+                glyphs: Vec::new(),
+                links: Vec::new(),
+            })
+        }
+        fn get_outline(&self) -> Result<Vec<OutlineNode>, PdfError> {
+            Ok(Vec::new())
+        }
+        fn annotations(
+            &self,
+            _page: PageIndex,
+        ) -> Result<Vec<barepdf_pdf::AnnotationRecord>, PdfError> {
+            Ok(Vec::new())
+        }
+    }
+
     #[test]
     fn visible_page_is_prioritized_ahead_of_queued_thumbnail_burst() {
-        struct GateOnceBackend {
-            gate: Arc<AtomicBool>,
-            render_started: Sender<()>,
-            render_release: Receiver<()>,
-        }
-        struct GateOnceDocument {
-            gate: Arc<AtomicBool>,
-            render_started: Sender<()>,
-            render_release: Receiver<()>,
-        }
-        impl PdfBackend for GateOnceBackend {
-            fn open_path(
-                &self,
-                _path: &Path,
-                _password: Option<&str>,
-            ) -> Result<Box<dyn PdfDocument>, PdfError> {
-                Ok(Box::new(GateOnceDocument {
-                    gate: Arc::clone(&self.gate),
-                    render_started: self.render_started.clone(),
-                    render_release: self.render_release.clone(),
-                }))
-            }
-            fn open_bytes(
-                &self,
-                _bytes: Vec<u8>,
-                _password: Option<&str>,
-            ) -> Result<Box<dyn PdfDocument>, PdfError> {
-                self.open_path(Path::new("gate.pdf"), None)
-            }
-        }
-        impl PdfDocument for GateOnceDocument {
-            fn page_count(&self) -> Result<PageCount, PdfError> {
-                Ok(PageCount::new(256).expect("non-zero"))
-            }
-            fn page_dimensions(&self, _page_index: PageIndex) -> Result<(f32, f32), PdfError> {
-                Ok((600.0, 800.0))
-            }
-            fn render_page(
-                &self,
-                _page_index: PageIndex,
-                _target_width: u32,
-                _target_height: u32,
-                _rotation: Rotation,
-            ) -> Result<RawBitmap, PdfError> {
-                if self.gate.swap(false, Ordering::AcqRel) {
-                    let _ = self.render_started.try_send(());
-                    let _ = self.render_release.recv_timeout(Duration::from_secs(5));
-                }
-                RawBitmap::new(1, 1, vec![0; 4]).map_err(|_| PdfError::RenderingFailed {
-                    page_index: 0,
-                    reason: "mock bitmap layout is invalid".into(),
-                })
-            }
-            fn extract_text(&self, _page_index: PageIndex) -> Result<String, PdfError> {
-                Ok(String::new())
-            }
-            fn extract_text_spans(
-                &self,
-                _page_index: PageIndex,
-            ) -> Result<Vec<TextSpan>, PdfError> {
-                Ok(Vec::new())
-            }
-            fn get_page_text_geometry(
-                &self,
-                page_index: PageIndex,
-            ) -> Result<PageTextGeometry, PdfError> {
-                Ok(PageTextGeometry {
-                    page_index,
-                    glyphs: Vec::new(),
-                    links: Vec::new(),
-                })
-            }
-            fn get_outline(&self) -> Result<Vec<OutlineNode>, PdfError> {
-                Ok(Vec::new())
-            }
-            fn annotations(
-                &self,
-                _page: PageIndex,
-            ) -> Result<Vec<barepdf_pdf::AnnotationRecord>, PdfError> {
-                Ok(Vec::new())
-            }
-        }
-
         let (started_tx, started_rx) = bounded(1);
         let (release_tx, release_rx) = bounded(1);
         let scheduler = RenderScheduler::spawn(

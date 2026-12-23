@@ -537,7 +537,7 @@ mod tests {
         assert_eq!(cache.current_bytes(), 16);
 
         for (page, weak) in weak_pages.into_iter().enumerate() {
-            let page_u32 = page as u32;
+            let page_u32 = u32::try_from(page).expect("page index fits in u32");
             if (3..=5).contains(&page_u32) {
                 assert!(cache.get(&key(page_u32)).is_some());
                 assert!(weak.upgrade().is_some());
