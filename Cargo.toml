@@ -74,6 +74,7 @@ opt-level = 2
 opt-level = 3
 lto = "thin"
 codegen-units = 1
+# Required by COM/Win32 FFI `catch_unwind` guards in barepdf-thumbnail & barepdf-platform-windows.
 panic = "unwind"
 strip = "symbols"
 

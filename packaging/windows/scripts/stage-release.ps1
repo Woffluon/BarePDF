@@ -12,6 +12,8 @@ if (-not $CargoPath) {
 }
 $CargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $env:USERPROFILE ".cargo" }
 $RustupHome = if ($env:RUSTUP_HOME) { $env:RUSTUP_HOME } else { Join-Path $env:USERPROFILE ".rustup" }
+# Cargo replaces .cargo/config.toml [build].rustflags whenever CARGO_ENCODED_RUSTFLAGS is set.
+# Keep all required flags from .cargo/config.toml duplicated here until a single source is used.
 $RemapFlags = @(
     "--remap-path-prefix=$($env:USERPROFILE)=/user",
     "--remap-path-prefix=$RustupHome=/rustup",
