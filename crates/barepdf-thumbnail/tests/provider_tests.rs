@@ -37,7 +37,7 @@ fn test_invalid_bitmap_inputs_return_none() {
 fn test_aspect_ratio_clamping() {
     let (w, h) = calculate_thumbnail_dimensions(1000.0, 10.0, 256);
     assert_eq!(w, 256);
-    assert!(h >= 1);
+    assert_eq!(h, 3);
 }
 
 fn create_memory_stream(bytes: &[u8]) -> IStream {
@@ -81,7 +81,7 @@ fn test_concurrent_get_thumbnail_stress_8_threads() {
                 let mut hbmp = HBITMAP::default();
                 let mut alpha: WTS_ALPHATYPE = WTSAT_UNKNOWN;
                 // SAFETY: `hbmp` and `alpha` are valid stack out-pointers.
-                let result = unsafe { provider.GetThumbnail(128, &mut hbmp, &mut alpha) };
+                let result = unsafe { provider.GetThumbnail(128, &raw mut hbmp, &raw mut alpha) };
 
                 match result {
                     Ok(()) => {

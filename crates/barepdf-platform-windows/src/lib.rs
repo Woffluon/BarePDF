@@ -45,8 +45,8 @@ pub use watcher::{DocumentFileWatcher, FileChangeWatcher, WindowsDocumentFileWat
 #[cfg(windows)]
 pub use window_chrome::{
     apply_frameless_style, apply_window_placement, begin_native_drag, capture_window_placement,
-    from_resize_edge, hit_test_code, is_window_maximized, is_window_minimized, send_window_command,
-    set_fullscreen_window_bounds, WindowCommand, WindowHit, WindowPlacementState,
+    is_window_maximized, is_window_minimized, send_window_command, set_fullscreen_window_bounds,
+    WindowCommand, WindowHit, WindowPlacementState,
 };
 
 #[cfg(windows)]
@@ -59,7 +59,7 @@ pub fn reduce_visual_effects() -> bool {
     };
 
     let mut high_contrast = HIGHCONTRASTW {
-        cbSize: size_of::<HIGHCONTRASTW>() as u32,
+        cbSize: u32::try_from(size_of::<HIGHCONTRASTW>()).unwrap_or(u32::MAX),
         dwFlags: 0,
         lpszDefaultScheme: std::ptr::null_mut(),
     };
@@ -69,7 +69,7 @@ pub fn reduce_visual_effects() -> bool {
         SystemParametersInfoW(
             SPI_GETHIGHCONTRAST,
             high_contrast.cbSize,
-            (&mut high_contrast as *mut HIGHCONTRASTW).cast(),
+            (&raw mut high_contrast).cast(),
             0,
         ) != 0
     }
@@ -79,7 +79,7 @@ pub fn reduce_visual_effects() -> bool {
         SystemParametersInfoW(
             SPI_GETCLIENTAREAANIMATION,
             0,
-            (&mut client_area_animations as *mut i32).cast(),
+            (&raw mut client_area_animations).cast(),
             0,
         ) != 0
     }
@@ -125,6 +125,7 @@ pub fn detect_total_ram_mb() -> Option<u64> {
     Some(status.ullTotalPhys / (1024 * 1024))
 }
 
+/// Fails safe by reducing visual effects whenever accessibility queries return `None`.
 #[cfg(any(windows, test))]
 fn should_reduce_visual_effects(
     high_contrast_active: Option<bool>,

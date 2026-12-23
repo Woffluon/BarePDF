@@ -4,7 +4,8 @@ use crate::{add_active_object, remove_active_object};
 use pdfium_render::prelude::*;
 use std::error::Error as StdError;
 use std::fmt;
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{compiler_fence, Ordering};
+use std::sync::Mutex;
 use windows::core::{implement, Error, Result, HRESULT};
 use windows::Win32::Foundation::{
     E_FAIL, E_INVALIDARG, E_OUTOFMEMORY, E_POINTER, E_UNEXPECTED, HMODULE,
@@ -106,11 +107,48 @@ impl ThumbnailError {
     }
 }
 
+struct ZeroizingPdfBytes(Vec<u8>);
+
+impl ZeroizingPdfBytes {
+    fn as_slice(&self) -> &[u8] {
+        &self.0
+    }
+}
+
+impl Drop for ZeroizingPdfBytes {
+    fn drop(&mut self) {
+        zeroize_bytes(&mut self.0);
+    }
+}
+
+fn zeroize_bytes(bytes: &mut [u8]) {
+    for byte in bytes {
+        // SAFETY: `byte` is a valid exclusively borrowed element; volatile writes prevent dead-store
+        // elimination so sensitive PDF bytes are cleared before the allocation is returned.
+        unsafe {
+            std::ptr::write_volatile(byte, 0);
+        }
+    }
+    compiler_fence(Ordering::SeqCst);
+}
+
+fn validate_rendered_dimensions(width: i32, height: i32) -> ThumbnailResult<(u32, u32)> {
+    let width = u32::try_from(width)
+        .ok()
+        .filter(|&w| w > 0 && w <= MAX_THUMBNAIL_DIMENSION)
+        .ok_or(ThumbnailError::InvalidBitmapDimensions)?;
+    let height = u32::try_from(height)
+        .ok()
+        .filter(|&h| h > 0 && h <= MAX_THUMBNAIL_DIMENSION)
+        .ok_or(ThumbnailError::InvalidBitmapDimensions)?;
+    Ok((width, height))
+}
+
 /// Windows Shell Thumbnail Provider implementation for `BarePDF`.
 #[implement(IInitializeWithStream, IThumbnailProvider)]
 pub struct BarePdfThumbnailProvider {
     hinstance: HMODULE,
-    pdf_bytes: Mutex<Option<Arc<[u8]>>>,
+    pdf_bytes: Mutex<Option<ZeroizingPdfBytes>>,
 }
 
 impl BarePdfThumbnailProvider {
@@ -161,7 +199,7 @@ impl BarePdfThumbnailProvider {
                 .map_err(ThumbnailError::PdfiumInitialization)?;
             let document = session
                 .pdfium()
-                .load_pdf_from_byte_slice(pdf_data.as_ref(), None)
+                .load_pdf_from_byte_slice(pdf_data.as_slice(), None)
                 .map_err(ThumbnailError::DocumentLoad)?;
             let pages = document.pages();
 
@@ -196,10 +234,7 @@ impl BarePdfThumbnailProvider {
             let bitmap = first_page
                 .render_with_config(&render_config)
                 .map_err(ThumbnailError::Render)?;
-            let width = u32::try_from(bitmap.width())
-                .map_err(|_| ThumbnailError::InvalidBitmapDimensions)?;
-            let height = u32::try_from(bitmap.height())
-                .map_err(|_| ThumbnailError::InvalidBitmapDimensions)?;
+            let (width, height) = validate_rendered_dimensions(bitmap.width(), bitmap.height())?;
             let rgba = bitmap.as_rgba_bytes();
             (width, height, rgba)
         };
@@ -214,8 +249,8 @@ impl Drop for BarePdfThumbnailProvider {
     }
 }
 
-fn read_stream(stream: &IStream) -> ThumbnailResult<Arc<[u8]>> {
-    let mut buffer = Vec::new();
+fn read_stream(stream: &IStream) -> ThumbnailResult<ZeroizingPdfBytes> {
+    let mut buffer = ZeroizingPdfBytes(Vec::new());
     let mut chunk = Vec::new();
     chunk
         .try_reserve_exact(STREAM_CHUNK_BYTES)
@@ -247,6 +282,7 @@ fn read_stream(stream: &IStream) -> ThumbnailResult<Arc<[u8]>> {
         }
 
         let new_length = buffer
+            .0
             .len()
             .checked_add(read_length)
             .ok_or(ThumbnailError::StreamTooLarge)?;
@@ -255,13 +291,14 @@ fn read_stream(stream: &IStream) -> ThumbnailResult<Arc<[u8]>> {
         }
 
         buffer
+            .0
             .try_reserve(read_length)
             .map_err(|_| ThumbnailError::Allocation)?;
-        buffer.extend_from_slice(&chunk[..read_length]);
+        buffer.0.extend_from_slice(&chunk[..read_length]);
     }
 
-    (!buffer.is_empty())
-        .then_some(Arc::from(buffer))
+    (!buffer.0.is_empty())
+        .then_some(buffer)
         .ok_or(ThumbnailError::EmptyStream)
 }
 
@@ -271,7 +308,11 @@ impl IInitializeWithStream_Impl for BarePdfThumbnailProvider_Impl {
             self.initialize(pstream)
                 .map_err(ThumbnailError::into_com_error)
         })
-        .unwrap_or_else(|_| Err(Error::from(E_UNEXPECTED)))
+        .unwrap_or_else(|_panic| {
+            #[cfg(debug_assertions)]
+            crate::debug_log("BarePdfThumbnailProvider::Initialize panicked");
+            Err(Error::from(E_UNEXPECTED))
+        })
     }
 }
 
@@ -311,7 +352,11 @@ impl IThumbnailProvider_Impl for BarePdfThumbnailProvider_Impl {
             Ok(())
         }));
 
-        res.unwrap_or_else(|_| Err(Error::from(E_UNEXPECTED)))
+        res.unwrap_or_else(|_panic| {
+            #[cfg(debug_assertions)]
+            crate::debug_log("BarePdfThumbnailProvider::GetThumbnail panicked");
+            Err(Error::from(E_UNEXPECTED))
+        })
     }
 }
 
@@ -329,40 +374,74 @@ mod tests {
         let res = unsafe { provider.GetThumbnail(256, std::ptr::null_mut(), std::ptr::null_mut()) };
         assert_eq!(res.unwrap_err().code(), E_POINTER);
 
-        // Misaligned pointer for phbmp
+        // Misaligned non-null pointer for phbmp (never dereferenced)
         let mut alpha: WTS_ALPHATYPE = WTSAT_UNKNOWN;
-        let mut aligned_buf = [0u8; 16];
-        // SAFETY: `aligned_buf` has 16 bytes; offsetting by 1 byte stays within the allocation.
-        let misaligned_phbmp = unsafe { aligned_buf.as_mut_ptr().add(1) as *mut HBITMAP };
+        let misaligned_phbmp = std::ptr::without_provenance_mut::<HBITMAP>(1);
         // SAFETY: Testing that GetThumbnail rejects misaligned `phbmp` with E_POINTER before dereferencing.
-        let res = unsafe { provider.GetThumbnail(256, misaligned_phbmp, &mut alpha) };
+        let res = unsafe { provider.GetThumbnail(256, misaligned_phbmp, &raw mut alpha) };
         assert_eq!(res.unwrap_err().code(), E_POINTER);
 
-        // Misaligned pointer for pdwalpha
+        // Misaligned non-null pointer for pdwalpha (never dereferenced)
         let mut hbmp: HBITMAP = HBITMAP::default();
-        // SAFETY: `aligned_buf` has 16 bytes; offsetting by 1 byte stays within the allocation.
-        let misaligned_pdwalpha = unsafe { aligned_buf.as_mut_ptr().add(1) as *mut WTS_ALPHATYPE };
+        let misaligned_pdwalpha = std::ptr::without_provenance_mut::<WTS_ALPHATYPE>(1);
         // SAFETY: Testing that GetThumbnail rejects misaligned `pdwalpha` with E_POINTER before dereferencing.
-        let res = unsafe { provider.GetThumbnail(256, &mut hbmp, misaligned_pdwalpha) };
+        let res = unsafe { provider.GetThumbnail(256, &raw mut hbmp, misaligned_pdwalpha) };
         assert_eq!(res.unwrap_err().code(), E_POINTER);
     }
 
     #[test]
     fn get_thumbnail_releases_pdf_bytes_buffer_after_call() {
         let provider = BarePdfThumbnailProvider::new(HMODULE(std::ptr::null_mut()));
-        let payload: Arc<[u8]> = Arc::from(vec![b'%'; 4096]);
-        let weak_ref = Arc::downgrade(&payload);
+        let payload = ZeroizingPdfBytes(vec![b'%'; 4096]);
 
         {
             let mut guard = provider.pdf_bytes.lock().unwrap();
             *guard = Some(payload);
         }
-        assert_eq!(weak_ref.strong_count(), 1);
 
-        // Calling get_thumbnail consumes the buffer via `std::mem::take` / `Option::take`
+        // Calling get_thumbnail consumes the buffer via `Option::take` and drops it.
         let _ = provider.get_thumbnail(256);
 
         assert!(provider.pdf_bytes.lock().unwrap().is_none());
-        assert_eq!(weak_ref.strong_count(), 0);
+    }
+
+    #[test]
+    fn zeroize_bytes_clears_sensitive_payload() {
+        let mut payload = vec![0xAB_u8; 64];
+        zeroize_bytes(&mut payload);
+        assert!(payload.iter().all(|&b| b == 0));
+    }
+
+    #[test]
+    fn validate_rendered_dimensions_enforces_positive_and_max_cap() {
+        let max_dim_i32 = i32::try_from(MAX_THUMBNAIL_DIMENSION).expect("max dim fits in i32");
+        assert!(matches!(
+            validate_rendered_dimensions(0, 128),
+            Err(ThumbnailError::InvalidBitmapDimensions)
+        ));
+        assert!(matches!(
+            validate_rendered_dimensions(-1, 128),
+            Err(ThumbnailError::InvalidBitmapDimensions)
+        ));
+        assert!(matches!(
+            validate_rendered_dimensions(128, 0),
+            Err(ThumbnailError::InvalidBitmapDimensions)
+        ));
+        assert!(matches!(
+            validate_rendered_dimensions(max_dim_i32 + 1, 128),
+            Err(ThumbnailError::InvalidBitmapDimensions)
+        ));
+        assert!(matches!(
+            validate_rendered_dimensions(128, max_dim_i32 + 1),
+            Err(ThumbnailError::InvalidBitmapDimensions)
+        ));
+        assert_eq!(
+            validate_rendered_dimensions(1, 1).expect("1x1 valid"),
+            (1, 1)
+        );
+        assert_eq!(
+            validate_rendered_dimensions(max_dim_i32, max_dim_i32).expect("max cap valid"),
+            (MAX_THUMBNAIL_DIMENSION, MAX_THUMBNAIL_DIMENSION)
+        );
     }
 }

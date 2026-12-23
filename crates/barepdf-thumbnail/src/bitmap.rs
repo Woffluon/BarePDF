@@ -30,7 +30,12 @@ impl OwnedBitmap {
 #[allow(clippy::cast_precision_loss)] // Thumbnail dimensions are bounded by the Shell request.
 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // Positive finite values are clamped to 1..=cx.
 pub fn calculate_thumbnail_dimensions(page_width: f32, page_height: f32, cx: u32) -> (u32, u32) {
-    if page_width <= 0.0 || page_height <= 0.0 || cx == 0 {
+    if !page_width.is_finite()
+        || !page_height.is_finite()
+        || page_width <= 0.0
+        || page_height <= 0.0
+        || cx == 0
+    {
         return (cx.max(1), cx.max(1));
     }
 

@@ -107,7 +107,7 @@ impl WindowsPrinterDialog {
             PrintOrientation::from_index(orientation_index),
             PrintDuplex::OneSided,
         );
-        let Some(selection) = ffi::show_print_dialog(self.owner, page_count.get(), options)
+        let Some(selection) = ffi::show_print_dialog(self.owner, page_count.get(), &options)
             .inspect_err(|error| {
                 tracing::warn!(job_id = job_id.get(), %error, "Native print dialog failed");
             })?
@@ -193,6 +193,9 @@ impl WindowsPrinterSink {
         duplex: PrintDuplex,
         copies: u16,
     ) -> Result<Self, PrintError> {
+        if !(WindowsPrinterDialog::MIN_DPI..=WindowsPrinterDialog::MAX_DPI).contains(&target_dpi) {
+            return Err(PrintError::InvalidDpi(target_dpi));
+        }
         let device = ffi::create_direct_printer_device(printer_name, orientation, duplex, copies)
             .inspect_err(|error| {
             tracing::warn!(
@@ -281,8 +284,7 @@ mod tests {
 
     #[test]
     fn invalid_hwnd_is_sanitized_to_null() {
-        use windows_sys::Win32::Foundation::HWND;
-        let invalid_hwnd = 0xdeadbeef as HWND;
+        let invalid_hwnd = std::ptr::without_provenance_mut(0xDEAD_BEEF);
         let dialog = WindowsPrinterDialog::new(invalid_hwnd);
         assert_eq!(dialog.owner, std::ptr::null_mut());
     }

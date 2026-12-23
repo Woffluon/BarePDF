@@ -30,6 +30,8 @@ const EXPECTED_PDFIUM_DLL_SHA256: [u8; 32] = [
 /// Windows loader lock is held. Keeping `OnceLock<Pdfium>` alive until the host process (`prevhost`
 /// / `dllhost` / `explorer`) exits or unloads the module avoids loader-lock deadlocks.
 static PDFIUM: OnceLock<Pdfium> = OnceLock::new();
+/// Lock ordering: always acquire `PDFIUM_FFI_LOCK` before `PDFIUM_INIT_LOCK`. Both locks fail
+/// closed on poisoning so a panicked `PDFium` call never leaves corrupted global state usable.
 static PDFIUM_INIT_LOCK: Mutex<()> = Mutex::new(());
 static PDFIUM_FFI_LOCK: Mutex<()> = Mutex::new(());
 
@@ -309,37 +311,37 @@ impl Sha256 {
                 .wrapping_add(s1);
         }
 
-        let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut h] = *state;
+        let [mut va, mut vb, mut vc, mut vd, mut ve, mut vf, mut vg, mut vh] = *state;
         for (k, word) in Self::K.into_iter().zip(w) {
-            let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
-            let ch = (e & f) ^ ((!e) & g);
-            let temp1 = h
+            let s1 = ve.rotate_right(6) ^ ve.rotate_right(11) ^ ve.rotate_right(25);
+            let ch = (ve & vf) ^ ((!ve) & vg);
+            let temp1 = vh
                 .wrapping_add(s1)
                 .wrapping_add(ch)
                 .wrapping_add(k)
                 .wrapping_add(word);
-            let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
-            let maj = (a & b) ^ (a & c) ^ (b & c);
+            let s0 = va.rotate_right(2) ^ va.rotate_right(13) ^ va.rotate_right(22);
+            let maj = (va & vb) ^ (va & vc) ^ (vb & vc);
             let temp2 = s0.wrapping_add(maj);
 
-            h = g;
-            g = f;
-            f = e;
-            e = d.wrapping_add(temp1);
-            d = c;
-            c = b;
-            b = a;
-            a = temp1.wrapping_add(temp2);
+            vh = vg;
+            vg = vf;
+            vf = ve;
+            ve = vd.wrapping_add(temp1);
+            vd = vc;
+            vc = vb;
+            vb = va;
+            va = temp1.wrapping_add(temp2);
         }
 
-        state[0] = state[0].wrapping_add(a);
-        state[1] = state[1].wrapping_add(b);
-        state[2] = state[2].wrapping_add(c);
-        state[3] = state[3].wrapping_add(d);
-        state[4] = state[4].wrapping_add(e);
-        state[5] = state[5].wrapping_add(f);
-        state[6] = state[6].wrapping_add(g);
-        state[7] = state[7].wrapping_add(h);
+        state[0] = state[0].wrapping_add(va);
+        state[1] = state[1].wrapping_add(vb);
+        state[2] = state[2].wrapping_add(vc);
+        state[3] = state[3].wrapping_add(vd);
+        state[4] = state[4].wrapping_add(ve);
+        state[5] = state[5].wrapping_add(vf);
+        state[6] = state[6].wrapping_add(vg);
+        state[7] = state[7].wrapping_add(vh);
     }
 
     fn update(&mut self, mut data: &[u8]) {
@@ -526,7 +528,7 @@ mod tests {
             Err(PdfiumLoadError::ModulePathUnavailable)
         ));
 
-        let invalid_utf16 = [0xD800_u16, b'a' as u16];
+        let invalid_utf16 = [0xD800_u16, u16::from(b'a')];
         let invalid = resolve_pdfium_path_with(|buf| copy_utf16(&invalid_utf16, buf));
         assert!(matches!(invalid, Err(PdfiumLoadError::InvalidModulePath)));
     }

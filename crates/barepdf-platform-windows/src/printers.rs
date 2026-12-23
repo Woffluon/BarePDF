@@ -1,10 +1,27 @@
 pub use barepdf_platform::printing::InstalledPrinter;
 use std::ffi::OsString;
 use std::os::windows::ffi::OsStringExt;
+use windows_sys::Win32::Foundation::{GetLastError, ERROR_INSUFFICIENT_BUFFER};
 use windows_sys::Win32::Graphics::Printing::{
     EnumPrintersW, GetDefaultPrinterW, PRINTER_ENUM_CONNECTIONS, PRINTER_ENUM_LOCAL,
     PRINTER_INFO_4W,
 };
+
+const MAX_PRINTER_ENUM_BYTES: usize = 8 * 1024 * 1024;
+const MAX_DEFAULT_PRINTER_CHARS: usize = 4096;
+const MAX_PRINTER_ENUM_RETRIES: usize = 2;
+
+fn allocate_printer_buffer(bytes_needed: u32) -> Option<Vec<usize>> {
+    let byte_len = usize::try_from(bytes_needed).ok()?;
+    if byte_len == 0 || byte_len > MAX_PRINTER_ENUM_BYTES {
+        return None;
+    }
+    let word_len = byte_len.div_ceil(std::mem::size_of::<usize>());
+    let mut buffer = Vec::new();
+    buffer.try_reserve_exact(word_len).ok()?;
+    buffer.resize(word_len, 0_usize);
+    Some(buffer)
+}
 
 #[must_use]
 pub fn enumerate_installed_printers() -> Vec<InstalledPrinter> {
@@ -29,30 +46,39 @@ pub fn enumerate_installed_printers() -> Vec<InstalledPrinter> {
         );
     }
 
-    if bytes_needed == 0 {
-        return printers;
+    let mut buffer = None;
+    let mut succeeded = false;
+    for _ in 0..MAX_PRINTER_ENUM_RETRIES {
+        let Some(mut candidate) = allocate_printer_buffer(bytes_needed) else {
+            return printers;
+        };
+        // SAFETY: Buffer is appropriately sized according to `bytes_needed` and aligned to `usize`.
+        let success = unsafe {
+            EnumPrintersW(
+                flags,
+                std::ptr::null_mut(),
+                4,
+                candidate.as_mut_ptr().cast::<u8>(),
+                bytes_needed,
+                &raw mut bytes_needed,
+                &raw mut count,
+            )
+        };
+        if success != 0 {
+            buffer = Some(candidate);
+            succeeded = true;
+            break;
+        }
+        // SAFETY: `GetLastError` reads calling-thread state immediately after `EnumPrintersW`.
+        if unsafe { GetLastError() } != ERROR_INSUFFICIENT_BUFFER {
+            return printers;
+        }
     }
 
-    let word_len = (bytes_needed as usize).div_ceil(std::mem::size_of::<usize>());
-    let mut buffer = vec![0usize; word_len];
-    let buffer_bytes = buffer.len() * std::mem::size_of::<usize>();
-
-    // SAFETY: Buffer is appropriately sized according to `bytes_needed` and aligned to `usize`.
-    let success = unsafe {
-        EnumPrintersW(
-            flags,
-            std::ptr::null_mut(),
-            4,
-            buffer.as_mut_ptr().cast::<u8>(),
-            bytes_needed,
-            &raw mut bytes_needed,
-            &raw mut count,
-        )
+    let Some(buffer) = buffer.filter(|_| succeeded && count > 0) else {
+        return printers;
     };
-
-    if success == 0 || count == 0 {
-        return printers;
-    }
+    let buffer_bytes = buffer.len() * std::mem::size_of::<usize>();
 
     let valid_count = (count as usize).min(buffer_bytes / std::mem::size_of::<PRINTER_INFO_4W>());
     let info_ptr = buffer.as_ptr().cast::<PRINTER_INFO_4W>();
@@ -81,20 +107,27 @@ fn get_default_printer_name() -> Option<String> {
     unsafe {
         GetDefaultPrinterW(std::ptr::null_mut(), &raw mut size);
     }
-    if size == 0 {
-        return None;
+    for _ in 0..MAX_PRINTER_ENUM_RETRIES {
+        let char_len = usize::try_from(size).ok()?;
+        if char_len == 0 || char_len > MAX_DEFAULT_PRINTER_CHARS {
+            return None;
+        }
+        let mut buffer = Vec::new();
+        buffer.try_reserve_exact(char_len).ok()?;
+        buffer.resize(char_len, 0_u16);
+        // SAFETY: Buffer has `size` characters as requested.
+        let success = unsafe { GetDefaultPrinterW(buffer.as_mut_ptr(), &raw mut size) };
+        if success != 0 && size > 0 {
+            let len = usize::try_from(size.saturating_sub(1)).ok()?;
+            let slice = buffer.get(..len)?;
+            return Some(OsString::from_wide(slice).to_string_lossy().into_owned());
+        }
+        // SAFETY: `GetLastError` reads calling-thread state immediately after `GetDefaultPrinterW`.
+        if unsafe { GetLastError() } != ERROR_INSUFFICIENT_BUFFER {
+            return None;
+        }
     }
-
-    let mut buffer = vec![0u16; size as usize];
-    // SAFETY: Buffer has `size` characters as requested.
-    let success = unsafe { GetDefaultPrinterW(buffer.as_mut_ptr(), &raw mut size) };
-    if success == 0 || size == 0 {
-        return None;
-    }
-
-    let len = usize::try_from(size.saturating_sub(1)).ok()?;
-    let slice = buffer.get(..len)?;
-    Some(OsString::from_wide(slice).to_string_lossy().into_owned())
+    None
 }
 
 unsafe fn wide_ptr_to_string(ptr: *const u16, buffer_start: usize, buffer_end: usize) -> String {
@@ -129,7 +162,7 @@ mod tests {
         let printers = enumerate_installed_printers();
         // Even on machines with no printer, it should return an empty or valid list without crashing.
         for p in &printers {
-            assert!(!p.name.is_empty());
+            assert_ne!(p.name, "");
         }
     }
 
@@ -141,7 +174,7 @@ mod tests {
         assert!(default_count <= 1);
 
         for p in &printers {
-            assert!(!p.name.trim().is_empty());
+            assert_ne!(p.name.trim(), "");
             assert!(!p.name.contains('\0'));
         }
 
@@ -180,8 +213,13 @@ mod tests {
         let null_res = unsafe { wide_ptr_to_string(std::ptr::null(), buffer_start, buffer_end) };
         assert_eq!(null_res, "");
 
-        // SAFETY: Offsetting by 1 byte stays within `buffer`; pointer is not dereferenced when unaligned.
-        let unaligned_ptr = unsafe { buffer.as_ptr().add(1).cast::<u16>() };
+        // Construct an odd address within `[buffer_start, buffer_end)` without casting from `*const u8`.
+        let unaligned_addr = if buffer_start.is_multiple_of(2) {
+            buffer_start + 1
+        } else {
+            buffer_start
+        };
+        let unaligned_ptr = std::ptr::without_provenance::<u16>(unaligned_addr);
         assert!(!unaligned_ptr.is_aligned());
         // SAFETY: `wide_ptr_to_string` explicitly checks alignment before dereferencing.
         let unaligned_res = unsafe { wide_ptr_to_string(unaligned_ptr, buffer_start, buffer_end) };
@@ -248,5 +286,14 @@ mod tests {
         let valid_count = (reported_excessive_count as usize)
             .min(buffer_bytes / std::mem::size_of::<PRINTER_INFO_4W>());
         assert!(valid_count <= buffer_bytes / std::mem::size_of::<PRINTER_INFO_4W>());
+    }
+
+    #[test]
+    fn allocate_printer_buffer_rejects_zero_and_oversized_requests() {
+        assert!(allocate_printer_buffer(0).is_none());
+        let oversized = u32::try_from(MAX_PRINTER_ENUM_BYTES + 1).expect("oversized fits in u32");
+        assert!(allocate_printer_buffer(oversized).is_none());
+        assert!(allocate_printer_buffer(u32::MAX).is_none());
+        assert!(allocate_printer_buffer(128).is_some());
     }
 }

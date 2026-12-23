@@ -235,8 +235,7 @@ impl WindowsDocumentFileWatcher {
             target_path.to_path_buf()
         } else {
             std::env::current_dir()
-                .map(|cwd| cwd.join(target_path))
-                .unwrap_or_else(|_| target_path.to_path_buf())
+                .map_or_else(|_| target_path.to_path_buf(), |cwd| cwd.join(target_path))
         };
 
         let parent_dir = target_path.parent().ok_or(PlatformError::InvalidData {
@@ -272,12 +271,12 @@ impl WindowsDocumentFileWatcher {
             .name("barepdf-file-watcher".into())
             .spawn(move || {
                 run_watcher_loop(
-                    thread_target,
+                    &thread_target,
                     &thread_shutdown,
                     &thread_stop,
                     &change_handle,
                     debounce,
-                    thread_callback,
+                    &thread_callback,
                     initial_snapshot,
                 );
             })
@@ -348,12 +347,12 @@ fn debounce_wait_ms(remaining: Duration) -> u32 {
 }
 
 fn run_watcher_loop(
-    target_path: PathBuf,
+    target_path: &Path,
     shutdown: &AtomicBool,
     stop_event: &OwnedEventHandle,
     change_handle: &OwnedChangeNotificationHandle,
     debounce_duration: Duration,
-    callback: Arc<dyn Fn(FileChangeEvent) + Send + Sync + 'static>,
+    callback: &Arc<dyn Fn(FileChangeEvent) + Send + Sync + 'static>,
     mut last_snapshot: FileSnapshot,
 ) {
     let handles = [stop_event.as_raw(), change_handle.as_raw()];
@@ -440,23 +439,23 @@ fn run_watcher_loop(
         }
 
         // Write completion check: if file exists, verify it can be opened for reading
-        let mut current_snapshot = FileSnapshot::capture(&target_path);
+        let mut current_snapshot = FileSnapshot::capture(target_path);
         if current_snapshot.exists {
             for _ in 0..6 {
                 if shutdown.load(Ordering::Acquire) {
                     return;
                 }
-                if std::fs::File::open(&target_path).is_ok() {
+                if std::fs::File::open(target_path).is_ok() {
                     break;
                 }
                 std::thread::sleep(Duration::from_millis(50));
-                current_snapshot = FileSnapshot::capture(&target_path);
+                current_snapshot = FileSnapshot::capture(target_path);
             }
         }
 
         if current_snapshot.has_changed_from(&last_snapshot) {
             last_snapshot = current_snapshot;
-            callback(FileChangeEvent::Modified(target_path.clone()));
+            callback(FileChangeEvent::Modified(target_path.to_path_buf()));
         }
     }
 }

@@ -29,12 +29,25 @@ static G_HINSTANCE: AtomicIsize = AtomicIsize::new(0);
 static ACTIVE_OBJECTS: AtomicUsize = AtomicUsize::new(0);
 static SERVER_LOCKS: AtomicUsize = AtomicUsize::new(0);
 
+#[cfg(debug_assertions)]
+pub(crate) fn debug_log(message: &str) {
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn OutputDebugStringW(lp_output_string: *const u16);
+    }
+
+    let wide: Vec<u16> = message.encode_utf16().chain(std::iter::once(0)).collect();
+    // SAFETY: `wide` is a live NUL-terminated UTF-16 buffer for the synchronous Win32 call.
+    unsafe { OutputDebugStringW(wide.as_ptr()) };
+}
+
 fn get_hinstance() -> HMODULE {
     HMODULE(G_HINSTANCE.load(Ordering::Acquire) as *mut _)
 }
 
+/// Increments the active COM object counter, synchronized with `DllCanUnloadNow`'s `Acquire` load.
 pub(crate) fn add_active_object() {
-    ACTIVE_OBJECTS.fetch_add(1, Ordering::Release);
+    ACTIVE_OBJECTS.fetch_add(1, Ordering::AcqRel);
 }
 
 pub(crate) fn remove_active_object() {
@@ -45,7 +58,7 @@ pub(crate) fn remove_active_object() {
 
 fn update_server_lock_count(lock: bool) -> Result<()> {
     if lock {
-        SERVER_LOCKS.fetch_add(1, Ordering::Release);
+        SERVER_LOCKS.fetch_add(1, Ordering::AcqRel);
         return Ok(());
     }
 
@@ -75,12 +88,12 @@ impl Drop for BarePdfClassFactory {
 
 #[inline]
 pub(crate) fn is_aligned_ptr<T>(ptr: *const T) -> bool {
-    !ptr.is_null() && (ptr as usize).is_multiple_of(std::mem::align_of::<T>())
+    !ptr.is_null() && ptr.is_aligned()
 }
 
 #[inline]
 pub(crate) fn is_aligned_mut_ptr<T>(ptr: *mut T) -> bool {
-    !ptr.is_null() && (ptr as usize).is_multiple_of(std::mem::align_of::<T>())
+    !ptr.is_null() && ptr.is_aligned()
 }
 
 impl IClassFactory_Impl for BarePdfClassFactory_Impl {
@@ -91,10 +104,17 @@ impl IClassFactory_Impl for BarePdfClassFactory_Impl {
         ppvobject: *mut *mut c_void,
     ) -> Result<()> {
         let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            if !is_aligned_mut_ptr(ppvobject) {
+                return Err(Error::from(E_POINTER));
+            }
+            // SAFETY: `ppvobject` was verified non-null and aligned above; COM requires zeroing on failure.
+            unsafe {
+                *ppvobject = std::ptr::null_mut();
+            }
             if punkouter.is_some() {
                 return Err(Error::from(CLASS_E_NOAGGREGATION));
             }
-            if !is_aligned_ptr(riid) || !is_aligned_mut_ptr(ppvobject) {
+            if !is_aligned_ptr(riid) {
                 return Err(Error::from(E_POINTER));
             }
 
@@ -104,14 +124,22 @@ impl IClassFactory_Impl for BarePdfClassFactory_Impl {
             unsafe { unknown.query(riid, ppvobject).ok() }
         }));
 
-        res.unwrap_or_else(|_| Err(Error::from(E_UNEXPECTED)))
+        res.unwrap_or_else(|_panic| {
+            #[cfg(debug_assertions)]
+            debug_log("BarePdfClassFactory::CreateInstance panicked");
+            Err(Error::from(E_UNEXPECTED))
+        })
     }
 
     fn LockServer(&self, flock: BOOL) -> Result<()> {
         let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             update_server_lock_count(flock.as_bool())
         }));
-        res.unwrap_or_else(|_| Err(Error::from(E_UNEXPECTED)))
+        res.unwrap_or_else(|_panic| {
+            #[cfg(debug_assertions)]
+            debug_log("BarePdfClassFactory::LockServer panicked");
+            Err(Error::from(E_UNEXPECTED))
+        })
     }
 }
 
@@ -149,6 +177,10 @@ pub unsafe extern "system" fn DllGetClassObject(
         if !is_aligned_ptr(rclsid) || !is_aligned_ptr(riid) || !is_aligned_mut_ptr(ppv) {
             return E_POINTER;
         }
+        // SAFETY: `ppv` was verified non-null and aligned above; COM requires zeroing on failure.
+        unsafe {
+            *ppv = std::ptr::null_mut();
+        }
 
         // SAFETY: Pointer validity and alignment checked above.
         let target_clsid = unsafe { *rclsid };
@@ -161,7 +193,11 @@ pub unsafe extern "system" fn DllGetClassObject(
         unsafe { factory.query(riid, ppv) }
     }));
 
-    res.unwrap_or(E_UNEXPECTED)
+    res.unwrap_or_else(|_panic| {
+        #[cfg(debug_assertions)]
+        debug_log("DllGetClassObject panicked");
+        E_UNEXPECTED
+    })
 }
 
 /// COM export to check if DLL can be unloaded
@@ -179,7 +215,11 @@ pub unsafe extern "system" fn DllCanUnloadNow() -> HRESULT {
         }
     });
 
-    res.unwrap_or(S_FALSE)
+    res.unwrap_or_else(|_panic| {
+        #[cfg(debug_assertions)]
+        debug_log("DllCanUnloadNow panicked");
+        S_FALSE
+    })
 }
 
 #[cfg(test)]
@@ -191,21 +231,18 @@ mod tests {
         assert!(!is_aligned_ptr::<GUID>(std::ptr::null()));
         assert!(!is_aligned_mut_ptr::<*mut c_void>(std::ptr::null_mut()));
 
-        // Alignment check on misaligned raw address
-        let aligned_buf = [0u8; 16];
-        // SAFETY: Offsetting by 1 byte stays within the 16-byte stack buffer; pointer is not dereferenced.
-        let misaligned_guid = unsafe { aligned_buf.as_ptr().add(1).cast::<GUID>() };
+        // Alignment check on misaligned non-null raw addresses (never dereferenced).
+        let misaligned_guid = std::ptr::without_provenance::<GUID>(1);
         assert!(!is_aligned_ptr(misaligned_guid));
 
-        // SAFETY: Offsetting by 1 byte stays within the 16-byte stack buffer; pointer is not dereferenced.
-        let misaligned_ppv = unsafe { aligned_buf.as_ptr().add(1) as *mut *mut c_void };
+        let misaligned_ppv = std::ptr::without_provenance_mut::<*mut c_void>(1);
         assert!(!is_aligned_mut_ptr(misaligned_ppv));
 
         let guid = CLSID_BAREPDF_THUMBNAIL;
-        assert!(is_aligned_ptr(&guid as *const GUID));
+        assert!(is_aligned_ptr(&raw const guid));
 
         let mut dummy: *mut c_void = std::ptr::null_mut();
-        assert!(is_aligned_mut_ptr(&mut dummy as *mut *mut c_void));
+        assert!(is_aligned_mut_ptr(&raw mut dummy));
     }
 
     #[test]
@@ -223,19 +260,31 @@ mod tests {
         // Null pointer
         assert_eq!(
             // SAFETY: Testing that `DllGetClassObject` rejects a null `rclsid` before dereferencing.
-            unsafe { DllGetClassObject(std::ptr::null(), &guid, &mut ppv) },
+            unsafe { DllGetClassObject(std::ptr::null(), &raw const guid, &raw mut ppv) },
             E_POINTER
         );
 
-        // Misaligned pointer
-        let aligned_buf = [0u8; 16];
-        // SAFETY: Offsetting by 1 byte stays within the 16-byte stack buffer.
-        let misaligned = unsafe { aligned_buf.as_ptr().add(1).cast::<GUID>() };
+        // Misaligned non-null pointer (never dereferenced)
+        let misaligned = std::ptr::without_provenance::<GUID>(1);
         assert_eq!(
             // SAFETY: Testing that `DllGetClassObject` rejects a misaligned `rclsid` before dereferencing.
-            unsafe { DllGetClassObject(misaligned, &guid, &mut ppv) },
+            unsafe { DllGetClassObject(misaligned, &raw const guid, &raw mut ppv) },
             E_POINTER
         );
+    }
+
+    #[test]
+    fn test_dll_get_class_object_zeroes_ppv_on_class_not_available() {
+        let wrong_clsid = GUID::zeroed();
+        let riid = IClassFactory::IID;
+        let mut sentinel = 0_u8;
+        let mut ppv: *mut c_void = (&raw mut sentinel).cast();
+
+        // SAFETY: All pointers are valid and aligned stack addresses.
+        let hr =
+            unsafe { DllGetClassObject(&raw const wrong_clsid, &raw const riid, &raw mut ppv) };
+        assert_eq!(hr, CLASS_E_CLASSNOTAVAILABLE);
+        assert!(ppv.is_null());
     }
 
     #[test]

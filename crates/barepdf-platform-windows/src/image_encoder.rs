@@ -1,12 +1,12 @@
-use std::ffi::OsStr;
-use std::fs::{self, OpenOptions};
+use std::fs::{self, File, OpenOptions};
+use std::io::{Read, Write};
 use std::marker::PhantomData;
-use std::os::windows::ffi::OsStrExt;
+use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
 use barepdf_core::{EncodedImageFormat, ImageDecoder, ImageEncodeError, ImageEncoder, RawBitmap};
-use windows::core::{PCWSTR, PWSTR, VARIANT};
-use windows::Win32::Foundation::{GENERIC_READ, GENERIC_WRITE, RPC_E_CHANGED_MODE};
+use windows::core::{PWSTR, VARIANT};
+use windows::Win32::Foundation::{HGLOBAL, RPC_E_CHANGED_MODE};
 use windows::Win32::Graphics::Imaging::{
     CLSID_WICImagingFactory, GUID_ContainerFormatJpeg, GUID_ContainerFormatPng,
     GUID_WICPixelFormat24bppBGR, GUID_WICPixelFormat32bppBGRA, GUID_WICPixelFormat32bppRGBA,
@@ -14,9 +14,15 @@ use windows::Win32::Graphics::Imaging::{
     WICBitmapDitherTypeNone, WICBitmapEncoderNoCache, WICBitmapPaletteTypeCustom,
     WICDecodeMetadataCacheOnDemand,
 };
-use windows::Win32::System::Com::StructuredStorage::{IPropertyBag2, PROPBAG2};
+use windows::Win32::Storage::FileSystem::{
+    FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_OPEN_REPARSE_POINT,
+};
+use windows::Win32::System::Com::StructuredStorage::{
+    CreateStreamOnHGlobal, IPropertyBag2, PROPBAG2,
+};
 use windows::Win32::System::Com::{
-    CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED,
+    CoCreateInstance, CoInitializeEx, CoUninitialize, IStream, CLSCTX_INPROC_SERVER,
+    COINIT_APARTMENTTHREADED, STREAM_SEEK_SET,
 };
 use windows::Win32::System::Variant::VT_R4;
 
@@ -45,13 +51,10 @@ impl ImageEncoder for WindowsImageEncoder {
             return Err(ImageEncodeError::new("image DPI must be greater than zero"));
         }
 
-        let mut reservation = OutputReservation::create(output)?;
-        encode_with_wic(output, bitmap, format, dpi)?;
-        OpenOptions::new()
-            .write(true)
-            .open(output)
-            .and_then(|file| file.sync_all())
-            .map_err(ImageEncodeError::from_io)?;
+        let (mut reservation, mut file) = OutputReservation::create(output)?;
+        let stream = encode_with_wic(bitmap, format, dpi)?;
+        write_stream_to_file(&stream, &mut file)?;
+        file.sync_all().map_err(ImageEncodeError::from_io)?;
         reservation.commit();
         Ok(())
     }
@@ -80,31 +83,22 @@ impl TryFrom<EncodedImageFormat> for WicFormat {
 }
 
 fn encode_with_wic(
-    output: &Path,
     bitmap: &RawBitmap,
     format: WicFormat,
     dpi: u16,
-) -> Result<(), ImageEncodeError> {
+) -> Result<IStream, ImageEncodeError> {
     let _apartment = ComApartment::initialize()?;
     let factory: IWICImagingFactory = unsafe {
         // SAFETY: COM is initialized for this thread. The CLSID and requested interface are the
         // documented in-process Windows Imaging Component factory pair, with no outer aggregate.
         CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)
     }
-    .map_err(|error| wic_error("could not create the WIC imaging factory", error))?;
+    .map_err(|error| wic_error("could not create the WIC imaging factory", &error))?;
 
-    let stream = unsafe {
-        // SAFETY: `factory` is a live WIC factory owned by this thread.
-        factory.CreateStream()
-    }
-    .map_err(|error| wic_error("could not create the WIC output stream", error))?;
-    let path = wide_null(output.as_os_str());
-    unsafe {
-        // SAFETY: `path` is a live NUL-terminated UTF-16 allocation for this call. The output was
-        // reserved with create-new semantics and remains private to this conversion job.
-        stream.InitializeFromFilename(PCWSTR(path.as_ptr()), GENERIC_WRITE.0)
-    }
-    .map_err(|error| wic_error("could not open the WIC output file", error))?;
+    // SAFETY: `HGLOBAL::default()` allocates a COM-owned in-memory stream so the caller's
+    // `CREATE_NEW` file handle is never closed and reopened by filename (eliminating TOCTOU).
+    let stream = unsafe { CreateStreamOnHGlobal(HGLOBAL::default(), true) }
+        .map_err(|error| wic_error("could not create the WIC output stream", &error))?;
 
     let container = match format {
         WicFormat::Png => &GUID_ContainerFormatPng,
@@ -114,12 +108,12 @@ fn encode_with_wic(
         // SAFETY: `factory` is live; both GUID pointers remain valid for the duration of the call.
         factory.CreateEncoder(container, std::ptr::null())
     }
-    .map_err(|error| wic_error("could not create the requested WIC encoder", error))?;
+    .map_err(|error| wic_error("could not create the requested WIC encoder", &error))?;
     unsafe {
         // SAFETY: `encoder` and `stream` are live COM interfaces owned by this thread.
         encoder.Initialize(&stream, WICBitmapEncoderNoCache)
     }
-    .map_err(|error| wic_error("could not initialize the WIC encoder", error))?;
+    .map_err(|error| wic_error("could not initialize the WIC encoder", &error))?;
 
     let (frame, options) = create_frame(&encoder)?;
     if let WicFormat::Jpeg { quality } = format {
@@ -129,30 +123,70 @@ fn encode_with_wic(
         // SAFETY: `options` was returned for this exact frame and remains live through the call.
         frame.Initialize(&options)
     }
-    .map_err(|error| wic_error("could not initialize the WIC frame", error))?;
+    .map_err(|error| wic_error("could not initialize the WIC frame", &error))?;
     unsafe {
         // SAFETY: Bitmap dimensions were validated by RawBitmap construction and are passed
         // unchanged to the frame created above.
         frame.SetSize(bitmap.width(), bitmap.height())
     }
-    .map_err(|error| wic_error("could not set the WIC frame size", error))?;
+    .map_err(|error| wic_error("could not set the WIC frame size", &error))?;
     unsafe {
         // SAFETY: The finite integer DPI value is converted losslessly to f64 for WIC metadata.
         frame.SetResolution(f64::from(dpi), f64::from(dpi))
     }
-    .map_err(|error| wic_error("could not set the WIC frame resolution", error))?;
+    .map_err(|error| wic_error("could not set the WIC frame resolution", &error))?;
 
     write_bitmap(&frame, bitmap, format)?;
     unsafe {
         // SAFETY: All frame metadata and pixel rows have been supplied successfully.
         frame.Commit()
     }
-    .map_err(|error| wic_error("could not commit the WIC frame", error))?;
+    .map_err(|error| wic_error("could not commit the WIC frame", &error))?;
     unsafe {
         // SAFETY: The encoder owns exactly the committed frame and live output stream above.
         encoder.Commit()
     }
-    .map_err(|error| wic_error("could not commit the WIC image", error))
+    .map_err(|error| wic_error("could not commit the WIC image", &error))?;
+    Ok(stream)
+}
+
+fn write_stream_to_file(stream: &IStream, file: &mut File) -> Result<(), ImageEncodeError> {
+    const CHUNK_SIZE: usize = 64 * 1024;
+    // SAFETY: `stream` is a live COM memory stream positioned at end-of-write.
+    unsafe { stream.Seek(0, STREAM_SEEK_SET, None) }
+        .map_err(|error| wic_error("could not rewind the WIC output stream", &error))?;
+    let mut chunk = vec![0_u8; CHUNK_SIZE];
+    loop {
+        let mut read_bytes = 0_u32;
+        let max_len = u32::try_from(chunk.len()).unwrap_or(u32::MAX);
+        // SAFETY: `chunk` is writable for `max_len` bytes and `read_bytes` is a valid out-pointer.
+        let hr = unsafe {
+            stream.Read(
+                chunk.as_mut_ptr().cast(),
+                max_len,
+                Some(&raw mut read_bytes),
+            )
+        };
+        if hr.is_err() {
+            return Err(wic_error(
+                "could not read the WIC output stream",
+                &windows::core::Error::from_hresult(hr),
+            ));
+        }
+        let read_len = usize::try_from(read_bytes)
+            .map_err(|_| ImageEncodeError::new("WIC stream reported invalid read length"))?;
+        if read_len == 0 {
+            break;
+        }
+        if read_len > chunk.len() {
+            return Err(ImageEncodeError::new(
+                "WIC stream reported read length exceeding chunk size",
+            ));
+        }
+        file.write_all(&chunk[..read_len])
+            .map_err(ImageEncodeError::from_io)?;
+    }
+    Ok(())
 }
 
 fn create_frame(
@@ -162,9 +196,9 @@ fn create_frame(
     let mut options = None;
     unsafe {
         // SAFETY: Both out-parameters point to initialized Option storage and `encoder` is live.
-        encoder.CreateNewFrame(&mut frame, &mut options)
+        encoder.CreateNewFrame(&raw mut frame, &raw mut options)
     }
-    .map_err(|error| wic_error("could not create the WIC image frame", error))?;
+    .map_err(|error| wic_error("could not create the WIC image frame", &error))?;
     let frame = frame.ok_or_else(|| ImageEncodeError::new("WIC returned no image frame"))?;
     let options = options.ok_or_else(|| ImageEncodeError::new("WIC returned no frame options"))?;
     Ok((frame, options))
@@ -181,9 +215,9 @@ fn set_jpeg_quality(options: &IPropertyBag2, quality: u8) -> Result<(), ImageEnc
     unsafe {
         // SAFETY: The property name and VARIANT remain live for the synchronous write. WIC owns
         // neither pointer after the call returns.
-        options.Write(1, &property, &value)
+        options.Write(1, &raw const property, &raw const value)
     }
-    .map_err(|error| wic_error("could not set WIC JPEG quality", error))
+    .map_err(|error| wic_error("could not set WIC JPEG quality", &error))
 }
 
 fn write_bitmap(
@@ -206,7 +240,7 @@ fn write_png_rows(
         // SAFETY: WIC may update the live GUID to its negotiated format.
         frame.SetPixelFormat(&raw mut pixel_format)
     }
-    .map_err(|error| wic_error("could not set the WIC PNG pixel format", error))?;
+    .map_err(|error| wic_error("could not set the WIC PNG pixel format", &error))?;
     if pixel_format != GUID_WICPixelFormat32bppBGRA {
         return Err(ImageEncodeError::new(
             "the WIC PNG encoder does not support BGRA pixels",
@@ -234,7 +268,7 @@ fn write_png_rows(
             // it synchronously before the next iteration.
             frame.WritePixels(1, stride, &output_row)
         }
-        .map_err(|error| wic_error("could not write WIC PNG pixels", error))?;
+        .map_err(|error| wic_error("could not write WIC PNG pixels", &error))?;
     }
     Ok(())
 }
@@ -248,7 +282,7 @@ fn write_jpeg_rows(
         // SAFETY: WIC may update the live GUID to its negotiated format.
         frame.SetPixelFormat(&raw mut pixel_format)
     }
-    .map_err(|error| wic_error("could not set the WIC JPEG pixel format", error))?;
+    .map_err(|error| wic_error("could not set the WIC JPEG pixel format", &error))?;
     if pixel_format != GUID_WICPixelFormat24bppBGR {
         return Err(ImageEncodeError::new(
             "the WIC JPEG encoder does not support BGR pixels",
@@ -281,18 +315,14 @@ fn write_jpeg_rows(
             // negotiated above; WIC consumes it synchronously before the next iteration.
             frame.WritePixels(1, output_stride, &output_row)
         }
-        .map_err(|error| wic_error("could not write WIC JPEG pixels", error))?;
+        .map_err(|error| wic_error("could not write WIC JPEG pixels", &error))?;
     }
     Ok(())
 }
 
-fn wic_error(operation: &'static str, error: windows::core::Error) -> ImageEncodeError {
+fn wic_error(operation: &'static str, error: &windows::core::Error) -> ImageEncodeError {
     tracing::warn!(operation, hresult = ?error.code(), "WIC imaging operation failed");
     ImageEncodeError::new(format!("{operation}: {error}"))
-}
-
-fn wide_null(value: &OsStr) -> Vec<u16> {
-    value.encode_wide().chain(std::iter::once(0)).collect()
 }
 
 struct OutputReservation {
@@ -300,21 +330,20 @@ struct OutputReservation {
 }
 
 impl OutputReservation {
-    fn create(path: &Path) -> Result<Self, ImageEncodeError> {
-        // Reserve the target path atomically with `CREATE_NEW` (`create_new(true)`), then
-        // immediately drop the `std::fs::File` handle so `IWICStream::InitializeFromFilename` can
-        // open the newly created empty file with `GENERIC_WRITE` without a Win32 sharing violation.
-        // If `encode_with_wic` fails or panics before `commit()`, `Drop` removes the partial file
-        // after `IWICStream` and `IWICBitmapEncoder` have already been dropped.
+    fn create(path: &Path) -> Result<(Self, File), ImageEncodeError> {
+        // Reserve the target path atomically with `CREATE_NEW` (`create_new(true)`) and retain
+        // the open handle until encoding and `sync_all()` complete, avoiding filename TOCTOU.
         let file = OpenOptions::new()
             .write(true)
             .create_new(true)
             .open(path)
             .map_err(ImageEncodeError::from_io)?;
-        drop(file);
-        Ok(Self {
-            path: Some(path.to_owned()),
-        })
+        Ok((
+            Self {
+                path: Some(path.to_owned()),
+            },
+            file,
+        ))
     }
 
     fn commit(&mut self) {
@@ -338,9 +367,10 @@ struct ComApartment {
 impl ComApartment {
     fn initialize() -> Result<Self, ImageEncodeError> {
         let result = unsafe {
-            // SAFETY: Null reserved pointer is required. The matching uninitialize call is owned by
-            // this guard only when COM reports that this call initialized the thread apartment.
-            CoInitializeEx(None, COINIT_MULTITHREADED)
+            // SAFETY: Null reserved pointer is required. Uses STA to match `window_chrome`
+            // (`ITaskbarList2`); WIC supports both STA and MTA, and `RPC_E_CHANGED_MODE` is handled
+            // gracefully when called from an already-initialized MTA worker thread.
+            CoInitializeEx(None, COINIT_APARTMENTTHREADED)
         };
         if result.is_ok() {
             Ok(Self {
@@ -415,48 +445,74 @@ fn allocate_decoded_rgba_buffer(
 /// Returns [`ImageEncodeError`] when COM/WIC initialization, image decoding, pixel format
 /// conversion, or buffer allocation fails.
 pub fn decode_image_rgba(path: &Path) -> Result<RawBitmap, ImageEncodeError> {
-    let file = fs::File::open(path)
+    let file = OpenOptions::new()
+        .read(true)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT.0)
+        .open(path)
         .map_err(|error| ImageEncodeError::new(format!("could not open image file: {error}")))?;
     let metadata = file
         .metadata()
         .map_err(|error| ImageEncodeError::new(format!("could not inspect image file: {error}")))?;
-    if !metadata.is_file() || metadata.len() > MAX_DECODE_IMAGE_FILE_BYTES {
+    if !metadata.is_file()
+        || (metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT.0) != 0
+        || metadata.len() > MAX_DECODE_IMAGE_FILE_BYTES
+    {
         return Err(ImageEncodeError::new(
-            "image file is not a regular file or exceeds the 64 MiB limit",
+            "image file is not a regular non-reparse file or exceeds the 64 MiB limit",
         ));
     }
-    drop(file);
+
+    // Read from the single opened handle so the 64 MiB limit and reparse check cannot be bypassed
+    // via a path-swap TOCTOU race between validation and WIC decoding.
+    let expected_len = usize::try_from(metadata.len())
+        .map_err(|_| ImageEncodeError::new("image file exceeds address space"))?;
+    let mut bytes = Vec::new();
+    bytes
+        .try_reserve_exact(expected_len)
+        .map_err(|_| ImageEncodeError::new("insufficient memory to read image file"))?;
+    file.take(MAX_DECODE_IMAGE_FILE_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(ImageEncodeError::from_io)?;
+    if u64::try_from(bytes.len()).unwrap_or(u64::MAX) > MAX_DECODE_IMAGE_FILE_BYTES {
+        return Err(ImageEncodeError::new("image file exceeds the 64 MiB limit"));
+    }
 
     let _apartment = ComApartment::initialize()?;
     let factory: IWICImagingFactory = unsafe {
         // SAFETY: COM is initialized for this thread; CLSID and interface match in-process WIC.
         CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)
     }
-    .map_err(|error| wic_error("could not create the WIC imaging factory", error))?;
+    .map_err(|error| wic_error("could not create the WIC imaging factory", &error))?;
 
-    let wide_path = wide_null(path.as_os_str());
-    let decoder = unsafe {
-        // SAFETY: `wide_path` is a live NUL-terminated UTF-16 buffer for the duration of the call.
-        factory.CreateDecoderFromFilename(
-            PCWSTR(wide_path.as_ptr()),
-            None,
-            GENERIC_READ,
-            WICDecodeMetadataCacheOnDemand,
-        )
+    let stream = unsafe {
+        // SAFETY: `factory` is a live WIC factory on this thread.
+        factory.CreateStream()
     }
-    .map_err(|error| wic_error("could not decode the selected image file", error))?;
+    .map_err(|error| wic_error("could not create the WIC input stream", &error))?;
+    unsafe {
+        // SAFETY: `bytes` remains alive and unmodified until after `decoder`, `frame`, and
+        // `converter` finish reading and are dropped at the end of this function.
+        stream.InitializeFromMemory(&bytes)
+    }
+    .map_err(|error| wic_error("could not initialize the WIC input stream", &error))?;
+
+    let decoder = unsafe {
+        // SAFETY: `factory` and `stream` are live COM interfaces on this thread.
+        factory.CreateDecoderFromStream(&stream, std::ptr::null(), WICDecodeMetadataCacheOnDemand)
+    }
+    .map_err(|error| wic_error("could not decode the selected image file", &error))?;
 
     let frame = unsafe {
         // SAFETY: `decoder` is a live WIC decoder on this thread.
         decoder.GetFrame(0)
     }
-    .map_err(|error| wic_error("could not read the first image frame", error))?;
+    .map_err(|error| wic_error("could not read the first image frame", &error))?;
 
     let converter = unsafe {
         // SAFETY: `factory` is a live WIC factory on this thread.
         factory.CreateFormatConverter()
     }
-    .map_err(|error| wic_error("could not create the WIC format converter", error))?;
+    .map_err(|error| wic_error("could not create the WIC format converter", &error))?;
 
     unsafe {
         // SAFETY: `frame` and `converter` are live COM interfaces; GUID pointer is static.
@@ -469,22 +525,22 @@ pub fn decode_image_rgba(path: &Path) -> Result<RawBitmap, ImageEncodeError> {
             WICBitmapPaletteTypeCustom,
         )
     }
-    .map_err(|error| wic_error("could not initialize RGBA format conversion", error))?;
+    .map_err(|error| wic_error("could not initialize RGBA format conversion", &error))?;
 
     let mut width = 0_u32;
     let mut height = 0_u32;
     unsafe {
         // SAFETY: Out-pointers reference valid stack u32 variables.
-        converter.GetSize(&mut width, &mut height)
+        converter.GetSize(&raw mut width, &raw mut height)
     }
-    .map_err(|error| wic_error("could not read decoded image dimensions", error))?;
+    .map_err(|error| wic_error("could not read decoded image dimensions", &error))?;
 
     let (stride, mut rgba_pixels) = allocate_decoded_rgba_buffer(width, height)?;
     unsafe {
         // SAFETY: `rgba_pixels` has exact capacity `stride * height` for all rows of the frame.
         converter.CopyPixels(std::ptr::null(), stride, &mut rgba_pixels)
     }
-    .map_err(|error| wic_error("could not copy decoded RGBA pixels", error))?;
+    .map_err(|error| wic_error("could not copy decoded RGBA pixels", &error))?;
 
     RawBitmap::new(width, height, rgba_pixels).map_err(|e| ImageEncodeError::new(e.to_string()))
 }
@@ -562,5 +618,26 @@ mod tests {
         let (stride, pixels) = allocate_decoded_rgba_buffer(16, 16).unwrap();
         assert_eq!(stride, 64);
         assert_eq!(pixels.len(), 1024);
+    }
+
+    #[test]
+    fn decode_image_rgba_rejects_symlink_reparse_point_when_supported() {
+        let dir = tempdir().unwrap();
+        let real_path = dir.path().join("real.png");
+        let link_path = dir.path().join("link.png");
+        let original = RawBitmap::new(1, 1, vec![10, 20, 30, 255]).unwrap();
+        WindowsImageEncoder
+            .encode_rgba(&real_path, &original, EncodedImageFormat::Png, 96)
+            .unwrap();
+
+        match std::os::windows::fs::symlink_file(&real_path, &link_path) {
+            Ok(()) => {
+                assert!(decode_image_rgba(&link_path).is_err());
+            }
+            Err(err) if err.raw_os_error() == Some(1314) => {
+                // ERROR_PRIVILEGE_NOT_HELD: creating symlinks requires Developer Mode or admin.
+            }
+            Err(err) => panic!("unexpected symlink error: {err}"),
+        }
     }
 }

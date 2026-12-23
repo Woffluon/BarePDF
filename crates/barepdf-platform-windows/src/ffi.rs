@@ -67,6 +67,32 @@ impl<F: FnOnce(HDROP)> Drop for HdropGuard<F> {
     }
 }
 
+struct ReentrancyGuard(usize);
+
+impl Drop for ReentrancyGuard {
+    fn drop(&mut self) {
+        if let Ok(mut targets) = DROP_TARGETS.get_or_init(Default::default).lock() {
+            if let Some(target) = targets.get_mut(&self.0) {
+                target.processing = false;
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DropError {
+    UnexpectedMessage(u32),
+    TooManyFiles(u32),
+    InvalidPathLength,
+    Allocation,
+    PathLengthMismatch { expected: usize, actual: usize },
+    TargetsUnavailable,
+    TargetsPoisoned,
+    TargetMissing,
+    QueueFull,
+    ChannelDisconnected,
+}
+
 fn finish_hdrop(hdrop: HDROP) {
     // SAFETY: WM_DROPFILES transferred this non-null HDROP to the window procedure on its
     // dispatch thread. HdropGuard calls finish_hdrop at most once and never uses it afterward.
@@ -323,7 +349,7 @@ fn handle_drop_message_guarded(hwnd: HWND, wparam: WPARAM) {
 fn handle_drop_message_guarded_with<F, H>(hwnd: HWND, wparam: WPARAM, finish: F, handler: H)
 where
     F: FnOnce(HDROP),
-    H: FnOnce(HWND, HDROP) -> Result<(), ()>,
+    H: FnOnce(HWND, HDROP) -> Result<(), DropError>,
 {
     let drop_guard = HdropGuard::new(wparam as HDROP, finish);
     let hwnd_key = hwnd as usize;
@@ -341,61 +367,75 @@ where
         target.processing = true;
     }
 
-    struct ReentrancyGuard(usize);
-    impl Drop for ReentrancyGuard {
-        fn drop(&mut self) {
-            if let Ok(mut targets) = DROP_TARGETS.get_or_init(Default::default).lock() {
-                if let Some(target) = targets.get_mut(&self.0) {
-                    target.processing = false;
-                }
-            }
-        }
-    }
     let _guard = ReentrancyGuard(hwnd_key);
 
-    let _ = handler(hwnd, drop_guard.as_raw());
+    if let Err(error) = handler(hwnd, drop_guard.as_raw()) {
+        tracing::warn!(?error, "Ignoring Windows file drop event");
+    }
 }
 
-fn handle_drop_message(hwnd: HWND, message: u32, drop_handle: HDROP) -> Result<(), ()> {
+fn handle_drop_message(hwnd: HWND, message: u32, drop_handle: HDROP) -> Result<(), DropError> {
     if message != WM_DROPFILES {
-        return Err(());
+        return Err(DropError::UnexpectedMessage(message));
     }
 
     // SAFETY: For WM_DROPFILES, Windows supplies a live HDROP owned by the caller's HdropGuard.
     // Null output buffer with size zero requests only item count and writes through no pointer.
     let count = unsafe { DragQueryFileW(drop_handle, u32::MAX, std::ptr::null_mut(), 0) };
     if count > MAX_DROP_FILES {
-        return Err(());
+        return Err(DropError::TooManyFiles(count));
     }
-    let capacity = usize::try_from(count).map_err(|_| ())?;
+    let capacity = usize::try_from(count).map_err(|_| DropError::TooManyFiles(count))?;
     let mut paths = Vec::new();
-    paths.try_reserve(capacity).map_err(|_| ())?;
+    paths
+        .try_reserve(capacity)
+        .map_err(|_| DropError::Allocation)?;
     for index in 0..count {
         // SAFETY: `index` is below count reported for this still-live HDROP. Null output buffer and
         // zero size request length only; no pointer is written and callback thread is unchanged.
         let length = unsafe { DragQueryFileW(drop_handle, index, std::ptr::null_mut(), 0) };
-        let length = usize::try_from(length).map_err(|_| ())?;
+        let length = usize::try_from(length).map_err(|_| DropError::InvalidPathLength)?;
         let buffer_len = length
             .checked_add(1)
             .filter(|len| *len <= MAX_DROP_PATH_UNITS)
-            .ok_or(())?;
+            .ok_or(DropError::InvalidPathLength)?;
         let mut buffer = Vec::new();
-        buffer.try_reserve_exact(buffer_len).map_err(|_| ())?;
+        buffer
+            .try_reserve_exact(buffer_len)
+            .map_err(|_| DropError::Allocation)?;
         buffer.resize(buffer_len, 0);
-        let buffer_len_u32 = u32::try_from(buffer.len()).map_err(|_| ())?;
+        let buffer_len_u32 =
+            u32::try_from(buffer.len()).map_err(|_| DropError::InvalidPathLength)?;
         // SAFETY: `buffer` is live and writable for exactly `buffer_len_u32` UTF-16 units. `index`
         // belongs to this live HDROP; no alias accesses the buffer during the owner-thread call.
         let copied =
             unsafe { DragQueryFileW(drop_handle, index, buffer.as_mut_ptr(), buffer_len_u32) };
-        if usize::try_from(copied).map_err(|_| ())? != length {
-            return Err(());
+        let copied = usize::try_from(copied).map_err(|_| DropError::InvalidPathLength)?;
+        if copied != length {
+            return Err(DropError::PathLengthMismatch {
+                expected: length,
+                actual: copied,
+            });
         }
         buffer.truncate(length);
         paths.push(PathBuf::from(String::from_utf16_lossy(&buffer)));
     }
-    let targets = DROP_TARGETS.get().ok_or(())?.lock().map_err(|_| ())?;
-    let target = targets.get(&(hwnd as usize)).ok_or(())?;
-    target.sender.try_send(paths).map_err(|_| ())
+    let sender = {
+        let targets = DROP_TARGETS
+            .get()
+            .ok_or(DropError::TargetsUnavailable)?
+            .lock()
+            .map_err(|_| DropError::TargetsPoisoned)?;
+        targets
+            .get(&(hwnd as usize))
+            .ok_or(DropError::TargetMissing)?
+            .sender
+            .clone()
+    };
+    sender.try_send(paths).map_err(|error| match error {
+        mpsc::TrySendError::Full(_) => DropError::QueueFull,
+        mpsc::TrySendError::Disconnected(_) => DropError::ChannelDisconnected,
+    })
 }
 
 unsafe fn forward_window_proc(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
@@ -581,8 +621,8 @@ mod tests {
         unsafe {
             unaligned_ptr
                 .cast::<VS_FIXEDFILEINFO>()
-                .write_unaligned(info)
-        };
+                .write_unaligned(info);
+        }
 
         // SAFETY: `unaligned_ptr` points to a valid `VS_FIXEDFILEINFO` inside `backing`.
         let words = unsafe { super::read_fixed_file_info(unaligned_ptr.cast(), info_size) }
@@ -699,5 +739,11 @@ mod tests {
         assert_eq!(finished.get(), 0);
 
         take_previous_window_proc(TEST_HWND as _);
+    }
+
+    #[test]
+    fn handle_drop_message_rejects_unexpected_message() {
+        let result = super::handle_drop_message(std::ptr::null_mut(), 0, std::ptr::null_mut());
+        assert_eq!(result, Err(super::DropError::UnexpectedMessage(0)));
     }
 }

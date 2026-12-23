@@ -1,12 +1,11 @@
 use raw_window_handle::{RawWindowHandle, WindowHandle};
-use std::ffi::c_void;
 use std::marker::PhantomData;
 use std::mem::size_of;
-use windows::core::{IUnknown, IUnknown_Vtbl, Interface, GUID, HRESULT};
-use windows::Win32::Foundation::RPC_E_CHANGED_MODE;
+use windows::Win32::Foundation::{HWND as WinHwnd, RPC_E_CHANGED_MODE};
 use windows::Win32::System::Com::{
     CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_ALL, COINIT_APARTMENTTHREADED,
 };
+use windows::Win32::UI::Shell::{ITaskbarList2, TaskbarList};
 use windows_sys::Win32::Foundation::{HWND, POINT, RECT};
 use windows_sys::Win32::Graphics::Dwm::{
     DwmExtendFrameIntoClientArea, DwmSetWindowAttribute, DWMWA_WINDOW_CORNER_PREFERENCE,
@@ -95,41 +94,11 @@ fn clear_maximize_style(style: isize) -> Option<isize> {
     if style == 0 {
         return None;
     }
-    let updated = style & !(WS_MAXIMIZE as isize);
+    let Ok(max_flag) = isize::try_from(WS_MAXIMIZE) else {
+        return None;
+    };
+    let updated = style & !max_flag;
     (updated != style).then_some(updated)
-}
-
-const CLSID_TASKBAR_LIST: GUID = GUID::from_u128(0x56fdf344_fd6d_11d0_958a_006097c9a090);
-
-#[repr(C)]
-#[allow(non_snake_case, dead_code)]
-struct ITaskbarListVtbl {
-    base: IUnknown_Vtbl,
-    HrInit: unsafe extern "system" fn(*mut c_void) -> HRESULT,
-    AddTab: unsafe extern "system" fn(*mut c_void, HWND) -> HRESULT,
-    DeleteTab: unsafe extern "system" fn(*mut c_void, HWND) -> HRESULT,
-    ActivateTab: unsafe extern "system" fn(*mut c_void, HWND) -> HRESULT,
-    SetActiveAlt: unsafe extern "system" fn(*mut c_void, HWND) -> HRESULT,
-}
-
-#[repr(C)]
-#[allow(non_snake_case)]
-struct ITaskbarList2Vtbl {
-    base: ITaskbarListVtbl,
-    MarkFullscreenWindow: unsafe extern "system" fn(*mut c_void, HWND, i32) -> HRESULT,
-}
-
-#[repr(transparent)]
-#[derive(Clone)]
-struct TaskbarList2(IUnknown);
-
-// SAFETY: `TaskbarList2` is `#[repr(transparent)]` over `windows::core::IUnknown`, its `IID`
-// matches the documented Windows `ITaskbarList2` interface (`602d4995-b13a-429b-a66e-1935e44f4317`),
-// and `ITaskbarList2Vtbl` matches the exact COM vtable layout (`IUnknown` + `ITaskbarList` +
-// `MarkFullscreenWindow`).
-unsafe impl Interface for TaskbarList2 {
-    type Vtable = ITaskbarList2Vtbl;
-    const IID: GUID = GUID::from_u128(0x602d4995_b13a_429b_a66e_1935e44f4317);
 }
 
 struct ComApartmentGuard {
@@ -177,24 +146,22 @@ fn mark_taskbar_fullscreen(hwnd: HWND, fullscreen: bool) -> bool {
     let Some(_apartment) = ComApartmentGuard::initialize() else {
         return false;
     };
-    // SAFETY: COM is initialized on the calling thread via `_apartment`. `CLSID_TASKBAR_LIST` and
-    // `TaskbarList2::IID` are the documented in-process Shell taskbar list identifiers with no
-    // outer aggregate (`None`). `_apartment` outlives `taskbar` due to reverse drop order.
+    // SAFETY: COM is initialized on the calling thread via `_apartment`. `TaskbarList` and
+    // `ITaskbarList2` are the documented Shell taskbar list CLSID/interface pair with no outer
+    // aggregate (`None`). `_apartment` outlives `taskbar` due to reverse drop order.
     let Ok(taskbar) =
-        (unsafe { CoCreateInstance::<_, TaskbarList2>(&CLSID_TASKBAR_LIST, None, CLSCTX_ALL) })
+        (unsafe { CoCreateInstance::<_, ITaskbarList2>(&TaskbarList, None, CLSCTX_ALL) })
     else {
         return false;
     };
-    let vtable = Interface::vtable(&taskbar);
-    let raw = Interface::as_raw(&taskbar);
-    // SAFETY: `taskbar` is a live `ITaskbarList2` COM pointer initialized by `CoCreateInstance`.
-    // `HrInit` must succeed before calling `ITaskbarList2` methods.
-    if unsafe { (vtable.base.HrInit)(raw) }.is_err() {
+    // SAFETY: `taskbar` is a live `ITaskbarList2` COM interface initialized by `CoCreateInstance`.
+    // `HrInit` must succeed before calling `MarkFullscreenWindow`.
+    if unsafe { taskbar.HrInit() }.is_err() {
         return false;
     }
-    // SAFETY: `taskbar` is an initialized `ITaskbarList2` COM pointer and `hwnd` is a live
-    // Win32 window handle; `MarkFullscreenWindow` takes `(HWND, BOOL)` by value.
-    unsafe { (vtable.MarkFullscreenWindow)(raw, hwnd, i32::from(fullscreen)) }.is_ok()
+    // SAFETY: `taskbar` is an initialized `ITaskbarList2` interface and `hwnd` is a live Win32
+    // window handle passed by value.
+    unsafe { taskbar.MarkFullscreenWindow(WinHwnd(hwnd), fullscreen) }.is_ok()
 }
 
 fn set_window_corner_preference(hwnd: HWND, preference: DWM_WINDOW_CORNER_PREFERENCE) -> i32 {
@@ -281,42 +248,32 @@ fn monitor_work_offset(monitor: HMONITOR) -> (i32, i32) {
 impl WindowHit {
     #[must_use]
     pub const fn hit_test_code(self) -> usize {
-        hit_test_code(self)
+        match self {
+            Self::Caption => HTCAPTION as usize,
+            Self::Left => HTLEFT as usize,
+            Self::Right => HTRIGHT as usize,
+            Self::Top => HTTOP as usize,
+            Self::Bottom => HTBOTTOM as usize,
+            Self::TopLeft => HTTOPLEFT as usize,
+            Self::TopRight => HTTOPRIGHT as usize,
+            Self::BottomLeft => HTBOTTOMLEFT as usize,
+            Self::BottomRight => HTBOTTOMRIGHT as usize,
+        }
     }
 
     #[must_use]
     pub const fn from_resize_edge(edge: i32) -> Option<Self> {
-        from_resize_edge(edge)
-    }
-}
-
-#[must_use]
-pub const fn hit_test_code(hit: WindowHit) -> usize {
-    match hit {
-        WindowHit::Caption => HTCAPTION as usize,
-        WindowHit::Left => HTLEFT as usize,
-        WindowHit::Right => HTRIGHT as usize,
-        WindowHit::Top => HTTOP as usize,
-        WindowHit::Bottom => HTBOTTOM as usize,
-        WindowHit::TopLeft => HTTOPLEFT as usize,
-        WindowHit::TopRight => HTTOPRIGHT as usize,
-        WindowHit::BottomLeft => HTBOTTOMLEFT as usize,
-        WindowHit::BottomRight => HTBOTTOMRIGHT as usize,
-    }
-}
-
-#[must_use]
-pub const fn from_resize_edge(edge: i32) -> Option<WindowHit> {
-    match edge {
-        0 => Some(WindowHit::Left),
-        1 => Some(WindowHit::Right),
-        2 => Some(WindowHit::Top),
-        3 => Some(WindowHit::Bottom),
-        4 => Some(WindowHit::TopLeft),
-        5 => Some(WindowHit::TopRight),
-        6 => Some(WindowHit::BottomLeft),
-        7 => Some(WindowHit::BottomRight),
-        _ => None,
+        match edge {
+            0 => Some(Self::Left),
+            1 => Some(Self::Right),
+            2 => Some(Self::Top),
+            3 => Some(Self::Bottom),
+            4 => Some(Self::TopLeft),
+            5 => Some(Self::TopRight),
+            6 => Some(Self::BottomLeft),
+            7 => Some(Self::BottomRight),
+            _ => None,
+        }
     }
 }
 
@@ -344,7 +301,7 @@ pub fn begin_native_drag(window: WindowHandle<'_>, hit: WindowHit) -> bool {
     // Following the synchronous modal move loop, post `WM_LBUTTONUP` so any listening UI frameworks
     // release their mouse capture.
     unsafe {
-        SendMessageW(hwnd, WM_NCLBUTTONDOWN, hit_test_code(hit), 0);
+        SendMessageW(hwnd, WM_NCLBUTTONDOWN, hit.hit_test_code(), 0);
         PostMessageW(hwnd, WM_LBUTTONUP, 0, 0);
     }
     true
@@ -433,6 +390,7 @@ pub fn set_fullscreen_window_bounds(
             return false;
         };
 
+        let mut previous_style = None;
         // SAFETY: `window` guarantees a live Win32 `HWND`. `IsZoomed` inspects window state
         // without dereferencing user pointers.
         if unsafe { IsZoomed(hwnd) != 0 } {
@@ -440,6 +398,7 @@ pub fn set_fullscreen_window_bounds(
             // `GWL_STYLE` performs no pointer dereferences.
             let style = unsafe { GetWindowLongPtrW(hwnd, GWL_STYLE) };
             if let Some(cleared_style) = clear_maximize_style(style) {
+                previous_style = Some(style);
                 // SAFETY: `window` guarantees a live Win32 `HWND` on its owner thread; clearing
                 // `WS_MAXIMIZE` avoids `WM_NCCALCSIZE` work-area clamping and takes effect on the
                 // `SetWindowPos` call below with `SWP_FRAMECHANGED`.
@@ -466,6 +425,14 @@ pub fn set_fullscreen_window_bounds(
             ) != 0
         };
         if !positioned {
+            if let Some(style) = previous_style {
+                // SAFETY: Restore the original window style captured from this live HWND.
+                unsafe {
+                    SetWindowLongPtrW(hwnd, GWL_STYLE, style);
+                }
+            }
+            let _ = set_window_corner_preference(hwnd, DWMWCP_ROUND);
+            let _ = mark_taskbar_fullscreen(hwnd, false);
             return false;
         }
 
@@ -563,9 +530,10 @@ pub fn capture_window_placement(window: WindowHandle<'_>) -> Option<WindowPlacem
     if unsafe { GetWindowPlacement(hwnd, &raw mut placement) } == 0 {
         return None;
     }
-    // SAFETY: `window` guarantees a live Win32 `HWND`; `MonitorFromWindow` reads window bounds
-    // without dereferencing user pointers.
-    let monitor = unsafe { MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) };
+    let rc = placement.rcNormalPosition;
+    // SAFETY: `rc` is a valid stack-allocated `RECT` representing the window's normal bounds;
+    // `MonitorFromRect` selects the monitor corresponding to `rcNormalPosition`.
+    let monitor = unsafe { MonitorFromRect(&raw const rc, MONITOR_DEFAULTTONEAREST) };
     let (work_offset_x, work_offset_y) = monitor_work_offset(monitor);
 
     // SAFETY: `window` guarantees a live Win32 `HWND`. `IsIconic` inspects window state without
@@ -579,7 +547,6 @@ pub fn capture_window_placement(window: WindowHandle<'_>) -> Option<WindowPlacem
         || (minimized && (placement.flags & WPF_RESTORETOMAXIMIZED) != 0)
         || (!minimized && zoomed);
 
-    let rc = placement.rcNormalPosition;
     let x = rc.left.saturating_add(work_offset_x);
     let y = rc.top.saturating_add(work_offset_y);
     let width = u32::try_from(rc.right.saturating_sub(rc.left).max(0)).unwrap_or(0);
@@ -676,10 +643,10 @@ pub fn apply_window_placement(
 mod tests {
     use super::{
         apply_frameless_style, apply_window_placement, begin_native_drag, capture_window_placement,
-        clamp_rect_to_work_area, clear_maximize_style, from_resize_edge, hit_test_code,
-        is_window_maximized, is_window_minimized, monitor_bounds_from_rect, rect_dimensions,
-        send_window_command, set_fullscreen_window_bounds, ComApartmentGuard, MonitorBounds,
-        WindowCommand, WindowHit, WorkAreaBounds,
+        clamp_rect_to_work_area, clear_maximize_style, is_window_maximized, is_window_minimized,
+        monitor_bounds_from_rect, rect_dimensions, send_window_command,
+        set_fullscreen_window_bounds, ComApartmentGuard, MonitorBounds, WindowCommand, WindowHit,
+        WorkAreaBounds,
     };
     use raw_window_handle::{RawWindowHandle, WebWindowHandle, WindowHandle};
     use windows_sys::Win32::Foundation::RECT;
@@ -690,34 +657,32 @@ mod tests {
 
     #[test]
     fn hit_test_code_maps_all_window_hit_variants_to_win32_constants() {
-        assert_eq!(hit_test_code(WindowHit::Caption), HTCAPTION as usize);
-        assert_eq!(hit_test_code(WindowHit::Left), HTLEFT as usize);
-        assert_eq!(hit_test_code(WindowHit::Right), HTRIGHT as usize);
-        assert_eq!(hit_test_code(WindowHit::Top), HTTOP as usize);
-        assert_eq!(hit_test_code(WindowHit::Bottom), HTBOTTOM as usize);
-        assert_eq!(hit_test_code(WindowHit::TopLeft), HTTOPLEFT as usize);
-        assert_eq!(hit_test_code(WindowHit::TopRight), HTTOPRIGHT as usize);
-        assert_eq!(hit_test_code(WindowHit::BottomLeft), HTBOTTOMLEFT as usize);
+        assert_eq!(WindowHit::Caption.hit_test_code(), HTCAPTION as usize);
+        assert_eq!(WindowHit::Left.hit_test_code(), HTLEFT as usize);
+        assert_eq!(WindowHit::Right.hit_test_code(), HTRIGHT as usize);
+        assert_eq!(WindowHit::Top.hit_test_code(), HTTOP as usize);
+        assert_eq!(WindowHit::Bottom.hit_test_code(), HTBOTTOM as usize);
+        assert_eq!(WindowHit::TopLeft.hit_test_code(), HTTOPLEFT as usize);
+        assert_eq!(WindowHit::TopRight.hit_test_code(), HTTOPRIGHT as usize);
+        assert_eq!(WindowHit::BottomLeft.hit_test_code(), HTBOTTOMLEFT as usize);
         assert_eq!(
-            hit_test_code(WindowHit::BottomRight),
+            WindowHit::BottomRight.hit_test_code(),
             HTBOTTOMRIGHT as usize
         );
-        assert_eq!(WindowHit::Caption.hit_test_code(), HTCAPTION as usize);
     }
 
     #[test]
     fn from_resize_edge_maps_valid_edges_and_rejects_out_of_range() {
-        assert_eq!(from_resize_edge(-1), None);
-        assert_eq!(from_resize_edge(0), Some(WindowHit::Left));
-        assert_eq!(from_resize_edge(1), Some(WindowHit::Right));
-        assert_eq!(from_resize_edge(2), Some(WindowHit::Top));
-        assert_eq!(from_resize_edge(3), Some(WindowHit::Bottom));
-        assert_eq!(from_resize_edge(4), Some(WindowHit::TopLeft));
-        assert_eq!(from_resize_edge(5), Some(WindowHit::TopRight));
-        assert_eq!(from_resize_edge(6), Some(WindowHit::BottomLeft));
-        assert_eq!(from_resize_edge(7), Some(WindowHit::BottomRight));
-        assert_eq!(from_resize_edge(8), None);
+        assert_eq!(WindowHit::from_resize_edge(-1), None);
         assert_eq!(WindowHit::from_resize_edge(0), Some(WindowHit::Left));
+        assert_eq!(WindowHit::from_resize_edge(1), Some(WindowHit::Right));
+        assert_eq!(WindowHit::from_resize_edge(2), Some(WindowHit::Top));
+        assert_eq!(WindowHit::from_resize_edge(3), Some(WindowHit::Bottom));
+        assert_eq!(WindowHit::from_resize_edge(4), Some(WindowHit::TopLeft));
+        assert_eq!(WindowHit::from_resize_edge(5), Some(WindowHit::TopRight));
+        assert_eq!(WindowHit::from_resize_edge(6), Some(WindowHit::BottomLeft));
+        assert_eq!(WindowHit::from_resize_edge(7), Some(WindowHit::BottomRight));
+        assert_eq!(WindowHit::from_resize_edge(8), None);
         assert_eq!(WindowHit::from_resize_edge(99), None);
     }
 
@@ -868,15 +833,19 @@ mod tests {
     fn clear_maximize_style_strips_only_ws_maximize_bit() {
         assert_eq!(clear_maximize_style(0), None);
 
-        let non_maximized = (WS_VISIBLE | WS_CLIPSIBLINGS) as isize;
+        let non_maximized = isize::try_from((WS_VISIBLE | WS_CLIPSIBLINGS).cast_signed())
+            .expect("Win32 style fits in isize");
         assert_eq!(clear_maximize_style(non_maximized), None);
 
-        let maximized = (WS_VISIBLE | WS_CLIPSIBLINGS | WS_MAXIMIZE) as isize;
+        let maximized = isize::try_from((WS_VISIBLE | WS_CLIPSIBLINGS | WS_MAXIMIZE).cast_signed())
+            .expect("Win32 style fits in isize");
         assert_eq!(clear_maximize_style(maximized), Some(non_maximized));
 
-        let sign_extended_without_max = i64::from((WS_POPUP | WS_VISIBLE) as i32) as isize;
+        let sign_extended_without_max = isize::try_from((WS_POPUP | WS_VISIBLE).cast_signed())
+            .expect("Win32 style fits in isize");
         let sign_extended_with_max =
-            i64::from((WS_POPUP | WS_VISIBLE | WS_MAXIMIZE) as i32) as isize;
+            isize::try_from((WS_POPUP | WS_VISIBLE | WS_MAXIMIZE).cast_signed())
+                .expect("Win32 style fits in isize");
         assert_eq!(
             clear_maximize_style(sign_extended_with_max),
             Some(sign_extended_without_max)
