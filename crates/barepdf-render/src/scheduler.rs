@@ -2,7 +2,7 @@ use crate::observability::RenderObservability;
 use crate::protocol::RenderRequestKey;
 use crate::worker::RenderWorker;
 use crate::RenderError;
-use barepdf_core::MemoryBudget;
+use barepdf_core::{DocumentId, MemoryBudget};
 use barepdf_pdf::PdfBackend;
 use crossbeam_channel::{bounded, Receiver, Sender, TryRecvError, TrySendError};
 use std::collections::HashSet;
@@ -25,6 +25,8 @@ const EVENT_QUEUE_CAPACITY: usize = 512;
 pub struct RenderScheduler {
     worker: Mutex<Option<JoinHandle<()>>>,
     shutdown_sender: Sender<()>,
+    shutdown_requested: Arc<AtomicBool>,
+    worker_panicked: Arc<AtomicBool>,
     done_receiver: Receiver<()>,
     control_cmd_sender: Sender<RenderCommand>,
     visible_cmd_sender: Sender<RenderCommand>,
@@ -51,23 +53,73 @@ impl RenderScheduler {
         let current_generation = Arc::new(AtomicU64::new(1));
         let pending_renders = Arc::new(Mutex::new(HashSet::new()));
         let invert_colors = Arc::new(AtomicBool::new(false));
+        let shutdown_requested = Arc::new(AtomicBool::new(false));
+        let worker_panicked = Arc::new(AtomicBool::new(false));
+        let last_document_id = Arc::new(AtomicU64::new(0));
         let observability = RenderObservability::default();
         let worker = thread::spawn({
             let current_generation = current_generation.clone();
             let pending_renders = pending_renders.clone();
             let invert_colors = invert_colors.clone();
+            let shutdown_requested = shutdown_requested.clone();
+            let worker_panicked = worker_panicked.clone();
+            let last_document_id = last_document_id.clone();
             move || {
-                RenderWorker::new(
-                    backend,
-                    budget,
-                    current_generation,
-                    pending_renders,
-                    shutdown_rx,
-                    critical_event_tx,
-                    event_tx,
-                )
-                .with_invert_colors(invert_colors)
-                .run(&control_rx, &visible_rx, &low_rx);
+                let panic_critical_tx = critical_event_tx.clone();
+                let panic_pending = pending_renders.clone();
+                let panic_doc_id = last_document_id.clone();
+                let panic_flag = worker_panicked.clone();
+                let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    RenderWorker::new(
+                        backend,
+                        budget,
+                        current_generation,
+                        pending_renders,
+                        shutdown_rx,
+                        critical_event_tx,
+                        event_tx,
+                    )
+                    .with_invert_colors(invert_colors)
+                    .with_shutdown_flag(shutdown_requested)
+                    .with_last_document_id(last_document_id)
+                    .run(&control_rx, &visible_rx, &low_rx);
+                }));
+                if result.is_err() {
+                    panic_flag.store(true, Ordering::Release);
+                    panic_pending
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .clear();
+                    let document_id = DocumentId::new(panic_doc_id.load(Ordering::Acquire));
+                    tracing::error!(
+                        target: "barepdf_render::scheduler",
+                        document_id = document_id.get(),
+                        "RenderWorker panicked; pending renders cleared and error emitted"
+                    );
+                    match panic_critical_tx.try_send(RenderEvent::Error {
+                        request_id: None,
+                        document_id,
+                        generation: None,
+                        error: RenderError::WorkerTerminated,
+                    }) {
+                        Ok(()) => {}
+                        Err(TrySendError::Full(_)) => {
+                            tracing::warn!(
+                                target: "barepdf_render::scheduler",
+                                document_id = document_id.get(),
+                                "critical event channel full; RenderWorker panic event dropped"
+                            );
+                        }
+                        Err(TrySendError::Disconnected(_)) => {
+                            tracing::warn!(
+                                target: "barepdf_render::scheduler",
+                                document_id = document_id.get(),
+                                "critical event channel disconnected; RenderWorker panic event dropped"
+                            );
+                        }
+                    }
+                }
+                drop(panic_critical_tx);
                 let _ = done_tx.try_send(());
             }
         });
@@ -75,6 +127,8 @@ impl RenderScheduler {
         Self {
             worker: Mutex::new(Some(worker)),
             shutdown_sender: shutdown_tx,
+            shutdown_requested,
+            worker_panicked,
             done_receiver: done_rx,
             control_cmd_sender: control_tx,
             visible_cmd_sender: visible_tx,
@@ -106,6 +160,54 @@ impl RenderScheduler {
         self.invert_colors.load(Ordering::Acquire)
     }
 
+    fn signal_shutdown(&self) -> bool {
+        self.shutdown_requested.store(true, Ordering::Release);
+        !matches!(
+            self.shutdown_sender.try_send(()),
+            Err(TrySendError::Disconnected(_))
+        )
+    }
+
+    fn shutdown_with_timeout(&self, timeout: Duration) -> Result<(), RenderError> {
+        self.signal_shutdown();
+        let has_worker = {
+            let worker = self.worker.lock().unwrap_or_else(PoisonError::into_inner);
+            worker.is_some()
+        };
+        if !has_worker {
+            return Ok(());
+        }
+        match self.done_receiver.recv_timeout(timeout) {
+            Ok(()) | Err(crossbeam_channel::RecvTimeoutError::Disconnected) => {
+                let handle = {
+                    let mut worker = self.worker.lock().unwrap_or_else(PoisonError::into_inner);
+                    worker.take()
+                };
+                let Some(handle) = handle else {
+                    return Ok(());
+                };
+                let join_ok = handle.join().is_ok();
+                if !join_ok || self.worker_panicked.load(Ordering::Acquire) {
+                    Err(RenderError::WorkerTerminated)
+                } else {
+                    Ok(())
+                }
+            }
+            Err(crossbeam_channel::RecvTimeoutError::Timeout) => {
+                let still_running = self
+                    .worker
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .is_some();
+                if still_running {
+                    Err(RenderError::WorkerTerminated)
+                } else {
+                    Ok(())
+                }
+            }
+        }
+    }
+
     /// Stops the worker and waits for it to release its active PDF document.
     ///
     /// # Errors
@@ -113,21 +215,7 @@ impl RenderScheduler {
     /// Returns `RenderError::WorkerTerminated` when the worker panics or does not stop before the
     /// bounded shutdown deadline.
     pub fn shutdown(&self) -> Result<(), RenderError> {
-        let _ = self.shutdown_sender.try_send(());
-        let mut worker = self.worker.lock().unwrap_or_else(PoisonError::into_inner);
-        if worker.is_none() {
-            return Ok(());
-        }
-        match self.done_receiver.recv_timeout(SHUTDOWN_JOIN_TIMEOUT) {
-            Ok(()) | Err(crossbeam_channel::RecvTimeoutError::Disconnected) => {
-                let Some(handle) = worker.take() else {
-                    return Ok(());
-                };
-                drop(worker);
-                handle.join().map_err(|_| RenderError::WorkerTerminated)
-            }
-            Err(crossbeam_channel::RecvTimeoutError::Timeout) => Err(RenderError::WorkerTerminated),
-        }
+        self.shutdown_with_timeout(SHUTDOWN_JOIN_TIMEOUT)
     }
 
     #[must_use]
@@ -150,6 +238,12 @@ impl RenderScheduler {
     /// background queue so the UI can remain responsive under load.
     #[must_use]
     pub fn send_command(&self, cmd: RenderCommand) -> bool {
+        if matches!(cmd, RenderCommand::Shutdown) {
+            return self.signal_shutdown();
+        }
+        if self.shutdown_requested.load(Ordering::Acquire) {
+            return false;
+        }
         let mut pending_guard = match &cmd {
             RenderCommand::RenderPage(job) => {
                 let key = RenderRequestKey::from(job);
@@ -233,7 +327,28 @@ impl RenderScheduler {
 
 impl Drop for RenderScheduler {
     fn drop(&mut self) {
-        let _ = self.shutdown();
+        if let Err(err) = self.shutdown_with_timeout(SHUTDOWN_JOIN_TIMEOUT) {
+            let still_running = self
+                .worker
+                .get_mut()
+                .unwrap_or_else(PoisonError::into_inner)
+                .is_some();
+            if still_running {
+                if let Err(retry_err) = self.shutdown_with_timeout(SHUTDOWN_JOIN_TIMEOUT) {
+                    tracing::warn!(
+                        target: "barepdf_render::scheduler",
+                        error = %retry_err,
+                        "RenderWorker did not exit before bounded shutdown timeout; detaching thread"
+                    );
+                }
+            } else {
+                tracing::warn!(
+                    target: "barepdf_render::scheduler",
+                    error = %err,
+                    "RenderWorker terminated with an error during scheduler drop"
+                );
+            }
+        }
     }
 }
 
@@ -242,9 +357,7 @@ impl Drop for RenderScheduler {
 mod tests {
     use super::*;
     use crate::worker::emit_critical;
-    use barepdf_core::{
-        DocumentId, PageCount, PageIndex, PageTextGeometry, PdfError, RequestId, Rotation,
-    };
+    use barepdf_core::{PageCount, PageIndex, PageTextGeometry, PdfError, RequestId, Rotation};
     use barepdf_pdf::{OutlineNode, PdfBackend, PdfDocument, RawBitmap, TextSpan};
     use std::path::{Path, PathBuf};
     use std::time::{Duration, Instant};
@@ -407,6 +520,8 @@ mod tests {
         let scheduler = RenderScheduler {
             worker: Mutex::new(None),
             shutdown_sender,
+            shutdown_requested: Arc::new(AtomicBool::new(false)),
+            worker_panicked: Arc::new(AtomicBool::new(false)),
             done_receiver,
             control_cmd_sender: control_sender,
             visible_cmd_sender: visible_sender,
@@ -532,6 +647,8 @@ mod tests {
         let scheduler = RenderScheduler {
             worker: Mutex::new(Some(worker)),
             shutdown_sender,
+            shutdown_requested: Arc::new(AtomicBool::new(false)),
+            worker_panicked: Arc::new(AtomicBool::new(false)),
             done_receiver,
             control_cmd_sender: control_sender,
             visible_cmd_sender: visible_sender,
@@ -562,6 +679,8 @@ mod tests {
         let scheduler = RenderScheduler {
             worker: Mutex::new(Some(thread::spawn(|| panic!("worker test panic")))),
             shutdown_sender,
+            shutdown_requested: Arc::new(AtomicBool::new(false)),
+            worker_panicked: Arc::new(AtomicBool::new(false)),
             done_receiver,
             control_cmd_sender: control_sender,
             visible_cmd_sender: visible_sender,
@@ -996,5 +1115,200 @@ mod tests {
             ),
             "expected prioritized visible page ahead of queued thumbnails, got {second:?}"
         );
+    }
+
+    #[test]
+    fn shutdown_command_succeeds_even_when_control_queue_is_full() {
+        let (started_tx, started_rx) = bounded(1);
+        let (release_tx, release_rx) = bounded(1);
+        let scheduler = RenderScheduler::spawn(
+            MockBackend {
+                render_started: Some(started_tx),
+                render_release: Some(release_rx),
+            },
+            MemoryBudget::new(1024 * 1024),
+        );
+        let document_id = DocumentId::new(7);
+        open_document(&scheduler, document_id);
+        assert!(scheduler.send_command(RenderCommand::RenderPage(job(
+            scheduler.current_generation(),
+            RenderKind::Page,
+        ))));
+        started_rx
+            .recv_timeout(Duration::from_secs(1))
+            .expect("render started before saturating control queue");
+
+        for _ in 0..CONTROL_CMD_QUEUE_CAPACITY {
+            assert!(scheduler.send_command(RenderCommand::CloseDocument(document_id)));
+        }
+        assert!(!scheduler.send_command(RenderCommand::CloseDocument(document_id)));
+
+        assert!(
+            scheduler.send_command(RenderCommand::Shutdown),
+            "Shutdown must bypass a full control command queue"
+        );
+        assert!(!scheduler.send_command(RenderCommand::CloseDocument(document_id)));
+
+        release_tx.send(()).expect("release blocked mock render");
+        assert!(scheduler.shutdown().is_ok());
+    }
+
+    #[test]
+    fn shutdown_timeout_does_not_hold_worker_mutex() {
+        let (started_tx, started_rx) = bounded(1);
+        let (release_tx, release_rx) = bounded(1);
+        let scheduler = Arc::new(RenderScheduler::spawn(
+            MockBackend {
+                render_started: Some(started_tx),
+                render_release: Some(release_rx),
+            },
+            MemoryBudget::new(1024 * 1024),
+        ));
+        open_document(&scheduler, DocumentId::new(7));
+        assert!(scheduler.send_command(RenderCommand::RenderPage(job(
+            scheduler.current_generation(),
+            RenderKind::Page,
+        ))));
+        started_rx
+            .recv_timeout(Duration::from_secs(1))
+            .expect("render started before shutdown");
+
+        let sched_clone = Arc::clone(&scheduler);
+        let shutdown_thread = thread::spawn(move || sched_clone.shutdown());
+
+        // Wait until shutdown has set the flag and entered recv_timeout.
+        let deadline = Instant::now() + Duration::from_millis(200);
+        while !scheduler.shutdown_requested.load(Ordering::Acquire) && Instant::now() < deadline {
+            thread::yield_now();
+        }
+        assert!(scheduler.shutdown_requested.load(Ordering::Acquire));
+        thread::sleep(Duration::from_millis(30));
+
+        assert!(
+            scheduler.worker.try_lock().is_ok(),
+            "worker mutex must not be held while waiting on done_receiver"
+        );
+
+        release_tx.send(()).expect("release blocked mock render");
+        assert!(shutdown_thread
+            .join()
+            .expect("shutdown thread completes")
+            .is_ok());
+        assert!(scheduler.worker.lock().is_ok_and(|worker| worker.is_none()));
+    }
+
+    #[test]
+    fn panicking_backend_emits_worker_terminated_clears_pending_and_signals_done() {
+        struct PanickingBackend;
+        struct PanickingDocument;
+
+        impl PdfBackend for PanickingBackend {
+            fn open_path(
+                &self,
+                _path: &Path,
+                _password: Option<&str>,
+            ) -> Result<Box<dyn PdfDocument>, PdfError> {
+                Ok(Box::new(PanickingDocument))
+            }
+
+            fn open_bytes(
+                &self,
+                _bytes: Vec<u8>,
+                _password: Option<&str>,
+            ) -> Result<Box<dyn PdfDocument>, PdfError> {
+                Ok(Box::new(PanickingDocument))
+            }
+        }
+
+        impl PdfDocument for PanickingDocument {
+            fn page_count(&self) -> Result<PageCount, PdfError> {
+                Ok(PageCount::new(1).expect("non-zero"))
+            }
+
+            fn page_dimensions(&self, _page_index: PageIndex) -> Result<(f32, f32), PdfError> {
+                Ok((600.0, 800.0))
+            }
+
+            fn render_page(
+                &self,
+                _page_index: PageIndex,
+                _target_width: u32,
+                _target_height: u32,
+                _rotation: Rotation,
+            ) -> Result<RawBitmap, PdfError> {
+                panic!("simulated pdfium panic");
+            }
+
+            fn extract_text(&self, _page_index: PageIndex) -> Result<String, PdfError> {
+                Ok(String::new())
+            }
+
+            fn extract_text_spans(
+                &self,
+                _page_index: PageIndex,
+            ) -> Result<Vec<TextSpan>, PdfError> {
+                Ok(Vec::new())
+            }
+
+            fn get_page_text_geometry(
+                &self,
+                page_index: PageIndex,
+            ) -> Result<PageTextGeometry, PdfError> {
+                Ok(PageTextGeometry {
+                    page_index,
+                    glyphs: Vec::new(),
+                    links: Vec::new(),
+                })
+            }
+
+            fn get_outline(&self) -> Result<Vec<OutlineNode>, PdfError> {
+                Ok(Vec::new())
+            }
+
+            fn annotations(
+                &self,
+                _page: PageIndex,
+            ) -> Result<Vec<barepdf_pdf::AnnotationRecord>, PdfError> {
+                Ok(Vec::new())
+            }
+        }
+
+        let scheduler = RenderScheduler::spawn(PanickingBackend, MemoryBudget::new(1024 * 1024));
+        let document_id = DocumentId::new(7);
+        open_document(&scheduler, document_id);
+
+        assert!(scheduler.send_command(RenderCommand::RenderPage(job(
+            scheduler.current_generation(),
+            RenderKind::Page,
+        ))));
+
+        match recv_event_timeout(&scheduler, Duration::from_secs(1)) {
+            Ok(RenderEvent::Error {
+                request_id: None,
+                document_id: error_doc,
+                generation: None,
+                error: RenderError::WorkerTerminated,
+            }) => assert_eq!(error_doc, document_id),
+            other => panic!("expected WorkerTerminated error event, got {other:?}"),
+        }
+
+        assert!(scheduler
+            .pending_renders
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .is_empty());
+        assert!(matches!(
+            scheduler.done_receiver.recv_timeout(Duration::from_secs(1)),
+            Ok(()) | Err(crossbeam_channel::RecvTimeoutError::Disconnected)
+        ));
+        assert!(matches!(
+            scheduler.try_recv_event(),
+            Err(RenderError::WorkerStopped)
+        ));
+        assert!(matches!(
+            scheduler.shutdown(),
+            Err(RenderError::WorkerTerminated)
+        ));
+        assert!(scheduler.shutdown().is_ok());
     }
 }

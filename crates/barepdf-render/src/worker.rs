@@ -109,6 +109,8 @@ pub(crate) struct RenderWorker<B> {
     pending_renders: Arc<Mutex<HashSet<RenderRequestKey>>>,
     invert_colors: Arc<AtomicBool>,
     shutdown_receiver: Receiver<()>,
+    shutdown_flag: Arc<AtomicBool>,
+    last_document_id: Arc<AtomicU64>,
     critical_event_sender: Sender<RenderEvent>,
     event_sender: Sender<RenderEvent>,
     observability: RenderObservability,
@@ -134,6 +136,8 @@ impl<B: PdfBackend> RenderWorker<B> {
             pending_renders,
             invert_colors: Arc::new(AtomicBool::new(false)),
             shutdown_receiver,
+            shutdown_flag: Arc::new(AtomicBool::new(false)),
+            last_document_id: Arc::new(AtomicU64::new(0)),
             critical_event_sender,
             event_sender,
             observability: RenderObservability::default(),
@@ -143,6 +147,18 @@ impl<B: PdfBackend> RenderWorker<B> {
     #[must_use]
     pub(crate) fn with_invert_colors(mut self, invert_colors: Arc<AtomicBool>) -> Self {
         self.invert_colors = invert_colors;
+        self
+    }
+
+    #[must_use]
+    pub(crate) fn with_shutdown_flag(mut self, shutdown_flag: Arc<AtomicBool>) -> Self {
+        self.shutdown_flag = shutdown_flag;
+        self
+    }
+
+    #[must_use]
+    pub(crate) fn with_last_document_id(mut self, last_document_id: Arc<AtomicU64>) -> Self {
+        self.last_document_id = last_document_id;
         self
     }
 
@@ -200,6 +216,9 @@ impl<B: PdfBackend> RenderWorker<B> {
             low_receiver,
             &mut visible_budget,
         ) {
+            if self.shutdown_requested() {
+                break;
+            }
             if !self.handle_command(command) {
                 break;
             }
@@ -207,6 +226,10 @@ impl<B: PdfBackend> RenderWorker<B> {
     }
 
     fn handle_command(&mut self, command: RenderCommand) -> bool {
+        if let Some(document_id) = command_document_id(&command) {
+            self.last_document_id
+                .store(document_id.get(), Ordering::Release);
+        }
         match command {
             RenderCommand::OpenDocument {
                 document_id,
@@ -697,7 +720,14 @@ impl<B: PdfBackend> RenderWorker<B> {
     }
 
     fn shutdown_requested(&self) -> bool {
-        !matches!(self.shutdown_receiver.try_recv(), Err(TryRecvError::Empty))
+        if self.shutdown_flag.load(Ordering::Acquire) {
+            return true;
+        }
+        if !matches!(self.shutdown_receiver.try_recv(), Err(TryRecvError::Empty)) {
+            self.shutdown_flag.store(true, Ordering::Release);
+            return true;
+        }
+        false
     }
 
     fn emit_error(
@@ -717,6 +747,21 @@ impl<B: PdfBackend> RenderWorker<B> {
                 error: RenderError::from(error),
             },
         )
+    }
+}
+
+fn command_document_id(command: &RenderCommand) -> Option<DocumentId> {
+    match command {
+        RenderCommand::OpenDocument { document_id, .. }
+        | RenderCommand::ExtractText { document_id, .. }
+        | RenderCommand::FetchTextGeometry { document_id, .. }
+        | RenderCommand::FetchOutline { document_id }
+        | RenderCommand::FetchPageDimensions { document_id, .. }
+        | RenderCommand::SearchDocument { document_id, .. }
+        | RenderCommand::TrimCache { document_id, .. }
+        | RenderCommand::CloseDocument(document_id) => Some(*document_id),
+        RenderCommand::RenderPage(job) => Some(job.document_id),
+        RenderCommand::Shutdown => None,
     }
 }
 
