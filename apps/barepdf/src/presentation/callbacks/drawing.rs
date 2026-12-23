@@ -110,36 +110,60 @@ fn update_drawing_undo_redo_ui(app: &AppState, window: &AppWindow) {
     window.set_drawing_can_redo(false);
 }
 
-/// Records one pointer-move frame cost as a JSONL line, aligned with the
-/// `BAREPDF_PROFILE_FILE` protocol in `ui.rs` (`{"first_bitmap_ms":...}` is
-/// written there; appends here). Enabled only when the env var is set, so the
-/// default run has zero behavior or I/O cost. A single background writer thread
-/// owns the file; the UI thread only formats and sends.
-fn record_pointer_move_frame_us(frame_us: u128) {
-    static PROFILE_WRITER: std::sync::OnceLock<Option<std::sync::mpsc::Sender<String>>> =
+const PROFILE_QUEUE_CAPACITY: usize = 256;
+
+fn write_profile_lines<W: std::io::Write>(
+    writer: &mut W,
+    receiver: &std::sync::mpsc::Receiver<String>,
+) {
+    while let Ok(payload) = receiver.recv() {
+        let _ = writer.write_all(payload.as_bytes());
+        for _ in 0..64 {
+            match receiver.try_recv() {
+                Ok(next) => {
+                    let _ = writer.write_all(next.as_bytes());
+                }
+                Err(_) => break,
+            }
+        }
+        let _ = writer.flush();
+    }
+}
+
+fn spawn_profile_writer(path: PathBuf) -> Option<std::sync::mpsc::SyncSender<String>> {
+    let (sender, receiver) = std::sync::mpsc::sync_channel::<String>(PROFILE_QUEUE_CAPACITY);
+    let spawned = std::thread::Builder::new()
+        .name("barepdf-profile-io".into())
+        .spawn(move || {
+            if let Ok(file) = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&path)
+            {
+                let mut writer = std::io::BufWriter::new(file);
+                write_profile_lines(&mut writer, &receiver);
+            }
+        });
+    spawned.is_ok().then_some(sender)
+}
+
+/// Records one JSONL line to `BAREPDF_PROFILE_FILE` through a single serialized,
+/// bounded background writer thread so startup and pointer-move profile lines
+/// never race on the same file. Enabled only when the env var is set.
+pub(crate) fn record_profile_line(line: String) {
+    static PROFILE_WRITER: std::sync::OnceLock<Option<std::sync::mpsc::SyncSender<String>>> =
         std::sync::OnceLock::new();
     let Some(sender) = PROFILE_WRITER.get_or_init(|| {
         let path = std::env::var_os("BAREPDF_PROFILE_FILE").map(PathBuf::from)?;
-        let (sender, receiver) = std::sync::mpsc::channel::<String>();
-        let spawned = std::thread::Builder::new()
-            .name("barepdf-profile-io".into())
-            .spawn(move || {
-                use std::io::Write as _;
-                while let Ok(payload) = receiver.recv() {
-                    if let Ok(mut file) = std::fs::OpenOptions::new()
-                        .create(true)
-                        .append(true)
-                        .open(&path)
-                    {
-                        let _ = file.write_all(payload.as_bytes());
-                    }
-                }
-            });
-        spawned.is_ok().then_some(sender)
+        spawn_profile_writer(path)
     }) else {
         return;
     };
-    let _ = sender.send(format!("{{\"pointer_move_frame_us\":{frame_us}}}\n"));
+    let _ = sender.try_send(line);
+}
+
+fn record_pointer_move_frame_us(frame_us: u128) {
+    record_profile_line(format!("{{\"pointer_move_frame_us\":{frame_us}}}\n"));
 }
 
 pub(crate) fn connect_annotation_and_signature_callbacks(
@@ -914,7 +938,7 @@ pub(crate) fn connect_annotation_and_signature_callbacks(
         let Some(path) = dialogs_sign_img.pick_image_file() else {
             return;
         };
-        state_sign_img.borrow_mut().spawn_background_io(move || {
+        let _ = state_sign_img.borrow_mut().spawn_background_io(move || {
             let result = decode_image_rgba(&path)
                 .map(|bmp| bmp.into_parts())
                 .map_err(|err| err.to_string());
@@ -1021,7 +1045,7 @@ fn save_active_annotations(
         (doc_id, source_path, annotations, password)
     };
     let output_path = save_as_path.unwrap_or_else(|| source_path.clone());
-    state.borrow_mut().spawn_background_io(move || {
+    let queued = state.borrow_mut().spawn_background_io(move || {
         let result = crate::infrastructure::save_annotations_with_secret_password(
             &source_path,
             &annotations,
@@ -1034,6 +1058,9 @@ fn save_active_annotations(
             result,
         }
     });
+    if !queued {
+        state.borrow_mut().in_flight.annotation_save = false;
+    }
 }
 
 pub(super) fn selection_to_highlight_quads(
@@ -1393,5 +1420,44 @@ mod tests {
 
             let _ = scheduler.shutdown();
         });
+    }
+
+    #[test]
+    fn profile_writer_serializes_lines_in_order_without_corruption() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("profile.jsonl");
+        let (sender, receiver) = std::sync::mpsc::sync_channel::<String>(PROFILE_QUEUE_CAPACITY);
+        let writer_path = path.clone();
+        let handle = std::thread::Builder::new()
+            .name("barepdf-profile-io-test".into())
+            .spawn(move || {
+                let file = std::fs::OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(&writer_path)
+                    .expect("open profile file");
+                let mut writer = std::io::BufWriter::new(file);
+                write_profile_lines(&mut writer, &receiver);
+            })
+            .expect("spawn test writer");
+
+        sender
+            .try_send("{\"first_bitmap_ms\":12.34}\n".to_string())
+            .expect("send first line");
+        for i in 0..10u128 {
+            sender
+                .try_send(format!("{{\"pointer_move_frame_us\":{i}}}\n"))
+                .expect("send frame line");
+        }
+        drop(sender);
+        handle.join().expect("join test writer");
+
+        let content = std::fs::read_to_string(&path).expect("read profile file");
+        let lines: Vec<&str> = content.lines().collect();
+        assert_eq!(lines.len(), 11);
+        assert_eq!(lines[0], "{\"first_bitmap_ms\":12.34}");
+        for i in 0..10 {
+            assert_eq!(lines[i + 1], format!("{{\"pointer_move_frame_us\":{i}}}"));
+        }
     }
 }

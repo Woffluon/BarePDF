@@ -10,6 +10,7 @@ mod tools;
 mod tests;
 
 pub(super) use self::drawing::handle_background_ui_event;
+pub(crate) use self::drawing::record_profile_line;
 pub(super) use self::print::{handle_print_event, requeue_print_preview_for_generation};
 pub(super) use self::tabs::{clear_document_transients, restore_active_view, snapshot_active_view};
 pub(super) use self::tools::{

@@ -16,9 +16,25 @@ pub(super) fn pt_to_px(pt: f32) -> f32 {
     pt * PX_PER_PT
 }
 
-#[cfg(test)]
 pub(super) fn px_to_pt(px: f32) -> f32 {
     px / PX_PER_PT
+}
+
+#[must_use]
+pub(super) fn margins_to_points(
+    margins: (f32, f32, f32, f32),
+    is_px: bool,
+) -> (f32, f32, f32, f32) {
+    if is_px {
+        (
+            px_to_pt(margins.0),
+            px_to_pt(margins.1),
+            px_to_pt(margins.2),
+            px_to_pt(margins.3),
+        )
+    } else {
+        margins
+    }
 }
 
 pub(super) fn format_margin_value(pts: f32, is_px: bool) -> String {

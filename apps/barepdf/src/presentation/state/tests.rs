@@ -940,3 +940,55 @@ fn has_pending_thumbnail_work_and_pump_requires_active_ignore_failed_and_exhaust
     assert!(!app.has_pending_thumbnail_work());
     assert!(!app.pump_requires_active(now));
 }
+
+#[test]
+fn spawn_background_io_bounds_workers_queue_and_drains_on_drop() {
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+    let active = Arc::new(AtomicUsize::new(0));
+    let peak_active = Arc::new(AtomicUsize::new(0));
+    let completed = Arc::new(AtomicUsize::new(0));
+    let gate_open = Arc::new(AtomicBool::new(false));
+    let in_flight_ref;
+
+    let mut accepted = 0usize;
+    let mut rejected = 0usize;
+    {
+        let mut app = AppState::new(UserPreferences::default());
+        in_flight_ref = app.background_io_in_flight.clone();
+
+        // Submit more jobs than BACKGROUND_IO_WORKERS + BACKGROUND_IO_QUEUE_CAPACITY
+        // while workers wait on the gate so queue saturation is tested deterministically.
+        for _ in 0..100 {
+            let active = Arc::clone(&active);
+            let peak_active = Arc::clone(&peak_active);
+            let completed = Arc::clone(&completed);
+            let gate_open = Arc::clone(&gate_open);
+            if app.spawn_background_io(move || {
+                let current = active.fetch_add(1, Ordering::AcqRel) + 1;
+                peak_active.fetch_max(current, Ordering::AcqRel);
+                while !gate_open.load(Ordering::Acquire) {
+                    std::thread::yield_now();
+                }
+                active.fetch_sub(1, Ordering::AcqRel);
+                completed.fetch_add(1, Ordering::AcqRel);
+                BackgroundUiEvent::PrintersEnumerated(Vec::new())
+            }) {
+                accepted += 1;
+            } else {
+                rejected += 1;
+            }
+        }
+        assert!(accepted >= BACKGROUND_IO_QUEUE_CAPACITY);
+        assert!(
+            rejected > 0,
+            "expected bounded queue to reject overflow jobs"
+        );
+        gate_open.store(true, Ordering::Release);
+        // Dropping `app` closes the queue and joins all worker threads.
+    }
+
+    assert_eq!(completed.load(Ordering::Acquire), accepted);
+    assert!(peak_active.load(Ordering::Acquire) <= BACKGROUND_IO_WORKERS);
+    assert_eq!(in_flight_ref.load(Ordering::Acquire), 0);
+}

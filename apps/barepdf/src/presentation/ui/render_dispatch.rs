@@ -33,7 +33,6 @@ use barepdf_ui::AppWindow;
 use slint::{Image, Rgba8Pixel, SharedPixelBuffer, SharedString};
 use std::cell::RefCell;
 use std::collections::HashSet;
-use std::env;
 use std::path::Path;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -1086,12 +1085,7 @@ fn record_first_page_profile(app: &mut AppState) {
         return;
     };
     let elapsed_ms = started.elapsed().as_secs_f64() * 1000.0;
-    if let Some(path) = env::var_os("BAREPDF_PROFILE_FILE") {
-        let payload = format!("{{\"first_bitmap_ms\":{elapsed_ms:.2}}}\n");
-        let _ = std::thread::Builder::new()
-            .name("barepdf-profile-io".into())
-            .spawn(move || {
-                let _ = std::fs::write(path, payload);
-            });
-    }
+    crate::presentation::callbacks::record_profile_line(format!(
+        "{{\"first_bitmap_ms\":{elapsed_ms:.2}}}\n"
+    ));
 }

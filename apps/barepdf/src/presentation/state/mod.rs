@@ -150,6 +150,7 @@ pub(crate) struct AppState {
     background_io_sender: std::sync::mpsc::Sender<BackgroundUiEvent>,
     background_io_receiver: std::sync::mpsc::Receiver<BackgroundUiEvent>,
     background_io_in_flight: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    background_io_pool: Option<BackgroundIoPool>,
     pub(crate) kinetic_scroll: KineticScrollState,
     pub(crate) file_watcher: Option<PlatformFileWatcher>,
     file_change_sender: std::sync::mpsc::Sender<PathBuf>,
@@ -224,6 +225,7 @@ impl AppState {
             background_io_sender,
             background_io_receiver,
             background_io_in_flight: std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+            background_io_pool: None,
             kinetic_scroll: KineticScrollState::default(),
             file_watcher: None,
             file_change_sender,
@@ -268,18 +270,31 @@ impl AppState {
         }
     }
 
-    pub(crate) fn spawn_background_io<F>(&mut self, task: F)
+    pub(crate) fn spawn_background_io<F>(&mut self, task: F) -> bool
     where
         F: FnOnce() -> BackgroundUiEvent + Send + 'static,
     {
-        let sender = self.background_io_sender.clone();
-        let in_flight = self.background_io_in_flight.clone();
-        in_flight.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
-        self.wake_pump();
-        std::thread::spawn(move || {
-            let _guard = BackgroundIoGuard(in_flight);
-            let _ = sender.send(task());
-        });
+        if self.background_io_pool.is_none() {
+            self.background_io_pool = BackgroundIoPool::spawn(
+                self.background_io_sender.clone(),
+                self.background_io_in_flight.clone(),
+            );
+        }
+        let Some(pool) = self.background_io_pool.as_ref() else {
+            tracing::warn!("background I/O pool unavailable; task dropped");
+            return false;
+        };
+        self.background_io_in_flight
+            .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+        if pool.try_send(Box::new(task)) {
+            self.wake_pump();
+            true
+        } else {
+            self.background_io_in_flight
+                .fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
+            tracing::warn!("background I/O queue full or closed; task dropped");
+            false
+        }
     }
 
     pub(crate) fn try_recv_background_io(&self) -> Option<BackgroundUiEvent> {
@@ -542,6 +557,68 @@ impl AppState {
 impl Drop for AppState {
     fn drop(&mut self) {
         self.clear_all_document_passwords();
+        self.background_io_pool.take();
+    }
+}
+
+const BACKGROUND_IO_WORKERS: usize = 2;
+const BACKGROUND_IO_QUEUE_CAPACITY: usize = 64;
+
+type BackgroundIoJob = Box<dyn FnOnce() -> BackgroundUiEvent + Send + 'static>;
+
+struct BackgroundIoPool {
+    sender: Option<crossbeam_channel::Sender<BackgroundIoJob>>,
+    handles: Vec<std::thread::JoinHandle<()>>,
+}
+
+impl BackgroundIoPool {
+    fn spawn(
+        event_sender: std::sync::mpsc::Sender<BackgroundUiEvent>,
+        in_flight: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    ) -> Option<Self> {
+        let (job_sender, job_receiver) =
+            crossbeam_channel::bounded::<BackgroundIoJob>(BACKGROUND_IO_QUEUE_CAPACITY);
+        let mut handles = Vec::with_capacity(BACKGROUND_IO_WORKERS);
+        for index in 0..BACKGROUND_IO_WORKERS {
+            let rx = job_receiver.clone();
+            let tx = event_sender.clone();
+            let counter = in_flight.clone();
+            match std::thread::Builder::new()
+                .name(format!("barepdf-bg-io-{index}"))
+                .spawn(move || {
+                    while let Ok(task) = rx.recv() {
+                        let _guard = BackgroundIoGuard(counter.clone());
+                        let _ = tx.send(task());
+                    }
+                }) {
+                Ok(handle) => handles.push(handle),
+                Err(error) => {
+                    tracing::warn!(%error, worker = index, "failed to spawn background I/O worker");
+                }
+            }
+        }
+        if handles.is_empty() {
+            return None;
+        }
+        Some(Self {
+            sender: Some(job_sender),
+            handles,
+        })
+    }
+
+    fn try_send(&self, job: BackgroundIoJob) -> bool {
+        self.sender
+            .as_ref()
+            .is_some_and(|sender| sender.try_send(job).is_ok())
+    }
+}
+
+impl Drop for BackgroundIoPool {
+    fn drop(&mut self) {
+        self.sender.take();
+        for handle in self.handles.drain(..) {
+            let _ = handle.join();
+        }
     }
 }
 

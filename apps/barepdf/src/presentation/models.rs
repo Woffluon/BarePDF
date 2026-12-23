@@ -484,23 +484,58 @@ pub(crate) fn render_page_annotation_overlay(
                     height: img_h,
                     rgba,
                 } => {
-                    if *img_w > 0 && *img_h > 0 && rgba.len() >= (*img_w * *img_h * 4) as usize {
+                    let expected_len = usize::try_from(*img_w)
+                        .ok()
+                        .and_then(|w_px| w_px.checked_mul(usize::try_from(*img_h).ok()?))
+                        .and_then(|px| px.checked_mul(4));
+                    if *img_w > 0
+                        && *img_h > 0
+                        && expected_len.is_some_and(|need| rgba.len() >= need)
+                    {
+                        let img_w_usize = match usize::try_from(*img_w) {
+                            Ok(val) => val,
+                            Err(_) => continue,
+                        };
+                        let img_w_u64 = u64::from(*img_w);
+                        let img_h_u64 = u64::from(*img_h);
+                        let max_sx = img_w_u64 - 1;
+                        let max_sy = img_h_u64 - 1;
+                        let bw_u64 = u64::from(bw.unsigned_abs().max(1));
+                        let bh_u64 = u64::from(bh.unsigned_abs().max(1));
                         for dy in 0..bh {
                             let py = by + dy;
                             if py < 0 || py >= h as i32 {
                                 continue;
                             }
-                            let sy = ((dy as u32) * *img_h / (bh as u32).max(1))
-                                .min(img_h.saturating_sub(1));
+                            let Ok(sy) = usize::try_from(
+                                (u64::from(dy.unsigned_abs()) * img_h_u64 / bh_u64).min(max_sy),
+                            ) else {
+                                continue;
+                            };
+                            let Some(row_offset) = sy.checked_mul(img_w_usize) else {
+                                continue;
+                            };
                             for dx in 0..bw {
                                 let px = bx + dx;
                                 if px < 0 || px >= w as i32 {
                                     continue;
                                 }
-                                let sx = ((dx as u32) * *img_w / (bw as u32).max(1))
-                                    .min(img_w.saturating_sub(1));
-                                let idx = ((sy * *img_w + sx) * 4) as usize;
-                                let c = (rgba[idx], rgba[idx + 1], rgba[idx + 2], rgba[idx + 3]);
+                                let Ok(sx) = usize::try_from(
+                                    (u64::from(dx.unsigned_abs()) * img_w_u64 / bw_u64).min(max_sx),
+                                ) else {
+                                    continue;
+                                };
+                                let Some(idx) =
+                                    row_offset.checked_add(sx).and_then(|p| p.checked_mul(4))
+                                else {
+                                    continue;
+                                };
+                                let Some(pixel) =
+                                    idx.checked_add(4).and_then(|end| rgba.get(idx..end))
+                                else {
+                                    continue;
+                                };
+                                let c = (pixel[0], pixel[1], pixel[2], pixel[3]);
                                 blend_pixel_safe(bytes, w, px as u32, py as u32, c);
                             }
                         }
@@ -533,7 +568,11 @@ pub(crate) fn render_signature_pad_preview(
     stroke_width: f32,
 ) -> Image {
     if let Some((w, h, rgba)) = uploaded {
-        if *w > 0 && *h > 0 && rgba.len() == (*w * *h * 4) as usize {
+        let expected_len = usize::try_from(*w)
+            .ok()
+            .and_then(|w_px| w_px.checked_mul(usize::try_from(*h).ok()?))
+            .and_then(|px| px.checked_mul(4));
+        if *w > 0 && *h > 0 && expected_len == Some(rgba.len()) {
             let buffer = SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(rgba, *w, *h);
             return Image::from_rgba8(buffer);
         }
@@ -1473,6 +1512,82 @@ mod tests {
             refresh_page_model(&mut app, &window);
             assert!((window.get_presentation_page_width() - 400.0).abs() < 0.01);
             assert!((window.get_presentation_page_height() - 900.0).abs() < 0.01);
+        });
+    }
+
+    #[test]
+    fn signature_image_with_overflowing_dimensions_does_not_panic() {
+        run_on_ui_thread(|| {
+            let mut app = AppState::new(barepdf_core::UserPreferences::default());
+            let doc_id = barepdf_core::DocumentId::new(91);
+            app.application
+                .tabs
+                .open(PathBuf::from("sig.pdf"), "sig.pdf".to_string());
+            if let Some(tab) = app.application.tabs.active_mut() {
+                tab.document = Some(DocumentState::Ready(ReadyDocument {
+                    id: doc_id,
+                    path: PathBuf::from("sig.pdf"),
+                    page_count: barepdf_core::PageCount::new(1).expect("1 page"),
+                    started_at: Instant::now(),
+                }));
+            }
+            app.first_page_dimensions = (200.0, 200.0);
+            app.page_dimensions = std::sync::Arc::new(vec![(200.0, 200.0)]);
+
+            let cases = [
+                (65_536u32, 65_536u32),
+                (32_768u32, 32_768u32),
+                (u32::MAX, 2u32),
+                (u32::MAX, u32::MAX),
+            ];
+            for (width, height) in cases {
+                let mut annotations = barepdf_core::DocumentAnnotations::default();
+                annotations.signatures.push(barepdf_core::SignatureStamp {
+                    page: barepdf_core::PageIndex::zero(),
+                    x_norm: 0.1,
+                    y_norm: 0.1,
+                    w_norm: 0.5,
+                    h_norm: 0.3,
+                    payload: SignaturePayload::Image {
+                        width,
+                        height,
+                        rgba: Vec::new(),
+                    },
+                    stroke_width: 2.0,
+                });
+                app.drawing.annotations.insert(doc_id, annotations);
+                let _ = render_page_annotation_overlay(&mut app, 0, None);
+                let _ = render_signature_pad_preview(
+                    &[],
+                    None,
+                    Some(&(width, height, Vec::new())),
+                    2.0,
+                );
+            }
+
+            // A valid 1x1 opaque red pixel still renders cleanly.
+            let mut valid = barepdf_core::DocumentAnnotations::default();
+            valid.signatures.push(barepdf_core::SignatureStamp {
+                page: barepdf_core::PageIndex::zero(),
+                x_norm: 0.0,
+                y_norm: 0.0,
+                w_norm: 1.0,
+                h_norm: 1.0,
+                payload: SignaturePayload::Image {
+                    width: 1,
+                    height: 1,
+                    rgba: vec![255, 0, 0, 255],
+                },
+                stroke_width: 2.0,
+            });
+            app.drawing.annotations.insert(doc_id, valid);
+            let rendered = render_page_annotation_overlay(&mut app, 0, None);
+            assert!(rendered.size().width > 0);
+            assert!(rendered.size().height > 0);
+            let preview =
+                render_signature_pad_preview(&[], None, Some(&(1, 1, vec![255, 0, 0, 255])), 2.0);
+            assert_eq!(preview.size().width, 1);
+            assert_eq!(preview.size().height, 1);
         });
     }
 }

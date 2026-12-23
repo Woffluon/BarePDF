@@ -22,6 +22,33 @@ pub(super) const ACTIVE_INTERVAL: Duration = Duration::from_millis(16);
 const IDLE_INTERVAL: Duration = Duration::from_millis(250);
 const EVENTS_PER_TICK: usize = 4;
 const RENDER_EVENTS_PER_TICK: usize = 32;
+const MAX_DROP_INSTALL_ATTEMPTS: u8 = 5;
+
+fn should_attempt_drop_install(has_receiver: bool, attempts: &mut u8) -> bool {
+    if has_receiver || *attempts >= MAX_DROP_INSTALL_ATTEMPTS {
+        return false;
+    }
+    *attempts += 1;
+    true
+}
+
+fn drain_file_changes_for_tick(
+    mut try_recv: impl FnMut() -> Option<PathBuf>,
+    active_path: Option<&Path>,
+) -> (bool, Option<PathBuf>) {
+    let mut had_activity = false;
+    let mut reload_target: Option<PathBuf> = None;
+    for _ in 0..EVENTS_PER_TICK {
+        let Some(changed_path) = try_recv() else {
+            break;
+        };
+        had_activity = true;
+        if active_path.is_some_and(|path| path == changed_path.as_path()) {
+            reload_target = Some(changed_path);
+        }
+    }
+    (had_activity, reload_target)
+}
 
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum DropRoutingOutcome {
@@ -99,12 +126,17 @@ pub(super) fn start(
     let preferences_path = preferences_path.to_path_buf();
     let callback_timer = timer.clone();
     let mut worker_terminated = false;
+    let mut drop_install_attempts: u8 = if native_drop_receiver.is_some() {
+        MAX_DROP_INSTALL_ATTEMPTS
+    } else {
+        0
+    };
     timer.start(TimerMode::Repeated, ACTIVE_INTERVAL, move || {
         let Some(window) = weak.upgrade() else {
             return;
         };
         let mut had_activity = false;
-        if native_drop_receiver.is_none() {
+        if should_attempt_drop_install(native_drop_receiver.is_some(), &mut drop_install_attempts) {
             native_drop_receiver = install_native_file_drop(&window);
         }
         if let Some(receiver) = native_drop_receiver.as_ref() {
@@ -180,23 +212,19 @@ pub(super) fn start(
             had_activity = true;
             handle_background_ui_event(event, &window, &state, &scheduler);
         }
-        while let Some(changed_path) = state.borrow().try_recv_file_change() {
-            had_activity = true;
-            let active_match = {
-                let app = state.borrow();
-                app.application
-                    .ready_document()
-                    .map(|doc| doc.path().to_path_buf())
-                    == Some(changed_path.clone())
-            };
-            if active_match {
-                snapshot_active_view(&mut state.borrow_mut(), &window);
-                begin_open(changed_path, None, &state, &scheduler, &window);
-                let lang = state.borrow().preferences.language.resolve();
-                let status_msg = barepdf_i18n::t(lang, "status.reloaded");
-                window.set_status_text(SharedString::from(status_msg));
-                show_banner(&window, status_msg, false);
-            }
+        let (file_activity, reload_target) = {
+            let app = state.borrow();
+            let active_path = app.application.ready_document().map(|doc| doc.path());
+            drain_file_changes_for_tick(|| app.try_recv_file_change(), active_path)
+        };
+        had_activity |= file_activity;
+        if let Some(changed_path) = reload_target {
+            snapshot_active_view(&mut state.borrow_mut(), &window);
+            begin_open(changed_path, None, &state, &scheduler, &window);
+            let lang = state.borrow().preferences.language.resolve();
+            let status_msg = barepdf_i18n::t(lang, "status.reloaded");
+            window.set_status_text(SharedString::from(status_msg));
+            show_banner(&window, status_msg, false);
         }
         process_view_changes(&window, &state, &scheduler);
         if !worker_terminated {
@@ -303,5 +331,42 @@ mod tests {
             route_dropped_paths(&[pdf1, pdf2], false, -1),
             DropRoutingOutcome::Banner("Drop exactly one PDF file.")
         );
+    }
+
+    #[test]
+    fn drain_file_changes_caps_per_tick_and_coalesces_active_reload() {
+        let active = PathBuf::from("active.pdf");
+        let other = PathBuf::from("other.pdf");
+        let mut queue = std::collections::VecDeque::from(vec![
+            active.clone(),
+            other,
+            active.clone(),
+            active.clone(),
+            active.clone(),
+            active.clone(),
+        ]);
+
+        let (had_activity, reload_target) =
+            drain_file_changes_for_tick(|| queue.pop_front(), Some(active.as_path()));
+        assert!(had_activity);
+        assert_eq!(reload_target, Some(active.clone()));
+        assert_eq!(
+            queue.len(),
+            6 - EVENTS_PER_TICK,
+            "drain must stop at EVENTS_PER_TICK"
+        );
+    }
+
+    #[test]
+    fn drop_install_attempts_are_bounded() {
+        let mut attempts = 0;
+        for _ in 0..MAX_DROP_INSTALL_ATTEMPTS {
+            assert!(should_attempt_drop_install(false, &mut attempts));
+        }
+        assert!(!should_attempt_drop_install(false, &mut attempts));
+
+        let mut fresh_attempts = 0;
+        assert!(!should_attempt_drop_install(true, &mut fresh_attempts));
+        assert_eq!(fresh_attempts, 0);
     }
 }

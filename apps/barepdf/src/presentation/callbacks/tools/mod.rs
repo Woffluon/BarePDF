@@ -31,7 +31,8 @@ use super::super::ui::{
 use super::{clear_tool_password_ui, consume_ui_password, window_language, ToolKind};
 use crop_reorder::{
     apply_crop_preset_margins, compute_crop_boxes, format_margin_value, format_reorder_sequence,
-    initialize_tool_panel, parse_crop_margin, refresh_compress_source_size, reset_reorder_model,
+    initialize_tool_panel, margins_to_points, parse_crop_margin, refresh_compress_source_size,
+    reset_reorder_model,
 };
 use events::{append_tool_log, show_background_tool_progress_toast};
 
@@ -213,7 +214,9 @@ pub(super) fn connect_tools_callbacks(
     sync_tools_i18n(window, window_language(window));
 
     window.on_request_open_url(move |url| {
-        let _ = open_url(url.as_str());
+        if super::navigation::is_safe_external_link_url(url.as_str()) {
+            let _ = open_url(url.as_str());
+        }
     });
 
     let weak = window.as_weak();
@@ -774,9 +777,11 @@ pub(super) fn connect_tools_callbacks(
                 return;
             };
 
+            let is_px = weak.upgrade().is_some_and(|w| w.get_crop_unit_px());
+            let margins_pt = margins_to_points((ml, mb, mr, mt), is_px);
             let crops = match compute_crop_boxes(
                 &range_str,
-                (ml, mb, mr, mt),
+                margins_pt,
                 &page_dimensions,
                 fallback_dimensions,
                 page_count,

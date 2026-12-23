@@ -1,6 +1,6 @@
 use super::crop_reorder::{
-    compute_crop_boxes, format_byte_size, format_margin_value, format_reorder_sequence, pt_to_px,
-    px_to_pt,
+    compute_crop_boxes, format_byte_size, format_margin_value, format_reorder_sequence,
+    margins_to_points, pt_to_px, px_to_pt,
 };
 use super::events::{handle_tool_event, push_bounded_log, TOOL_LOG_LIMIT};
 use crate::infrastructure::pdf_runtime::{OutlineNode, PdfBackend, PdfDocument, TextSpan};
@@ -104,6 +104,22 @@ fn crop_pt_px_round_trip_and_formatting_are_exact() {
     assert_eq!(format_margin_value(36.0, false), "36");
     assert_eq!(format_margin_value(36.0, true), "48");
     assert_eq!(format_margin_value(18.0, true), "24");
+}
+
+#[test]
+fn crop_boxes_convert_pixel_margins_to_points_when_px_unit_selected() {
+    let dims = vec![(612.0, 792.0)];
+    let margins_pt = margins_to_points((48.0, 48.0, 48.0, 48.0), true);
+    let crops = compute_crop_boxes("1", margins_pt, &dims, (612.0, 792.0), 1)
+        .expect("valid px margins produce crop boxes");
+    assert_eq!(crops.len(), 1);
+    assert!((crops[0].left - 36.0).abs() < 1e-4);
+    assert!((crops[0].bottom - 36.0).abs() < 1e-4);
+    assert!((crops[0].right - (612.0 - 36.0)).abs() < 1e-4);
+    assert!((crops[0].top - (792.0 - 36.0)).abs() < 1e-4);
+
+    let unchanged_pt = margins_to_points((48.0, 24.0, 48.0, 24.0), false);
+    assert_eq!(unchanged_pt, (48.0, 24.0, 48.0, 24.0));
 }
 
 #[test]

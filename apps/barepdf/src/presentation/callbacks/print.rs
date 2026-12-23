@@ -314,9 +314,11 @@ pub(super) fn connect_print_callbacks(
         populate_print_preview_printers(&window, &app.print.cached_printers);
         if !app.in_flight.printer_enum {
             app.in_flight.printer_enum = true;
-            app.spawn_background_io(|| {
+            if !app.spawn_background_io(|| {
                 BackgroundUiEvent::PrintersEnumerated(enumerate_installed_printers())
-            });
+            }) {
+                app.in_flight.printer_enum = false;
+            }
         }
         window.set_print_preview_copies(1);
         window.set_print_preview_range_mode(0);

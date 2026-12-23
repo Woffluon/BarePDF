@@ -20,7 +20,7 @@ pub fn execute_search_in_geometries<G: std::borrow::Borrow<PageTextGeometry>>(
             let start = range.start as usize;
             let end = range.end as usize;
 
-            if start <= geom.glyphs.len() && end <= geom.glyphs.len() {
+            if start <= end && end <= geom.glyphs.len() {
                 glyph_boxes.extend_from_slice(&geom.glyphs[start..end]);
             }
 
