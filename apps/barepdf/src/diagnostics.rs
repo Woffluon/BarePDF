@@ -52,16 +52,33 @@ impl DiagnosticEvent {
     }
 }
 
+struct LogFileState {
+    file: Option<File>,
+    path: Option<PathBuf>,
+    written: u64,
+}
+
 #[derive(Clone, Default)]
 struct TeeWriter {
-    file: Option<Arc<Mutex<File>>>,
+    state: Option<Arc<Mutex<LogFileState>>>,
 }
 
 impl TeeWriter {
+    #[cfg(test)]
     fn new(file: Option<File>) -> Self {
-        Self {
-            file: file.map(|f| Arc::new(Mutex::new(f))),
-        }
+        Self::with_path(file, None)
+    }
+
+    fn with_path(file: Option<File>, path: Option<PathBuf>) -> Self {
+        let state = file.map(|f| {
+            let written = f.metadata().map_or(0, |meta| meta.len());
+            Arc::new(Mutex::new(LogFileState {
+                file: Some(f),
+                path,
+                written,
+            }))
+        });
+        Self { state }
     }
 }
 
@@ -76,9 +93,24 @@ impl<'a> MakeWriter<'a> for TeeWriter {
 impl Write for TeeWriter {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
         let _ = io::stderr().write_all(buf);
-        if let Some(file) = &self.file {
-            if let Ok(mut guard) = file.lock() {
-                let _ = guard.write_all(buf);
+        if let Some(state) = &self.state {
+            let mut guard = state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let buf_len = u64::try_from(buf.len()).unwrap_or(u64::MAX);
+            if let Some(path) = guard.path.clone() {
+                if guard.written.saturating_add(buf_len) > MAX_LOG_FILE_BYTES && guard.written > 0 {
+                    // Close the handle before renaming so rotation succeeds on Windows too.
+                    guard.file = None;
+                    rotate_log_file(&path);
+                    guard.file = open_log_file_only(&path).ok();
+                    guard.written = 0;
+                }
+            }
+            if let Some(file) = guard.file.as_mut() {
+                if file.write_all(buf).is_ok() {
+                    guard.written = guard.written.saturating_add(buf_len);
+                }
             }
         }
         Ok(buf.len())
@@ -86,9 +118,12 @@ impl Write for TeeWriter {
 
     fn flush(&mut self) -> io::Result<()> {
         let _ = io::stderr().flush();
-        if let Some(file) = &self.file {
-            if let Ok(mut guard) = file.lock() {
-                let _ = guard.flush();
+        if let Some(state) = &self.state {
+            let mut guard = state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Some(file) = guard.file.as_mut() {
+                let _ = file.flush();
             }
         }
         Ok(())
@@ -108,10 +143,14 @@ pub(crate) fn init() {
     install_or_raise_level(LevelFilter::from_level(level));
 }
 
-/// Ensures structured `tracing` output is active (at least `INFO` level) to both
-/// `stderr` and the platform log file during update downloads, even when `--log`
-/// or `BAREPDF_LOG` was not supplied on startup.
+/// Ensures structured `tracing` output is at least `INFO` level during update operations,
+/// honoring the explicit `--log` / `BAREPDF_LOG` opt-in so no log file is created silently.
 pub(crate) fn ensure_update_logging() {
+    let has_log_flag = std::env::args_os().any(|arg| arg == "--log");
+    if resolve_opt_in_with_args(std::env::var_os("BAREPDF_LOG").as_deref(), has_log_flag).is_none()
+    {
+        return;
+    }
     install_or_raise_level(LevelFilter::INFO);
 }
 
@@ -128,8 +167,14 @@ fn install_or_raise_level(min_level: LevelFilter) {
         });
         return;
     }
-    let log_file = default_log_path().and_then(|path| open_log_file_at(&path).ok());
-    let writer = TeeWriter::new(log_file);
+    let (log_path, log_file) = match default_log_path() {
+        Some(path) => {
+            let file = open_log_file_at(&path).ok();
+            (Some(path), file)
+        }
+        None => (None, None),
+    };
+    let writer = TeeWriter::with_path(log_file, log_path);
     let (filter_layer, reload_handle) = reload::Layer::new(min_level);
     let fmt_layer = tracing_subscriber::fmt::layer()
         .with_ansi(false)
@@ -192,6 +237,69 @@ pub(crate) fn default_log_path() -> Option<PathBuf> {
 
 const MAX_LOG_FILE_BYTES: u64 = 5 * 1024 * 1024;
 
+#[cfg(all(
+    target_os = "linux",
+    any(target_arch = "x86_64", target_arch = "x86", target_arch = "riscv64")
+))]
+pub(crate) const LINUX_O_NOFOLLOW: i32 = 0o400_000;
+#[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+pub(crate) const LINUX_O_NOFOLLOW: i32 = 0o100_000;
+
+fn reject_symlink_or_non_regular(path: &Path) -> io::Result<Option<fs::Metadata>> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) => {
+            let file_type = meta.file_type();
+            if file_type.is_symlink() || !file_type.is_file() {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "log path must be a regular non-symlink file",
+                ));
+            }
+            #[cfg(windows)]
+            {
+                use std::os::windows::fs::MetadataExt;
+                const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0000_0400;
+                if (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0 {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        "log path must not be a reparse point",
+                    ));
+                }
+            }
+            Ok(Some(meta))
+        }
+        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(err) => Err(err),
+    }
+}
+
+fn rotate_log_file(log_path: &Path) {
+    let rotated = log_path.with_extension("log.1");
+    let _ = fs::remove_file(&rotated);
+    let _ = fs::rename(log_path, &rotated);
+}
+
+fn open_log_file_only(log_path: &Path) -> io::Result<File> {
+    let mut opts = OpenOptions::new();
+    opts.create(true).append(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+        #[cfg(all(
+            target_os = "linux",
+            any(
+                target_arch = "x86_64",
+                target_arch = "x86",
+                target_arch = "riscv64",
+                target_arch = "aarch64"
+            )
+        ))]
+        opts.custom_flags(LINUX_O_NOFOLLOW);
+    }
+    opts.open(log_path)
+}
+
 pub(crate) fn open_log_file_at(log_path: &Path) -> io::Result<File> {
     if let Some(parent) = log_path
         .parent()
@@ -199,14 +307,12 @@ pub(crate) fn open_log_file_at(log_path: &Path) -> io::Result<File> {
     {
         fs::create_dir_all(parent)?;
     }
-    if let Ok(meta) = fs::symlink_metadata(log_path) {
+    if let Some(meta) = reject_symlink_or_non_regular(log_path)? {
         if meta.len() >= MAX_LOG_FILE_BYTES {
-            let rotated = log_path.with_extension("log.1");
-            let _ = fs::remove_file(&rotated);
-            let _ = fs::rename(log_path, &rotated);
+            rotate_log_file(log_path);
         }
     }
-    OpenOptions::new().create(true).append(true).open(log_path)
+    open_log_file_only(log_path)
 }
 
 #[cfg(test)]
@@ -278,8 +384,8 @@ fn consume_path_span(raw: &str, start: usize) -> usize {
             }
         } else if matches!(b, b'\r' | b'\n' | b'"' | b'\'' | b'(' | b')' | b',' | b';') {
             break;
-        } else if b == b':' && i > start + 2 {
-            // Stop at ": reason" error suffix after path
+        } else if b == b':' && i > start + 2 && bytes.get(i + 1) == Some(&b' ') {
+            // Stop at ": reason" error suffix after path without splitting Unix colons
             break;
         }
         i += 1;
@@ -289,6 +395,29 @@ fn consume_path_span(raw: &str, start: usize) -> usize {
         i -= 1;
     }
     i
+}
+
+const REDACTED_KEYS: &[&str] = &[
+    "token=",
+    "key=",
+    "password=",
+    "passwd=",
+    "secret=",
+    "sig=",
+    "signature=",
+    "apikey=",
+    "api_key=",
+    "access_token=",
+];
+
+fn starts_with_ignore_ascii_case(haystack: &str, needle: &str) -> bool {
+    haystack
+        .get(..needle.len())
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case(needle))
+}
+
+fn is_secret_start_boundary(bytes: &[u8], i: usize) -> bool {
+    i == 0 || (!bytes[i - 1].is_ascii_alphanumeric() && bytes[i - 1] != b'_')
 }
 
 pub(crate) fn redact_sensitive_info(raw: &str) -> String {
@@ -303,7 +432,9 @@ pub(crate) fn redact_sensitive_info(raw: &str) -> String {
             continue;
         }
         let rest = &raw[i..];
-        if rest.starts_with("http://") || rest.starts_with("https://") {
+        if starts_with_ignore_ascii_case(rest, "http://")
+            || starts_with_ignore_ascii_case(rest, "https://")
+        {
             let end = rest
                 .find(|c: char| {
                     c.is_ascii_whitespace() || matches!(c, '"' | '\'' | ')' | ',' | ';')
@@ -313,7 +444,34 @@ pub(crate) fn redact_sensitive_info(raw: &str) -> String {
             i = end;
             continue;
         }
-        if rest.starts_with("token=") || rest.starts_with("key=") {
+        if is_secret_start_boundary(bytes, i)
+            && starts_with_ignore_ascii_case(rest, "authorization:")
+        {
+            let end = rest
+                .find(['\r', '\n', '"', '\'', ')', ',', ';'])
+                .map_or(raw.len(), |off| i + off);
+            out.push_str("[redacted]");
+            i = end;
+            continue;
+        }
+        if is_secret_start_boundary(bytes, i) && starts_with_ignore_ascii_case(rest, "bearer ") {
+            let after_scheme = &rest["bearer ".len()..];
+            let trimmed_off = after_scheme.len() - after_scheme.trim_start().len();
+            let token_part = &after_scheme[trimmed_off..];
+            let token_end = token_part
+                .find(|c: char| {
+                    c.is_ascii_whitespace() || matches!(c, '"' | '\'' | ')' | ',' | ';' | '&')
+                })
+                .unwrap_or(token_part.len());
+            out.push_str("[redacted]");
+            i += "bearer ".len() + trimmed_off + token_end;
+            continue;
+        }
+        if is_secret_start_boundary(bytes, i)
+            && REDACTED_KEYS
+                .iter()
+                .any(|prefix| starts_with_ignore_ascii_case(rest, prefix))
+        {
             let end = rest
                 .find(|c: char| {
                     c.is_ascii_whitespace() || matches!(c, '"' | '\'' | ')' | ',' | ';' | '&')
@@ -601,6 +759,99 @@ mod tests {
         assert_eq!(
             fs::read_to_string(&log_path).expect("second new log readable"),
             "second-entry\n"
+        );
+    }
+
+    #[test]
+    fn redact_sensitive_info_handles_case_insensitivity_headers_userinfo_and_unix_colons() {
+        assert_eq!(
+            redact_sensitive_info("Token=abc KEY=xyz password=s3cr3t secret=top"),
+            "[redacted] [redacted] [redacted] [redacted]"
+        );
+        assert_eq!(
+            redact_sensitive_info("Failed at HTTPS://user:pass@example.com/file?sig=123"),
+            "Failed at [url]"
+        );
+        assert_eq!(
+            redact_sensitive_info("Authorization: Bearer eyJhbGciOiJIUzI1NiJ9; retrying"),
+            "[redacted]; retrying"
+        );
+        assert_eq!(
+            redact_sensitive_info("header Bearer super-secret-token failed"),
+            "header [redacted] failed"
+        );
+        assert_eq!(
+            redact_sensitive_info("open /tmp/a:b/doc.pdf: Permission denied"),
+            "open [path]: Permission denied"
+        );
+    }
+
+    #[test]
+    fn open_log_file_at_rejects_non_regular_paths() {
+        let temp = tempfile::tempdir().expect("tempdir should be created");
+        let err = open_log_file_at(temp.path()).expect_err("directory must be rejected");
+        assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn open_log_file_at_rejects_symlinks_and_sets_private_mode() {
+        use std::os::unix::fs::{symlink, PermissionsExt};
+
+        let temp = tempfile::tempdir().expect("tempdir should be created");
+        let target = temp.path().join("target.log");
+        fs::write(&target, b"existing").expect("create target");
+        let link = temp.path().join("barepdf.log");
+        symlink(&target, &link).expect("create symlink");
+        let err = open_log_file_at(&link).expect_err("symlink must be rejected");
+        assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+
+        let private_log = temp.path().join("private.log");
+        let _file = open_log_file_at(&private_log).expect("open private log");
+        let mode = fs::metadata(&private_log)
+            .expect("log metadata")
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(mode, 0o600);
+    }
+
+    #[test]
+    fn tee_writer_recovers_from_poisoned_mutex_and_rotates_in_session() {
+        let temp = tempfile::tempdir().expect("tempdir should be created");
+        let log_path = temp.path().join("BarePDF").join("logs").join("barepdf.log");
+        let rotated_path = log_path.with_extension("log.1");
+        let file = open_log_file_at(&log_path).expect("open log");
+        let mut writer = TeeWriter::with_path(Some(file), Some(log_path.clone()));
+
+        if let Some(state) = writer.state.clone() {
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let _guard = state.lock().expect("lock state");
+                panic!("simulate writer panic");
+            }));
+        }
+
+        writer
+            .write_all(b"after-poison\n")
+            .expect("write after poison");
+        writer.flush().expect("flush after poison");
+        assert!(fs::read_to_string(&log_path)
+            .expect("read log")
+            .contains("after-poison"));
+
+        if let Some(state) = writer.state.as_ref() {
+            let mut guard = state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            guard.written = MAX_LOG_FILE_BYTES;
+        }
+        writer
+            .write_all(b"post-rotation\n")
+            .expect("write triggers rotation");
+        assert!(rotated_path.is_file());
+        assert_eq!(
+            fs::read_to_string(&log_path).expect("read rotated fresh log"),
+            "post-rotation\n"
         );
     }
 }

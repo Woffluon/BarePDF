@@ -382,3 +382,29 @@ fn cli_password_env_unlocks_encrypted_pdf_and_handles_invalid_secret() {
     assert!(out.is_file());
     assert_eq!(pdf_page_count(&out), 1);
 }
+
+#[test]
+fn cli_password_env_rejects_oversized_password_with_exit_code_2() {
+    let dir = tempdir().expect("tempdir");
+    let encrypted = dir.path().join("encrypted.pdf");
+    let out = dir.path().join("out.pdf");
+    write_encrypted_pdf(&encrypted);
+
+    let enc_s = encrypted.to_str().expect("utf8 path");
+    let out_s = out.to_str().expect("utf8 path");
+    let oversized = "x".repeat(barepdf_core::MAX_PASSWORD_BYTES + 1);
+
+    let res = run_cli_cmd(
+        &[
+            "compress",
+            enc_s,
+            "-o",
+            out_s,
+            "--password-env",
+            "BAREPDF_OVERSIZED_PW",
+        ],
+        &[("BAREPDF_OVERSIZED_PW", &oversized)],
+    );
+    assert_eq!(exit_code(&res), Some(2));
+    assert!(!out.exists());
+}

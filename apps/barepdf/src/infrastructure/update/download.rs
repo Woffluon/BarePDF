@@ -418,10 +418,32 @@ fn verify_file_integrity(
     expected_size: u64,
     expected_sha256: &str,
 ) -> Result<File, UpdateFailure> {
+    #[cfg(unix)]
+    {
+        let link_meta = fs::symlink_metadata(path).map_err(|source| UpdateFailure::Io {
+            operation: "Could not inspect downloaded update",
+            source,
+        })?;
+        if link_meta.file_type().is_symlink() || !link_meta.file_type().is_file() {
+            return Err(UpdateFailure::Rejected(
+                "Downloaded installer must be a regular non-symlink file",
+            ));
+        }
+    }
     let mut options = OpenOptions::new();
     options.read(true);
     #[cfg(windows)]
     options.share_mode(FILE_SHARE_READ);
+    #[cfg(all(
+        target_os = "linux",
+        any(
+            target_arch = "x86_64",
+            target_arch = "x86",
+            target_arch = "riscv64",
+            target_arch = "aarch64"
+        )
+    ))]
+    options.custom_flags(crate::diagnostics::LINUX_O_NOFOLLOW);
     let mut file = options.open(path).map_err(|source| UpdateFailure::Io {
         operation: "Could not reopen downloaded update",
         source,

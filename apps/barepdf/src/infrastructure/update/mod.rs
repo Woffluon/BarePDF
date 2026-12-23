@@ -309,6 +309,35 @@ where
     }
 }
 
+fn execute_command_catching_panic(f: impl FnOnce() -> UpdateEvent) -> UpdateEvent {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).unwrap_or_else(|_| {
+        tracing::error!(
+            event = "update_worker_panic",
+            "Update worker panicked while handling command"
+        );
+        UpdateEvent::Error(UpdateFailure::Rejected("Update worker panicked"))
+    })
+}
+
+fn send_progress_with_headroom(
+    events: &Sender<UpdateEvent>,
+    downloaded: u64,
+    total: u64,
+    verifying: bool,
+) {
+    if events
+        .capacity()
+        .is_some_and(|cap| cap > 1 && events.len().saturating_add(1) >= cap)
+    {
+        return;
+    }
+    let _ = events.try_send(UpdateEvent::DownloadProgress {
+        downloaded,
+        total,
+        verifying,
+    });
+}
+
 fn run_worker(
     commands: &Receiver<UpdateCommand>,
     events: &Sender<UpdateEvent>,
@@ -330,7 +359,7 @@ fn run_worker(
         if matches!(command, UpdateCommand::Shutdown) {
             break;
         }
-        let event = match command {
+        let event = execute_command_catching_panic(|| match command {
             UpdateCommand::Check(check_cancelled) => {
                 match check_with_retry(
                     || manifest::check_for_update(&agent, &check_cancelled),
@@ -351,11 +380,7 @@ fn run_worker(
                     &update,
                     cancelled,
                     |downloaded, total, verifying| {
-                        let _ = events.try_send(UpdateEvent::DownloadProgress {
-                            downloaded,
-                            total,
-                            verifying,
-                        });
+                        send_progress_with_headroom(events, downloaded, total, verifying);
                     },
                 ) {
                     Ok(path) => UpdateEvent::Downloaded { path, update },
@@ -375,8 +400,8 @@ fn run_worker(
                     Err(error) => UpdateEvent::Error(error),
                 }
             }
-            UpdateCommand::Shutdown => break,
-        };
+            UpdateCommand::Shutdown => UpdateEvent::Error(UpdateFailure::Cancelled),
+        });
         if cancelled.load(Ordering::Acquire) {
             break;
         }
@@ -404,7 +429,6 @@ fn send_event_with_backpressure(
         Err(TrySendError::Full(event)) => crossbeam_channel::select! {
             send(events, event) -> res => res.map_err(|_| ()),
             recv(shutdown_rx) -> _ => Err(()),
-            default(Duration::from_millis(500)) => Ok(()),
         },
     }
 }
@@ -831,5 +855,51 @@ mod tests {
 
         assert!(matches!(result, Err(UpdateFailure::Cancelled)));
         assert!(start.elapsed() < Duration::from_millis(250));
+    }
+
+    #[test]
+    fn panic_during_update_command_is_converted_to_error_event() {
+        let event = execute_command_catching_panic(|| panic!("simulated update panic"));
+        assert!(matches!(
+            event,
+            UpdateEvent::Error(UpdateFailure::Rejected("Update worker panicked"))
+        ));
+    }
+
+    #[test]
+    fn download_progress_reserves_slot_for_terminal_event() {
+        let (tx, rx) = bounded(2);
+        send_progress_with_headroom(&tx, 10, 100, false);
+        send_progress_with_headroom(&tx, 20, 100, false);
+        assert_eq!(rx.len(), 1);
+        assert!(tx.try_send(UpdateEvent::InstallerStarted).is_ok());
+        assert_eq!(rx.len(), 2);
+    }
+
+    #[test]
+    fn send_event_with_backpressure_waits_past_500ms_without_dropping() {
+        let (tx, rx) = bounded(1);
+        let (_shutdown_tx, shutdown_rx) = bounded(1);
+        let cancelled = Arc::new(AtomicBool::new(false));
+        assert!(tx.try_send(UpdateEvent::UpToDate).is_ok());
+
+        let tx_worker = tx.clone();
+        let cancel_worker = cancelled.clone();
+        let handle = std::thread::spawn(move || {
+            send_event_with_backpressure(
+                &tx_worker,
+                UpdateEvent::InstallerStarted,
+                &cancel_worker,
+                &shutdown_rx,
+            )
+        });
+
+        std::thread::sleep(Duration::from_millis(600));
+        assert!(matches!(rx.try_recv(), Ok(UpdateEvent::UpToDate)));
+        assert!(matches!(
+            rx.recv_timeout(Duration::from_secs(1)),
+            Ok(UpdateEvent::InstallerStarted)
+        ));
+        assert!(matches!(handle.join(), Ok(Ok(()))));
     }
 }

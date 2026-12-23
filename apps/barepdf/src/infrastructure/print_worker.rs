@@ -92,7 +92,7 @@ pub(crate) enum PrintWorkerError {
     Panicked,
 }
 
-type BackendFactory = Box<dyn FnOnce() -> Result<Box<dyn PdfBackend>, String> + Send + 'static>;
+type BackendFactory = Box<dyn FnMut() -> Result<Box<dyn PdfBackend>, String> + Send + 'static>;
 
 pub(crate) struct PrintWorker {
     command_sender: Option<Sender<PrintCommand>>,
@@ -237,21 +237,19 @@ fn send_terminal_event(
             crossbeam_channel::select! {
                 send(terminal, event) -> _ => {}
                 recv(shutdown_rx) -> _ => {}
-                default(Duration::from_millis(500)) => {}
             }
         }
     }
 }
 
 fn worker_loop(
-    factory: BackendFactory,
+    mut factory: BackendFactory,
     commands: &Receiver<PrintCommand>,
     progress: &Sender<PrintEvent>,
     terminal: &Sender<PrintEvent>,
     shutdown: &AtomicBool,
     shutdown_rx: &Receiver<()>,
 ) {
-    let mut factory = Some(factory);
     let mut backend: Option<Box<dyn PdfBackend>> = None;
     while !shutdown.load(Ordering::Acquire) {
         let command = crossbeam_channel::select! {
@@ -271,43 +269,31 @@ fn worker_loop(
                     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                         match backend.as_ref() {
                             Some(backend) => run_job(backend.as_ref(), request, progress, shutdown),
-                            None => match factory.take() {
-                                Some(factory) => match factory() {
-                                    Ok(created_backend) => {
-                                        backend = Some(created_backend);
-                                        match backend.as_ref() {
-                                            Some(backend) => run_job(
-                                                backend.as_ref(),
-                                                request,
-                                                progress,
-                                                shutdown,
-                                            ),
-                                            None => {
-                                                let message =
-                                                    "print backend is unavailable".to_string();
-                                                tracing::error!(
-                                                    job_id = %job_id.get(),
-                                                    error = %message,
-                                                    "Print job failed"
-                                                );
-                                                PrintEvent::Failed { job_id, message }
-                                            }
+                            None => match factory() {
+                                Ok(created_backend) => {
+                                    backend = Some(created_backend);
+                                    match backend.as_ref() {
+                                        Some(backend) => {
+                                            run_job(backend.as_ref(), request, progress, shutdown)
+                                        }
+                                        None => {
+                                            let message =
+                                                "print backend is unavailable".to_string();
+                                            tracing::error!(
+                                                job_id = %job_id.get(),
+                                                error = %message,
+                                                "Print job failed"
+                                            );
+                                            PrintEvent::Failed { job_id, message }
                                         }
                                     }
-                                    Err(message) => {
-                                        tracing::error!(
-                                            job_id = %job_id.get(),
-                                            error = %message,
-                                            "Print job failed"
-                                        );
-                                        PrintEvent::Failed { job_id, message }
-                                    }
-                                },
-                                None => {
-                                    let message = "print backend is unavailable".to_string();
+                                }
+                                Err(message) => {
+                                    let redacted =
+                                        crate::diagnostics::redact_sensitive_info(&message);
                                     tracing::error!(
                                         job_id = %job_id.get(),
-                                        error = %message,
+                                        error = %redacted,
                                         "Print job failed"
                                     );
                                     PrintEvent::Failed { job_id, message }
@@ -318,6 +304,8 @@ fn worker_loop(
                 let event = match outcome {
                     Ok(event) => event,
                     Err(_) => {
+                        // Drop the potentially corrupted backend so the next job recreates it.
+                        backend = None;
                         let message = "print worker panicked during execution".to_string();
                         tracing::error!(
                             job_id = %job_id.get(),
@@ -356,7 +344,8 @@ fn run_job(
             PrintEvent::Cancelled { job_id }
         }
         Err(JobFailure::Failed(message)) => {
-            tracing::error!(job_id = %job_id.get(), error = %message, "Print job failed");
+            let redacted = crate::diagnostics::redact_sensitive_info(&message);
+            tracing::error!(job_id = %job_id.get(), error = %redacted, "Print job failed");
             PrintEvent::Failed { job_id, message }
         }
     }
@@ -901,7 +890,7 @@ mod tests {
         let backend_state = state.clone();
         let mut worker = PrintWorker::spawn_with_factory(Box::new(move || {
             Ok(Box::new(FakeBackend {
-                state: backend_state,
+                state: backend_state.clone(),
                 page_count: count(1),
             }))
         }))
@@ -1059,7 +1048,7 @@ mod tests {
         let backend_state = state.clone();
         let mut worker = PrintWorker::spawn_with_factory(Box::new(move || {
             Ok(Box::new(FakeBackend {
-                state: backend_state,
+                state: backend_state.clone(),
                 page_count: count(1),
             }))
         }))
@@ -1106,7 +1095,7 @@ mod tests {
         let backend_state = state.clone();
         let mut worker = PrintWorker::spawn_with_factory(Box::new(move || {
             Ok(Box::new(FakeBackend {
-                state: backend_state,
+                state: backend_state.clone(),
                 page_count: count(1),
             }))
         }))
@@ -1172,7 +1161,7 @@ mod tests {
         let backend_state = state.clone();
         let mut worker = PrintWorker::spawn_with_factory(Box::new(move || {
             Ok(Box::new(FakeBackend {
-                state: backend_state,
+                state: backend_state.clone(),
                 page_count: count(1),
             }))
         }))
@@ -1255,33 +1244,33 @@ mod tests {
         );
     }
 
+    #[derive(Clone, Default)]
+    struct BufWriter(Arc<Mutex<Vec<u8>>>);
+
+    impl std::io::Write for BufWriter {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .extend_from_slice(buf);
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for BufWriter {
+        type Writer = Self;
+
+        fn make_writer(&'a self) -> Self::Writer {
+            self.clone()
+        }
+    }
+
     #[test]
     fn execute_job_redacts_document_path_in_tracing_logs() {
-        #[derive(Clone, Default)]
-        struct BufWriter(Arc<Mutex<Vec<u8>>>);
-
-        impl std::io::Write for BufWriter {
-            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-                self.0
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .extend_from_slice(buf);
-                Ok(buf.len())
-            }
-
-            fn flush(&mut self) -> std::io::Result<()> {
-                Ok(())
-            }
-        }
-
-        impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for BufWriter {
-            type Writer = Self;
-
-            fn make_writer(&'a self) -> Self::Writer {
-                self.clone()
-            }
-        }
-
         let state = Arc::new(Mutex::new(FakeState::default()));
         let backend = FakeBackend {
             state: state.clone(),
@@ -1332,5 +1321,189 @@ mod tests {
             !logs.contains("Confidential"),
             "leaked filename in:\n{logs}"
         );
+    }
+
+    #[test]
+    fn print_worker_resets_backend_after_panic_and_redacts_failure_logs() {
+        use std::sync::atomic::AtomicUsize;
+
+        let factory_calls = Arc::new(AtomicUsize::new(0));
+        let calls_for_factory = factory_calls.clone();
+        let state = Arc::new(Mutex::new(FakeState::default()));
+        let state_for_factory = state.clone();
+
+        let worker = PrintWorker::spawn_with_factory(Box::new(move || {
+            let attempt = calls_for_factory.fetch_add(1, Ordering::AcqRel);
+            let backend_state = state_for_factory.clone();
+            struct PanicOnceBackend {
+                attempt: usize,
+                state: Arc<Mutex<FakeState>>,
+            }
+            impl PdfBackend for PanicOnceBackend {
+                fn open_path(
+                    &self,
+                    _path: &Path,
+                    _password: Option<&str>,
+                ) -> Result<Box<dyn PdfDocument>, PdfError> {
+                    if self.attempt == 0 {
+                        panic!("first backend panics");
+                    }
+                    Ok(Box::new(FakeDocument {
+                        state: self.state.clone(),
+                        page_count: count(1),
+                    }))
+                }
+                fn open_bytes(
+                    &self,
+                    _bytes: Vec<u8>,
+                    _password: Option<&str>,
+                ) -> Result<Box<dyn PdfDocument>, PdfError> {
+                    Err(PdfError::InvalidPdfReason("unused".into()))
+                }
+            }
+            Ok(Box::new(PanicOnceBackend {
+                attempt,
+                state: backend_state,
+            }))
+        }))
+        .expect("worker starts");
+
+        let job1 = PrintJobId::new(201).expect("job1 id");
+        worker
+            .submit(PrintRequest {
+                id: job1,
+                path: PathBuf::from("a.pdf"),
+                password: None,
+                title: "a".into(),
+                range: PrintRange::all(count(1)),
+                copies: Copies::default(),
+                sink: Some(Box::new(FakeSink {
+                    id: job1,
+                    dpi: 300,
+                    state: state.clone(),
+                    fail_begin: false,
+                    cancel_after_write: None,
+                })),
+                cancel: Arc::new(AtomicBool::new(false)),
+            })
+            .expect("submit job1");
+        assert!(matches!(
+            worker.terminal_receiver.recv_timeout(Duration::from_secs(1)),
+            Ok(PrintEvent::Failed { job_id, .. }) if job_id == job1
+        ));
+
+        let job2 = PrintJobId::new(202).expect("job2 id");
+        worker
+            .submit(PrintRequest {
+                id: job2,
+                path: PathBuf::from("b.pdf"),
+                password: None,
+                title: "b".into(),
+                range: PrintRange::all(count(1)),
+                copies: Copies::default(),
+                sink: Some(Box::new(FakeSink {
+                    id: job2,
+                    dpi: 300,
+                    state: state.clone(),
+                    fail_begin: false,
+                    cancel_after_write: None,
+                })),
+                cancel: Arc::new(AtomicBool::new(false)),
+            })
+            .expect("submit job2");
+        assert!(matches!(
+            worker.terminal_receiver.recv_timeout(Duration::from_secs(1)),
+            Ok(PrintEvent::Finished { job_id }) if job_id == job2
+        ));
+        assert_eq!(factory_calls.load(Ordering::Acquire), 2);
+
+        struct FailingOpenBackend;
+        impl PdfBackend for FailingOpenBackend {
+            fn open_path(
+                &self,
+                path: &Path,
+                _password: Option<&str>,
+            ) -> Result<Box<dyn PdfDocument>, PdfError> {
+                Err(PdfError::InvalidPdfReason(format!(
+                    "failed to read {}",
+                    path.display()
+                )))
+            }
+            fn open_bytes(
+                &self,
+                _bytes: Vec<u8>,
+                _password: Option<&str>,
+            ) -> Result<Box<dyn PdfDocument>, PdfError> {
+                Err(PdfError::InvalidPdfReason("unused".into()))
+            }
+        }
+        let mut req = request(
+            state,
+            PrintRange::all(count(1)),
+            Copies::default(),
+            Arc::new(AtomicBool::new(false)),
+        );
+        req.path = PathBuf::from(r"C:\Users\SecretOwner\Private\taxes.pdf");
+        let (progress_sender, _progress_receiver) = bounded(4);
+        let log_buf = BufWriter::default();
+        let subscriber = tracing_subscriber::fmt()
+            .with_max_level(tracing::Level::ERROR)
+            .with_ansi(false)
+            .with_writer(log_buf.clone())
+            .finish();
+        tracing::subscriber::with_default(subscriber, || {
+            let event = run_job(
+                &FailingOpenBackend,
+                req,
+                &progress_sender,
+                &AtomicBool::new(false),
+            );
+            assert!(matches!(event, PrintEvent::Failed { .. }));
+        });
+        let logs = String::from_utf8(
+            log_buf
+                .0
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .clone(),
+        )
+        .expect("utf8 logs");
+        assert!(logs.contains("[path]"), "missing [path] in:\n{logs}");
+        assert!(!logs.contains("SecretOwner"), "leaked username in:\n{logs}");
+        assert!(!logs.contains("taxes.pdf"), "leaked filename in:\n{logs}");
+    }
+
+    #[test]
+    fn send_terminal_event_waits_past_500ms_without_dropping() {
+        let (terminal_tx, terminal_rx) = bounded(1);
+        let (_shutdown_tx, shutdown_rx) = bounded(1);
+        let shutdown = Arc::new(AtomicBool::new(false));
+        let first_id = PrintJobId::new(301).expect("first id");
+        let second_id = PrintJobId::new(302).expect("second id");
+        terminal_tx
+            .try_send(PrintEvent::Finished { job_id: first_id })
+            .expect("fill channel");
+
+        let sender_tx = terminal_tx.clone();
+        let sender_shutdown = shutdown.clone();
+        let handle = std::thread::spawn(move || {
+            send_terminal_event(
+                &sender_tx,
+                PrintEvent::Finished { job_id: second_id },
+                &sender_shutdown,
+                &shutdown_rx,
+            );
+        });
+
+        std::thread::sleep(Duration::from_millis(600));
+        assert!(matches!(
+            terminal_rx.try_recv(),
+            Ok(PrintEvent::Finished { job_id }) if job_id == first_id
+        ));
+        assert!(matches!(
+            terminal_rx.recv_timeout(Duration::from_secs(1)),
+            Ok(PrintEvent::Finished { job_id }) if job_id == second_id
+        ));
+        assert!(handle.join().is_ok());
     }
 }

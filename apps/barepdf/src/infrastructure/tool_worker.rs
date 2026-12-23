@@ -285,7 +285,8 @@ type ToolExecutor = Box<
 
 pub(crate) struct ToolWorker {
     command_sender: Option<Sender<ToolCommand>>,
-    event_receiver: Receiver<ToolEvent>,
+    progress_receiver: Receiver<ToolEvent>,
+    terminal_receiver: Receiver<ToolEvent>,
     active: Arc<AtomicBool>,
     current_cancellation: Arc<Mutex<Option<CancellationToken>>>,
     shutdown: Arc<AtomicBool>,
@@ -313,7 +314,8 @@ impl ToolWorker {
             + 'static,
     ) -> Result<Self, ToolWorkerError> {
         let (command_sender, command_receiver) = bounded(COMMAND_CAPACITY);
-        let (event_sender, event_receiver) = bounded(EVENT_CAPACITY);
+        let (progress_sender, progress_receiver) = bounded(EVENT_CAPACITY);
+        let (terminal_sender, terminal_receiver) = bounded(EVENT_CAPACITY);
         let (done_sender, done_receiver) = bounded(1);
         let (shutdown_tx, shutdown_rx) = bounded(1);
         let active = Arc::new(AtomicBool::new(false));
@@ -325,9 +327,13 @@ impl ToolWorker {
         let handle = std::thread::Builder::new()
             .name("barepdf-tools".into())
             .spawn(move || {
+                let channels = ToolChannels {
+                    progress: &progress_sender,
+                    terminal: &terminal_sender,
+                };
                 worker_loop(
                     &command_receiver,
-                    &event_sender,
+                    &channels,
                     Box::new(executor),
                     &worker_active,
                     &worker_cancellation,
@@ -339,7 +345,8 @@ impl ToolWorker {
             .map_err(ToolWorkerError::Spawn)?;
         Ok(Self {
             command_sender: Some(command_sender),
-            event_receiver,
+            progress_receiver,
+            terminal_receiver,
             active,
             current_cancellation,
             shutdown,
@@ -418,7 +425,11 @@ impl ToolWorker {
     }
 
     pub(crate) fn try_recv_event(&self) -> Option<ToolEvent> {
-        self.event_receiver.try_recv().ok()
+        match self.progress_receiver.try_recv() {
+            Ok(event) => return Some(event),
+            Err(TryRecvError::Empty | TryRecvError::Disconnected) => {}
+        }
+        self.terminal_receiver.try_recv().ok()
     }
 
     fn shutdown(&mut self) -> Result<(), ToolWorkerError> {
@@ -438,7 +449,8 @@ impl ToolWorker {
         if let Some(sender) = self.command_sender.take() {
             let _ = sender.try_send(ToolCommand::Shutdown);
         }
-        while self.event_receiver.try_recv().is_ok() {}
+        while self.terminal_receiver.try_recv().is_ok() {}
+        while self.progress_receiver.try_recv().is_ok() {}
         let wait_timeout = if self.shutdown_timed_out {
             SHUTDOWN_RETRY_TIMEOUT
         } else {
@@ -452,7 +464,8 @@ impl ToolWorker {
                 .join()
                 .map_err(|_| ToolWorkerError::Panicked),
             Err(RecvTimeoutError::Timeout) => {
-                while self.event_receiver.try_recv().is_ok() {}
+                while self.terminal_receiver.try_recv().is_ok() {}
+                while self.progress_receiver.try_recv().is_ok() {}
                 self.shutdown_timed_out = true;
                 Err(ToolWorkerError::ShutdownTimeout)
             }
@@ -472,7 +485,17 @@ impl ToolWorker {
 
     #[cfg(test)]
     fn recv_event_timeout(&self, timeout: Duration) -> Option<ToolEvent> {
-        self.event_receiver.recv_timeout(timeout).ok()
+        if let Ok(event) = self.progress_receiver.try_recv() {
+            return Some(event);
+        }
+        if let Ok(event) = self.terminal_receiver.try_recv() {
+            return Some(event);
+        }
+        crossbeam_channel::select! {
+            recv(self.progress_receiver) -> msg => msg.ok(),
+            recv(self.terminal_receiver) -> msg => msg.ok(),
+            default(timeout) => None,
+        }
     }
 
     #[cfg(test)]
@@ -539,14 +562,18 @@ fn send_event(
         Err(TrySendError::Full(event)) => crossbeam_channel::select! {
             send(events, event) -> res => res.map_err(|_| ()),
             recv(shutdown_rx) -> _ => Err(()),
-            default(Duration::from_millis(500)) => Ok(()),
         },
     }
 }
 
+struct ToolChannels<'a> {
+    progress: &'a Sender<ToolEvent>,
+    terminal: &'a Sender<ToolEvent>,
+}
+
 fn worker_loop(
     commands: &Receiver<ToolCommand>,
-    events: &Sender<ToolEvent>,
+    channels: &ToolChannels<'_>,
     mut executor: ToolExecutor,
     active: &AtomicBool,
     current_cancellation: &Mutex<Option<CancellationToken>>,
@@ -568,7 +595,7 @@ fn worker_loop(
         match command {
             ToolCommand::Start(request) => run_and_emit(
                 request,
-                events,
+                channels,
                 &mut executor,
                 active,
                 current_cancellation,
@@ -593,7 +620,7 @@ fn worker_loop(
                         wrong_password,
                     };
                     pending = Some((request, awaited_source, wrong_password));
-                    if send_event(events, event, shutdown, shutdown_rx).is_err() {
+                    if send_event(channels.terminal, event, shutdown, shutdown_rx).is_err() {
                         break;
                     }
                     continue;
@@ -601,7 +628,7 @@ fn worker_loop(
                 request.replace_password(source, password);
                 run_and_emit(
                     request,
-                    events,
+                    channels,
                     &mut executor,
                     active,
                     current_cancellation,
@@ -616,11 +643,15 @@ fn worker_loop(
                     .is_some_and(|(request, _, _)| request.key == key)
                 {
                     pending = None;
+                    let send_res = send_event(
+                        channels.terminal,
+                        ToolEvent::Cancelled { key },
+                        shutdown,
+                        shutdown_rx,
+                    );
                     active.store(false, Ordering::Release);
                     clear_current_cancellation(current_cancellation);
-                    if send_event(events, ToolEvent::Cancelled { key }, shutdown, shutdown_rx)
-                        .is_err()
-                    {
+                    if send_res.is_err() {
                         break;
                     }
                 }
@@ -637,7 +668,7 @@ fn worker_loop(
 #[allow(clippy::too_many_arguments)]
 fn run_and_emit(
     mut request: ToolRequest,
-    events: &Sender<ToolEvent>,
+    channels: &ToolChannels<'_>,
     executor: &mut ToolExecutor,
     active: &AtomicBool,
     current_cancellation: &Mutex<Option<CancellationToken>>,
@@ -652,7 +683,7 @@ fn run_and_emit(
     drop(guard);
     let key = request.key;
     let mut emit = |progress: PdfOperationProgress| {
-        send_progress(events, shutdown, key, progress);
+        send_progress(channels.progress, shutdown, key, progress);
     };
     let execution_result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         executor(&mut request, Some(&mut emit))
@@ -661,11 +692,9 @@ fn run_and_emit(
         Ok(exec) => exec,
         Err(_) => {
             request.clear_passwords();
-            active.store(false, Ordering::Release);
-            clear_current_cancellation(current_cancellation);
             *pending = None;
             let _ = send_event(
-                events,
+                channels.terminal,
                 ToolEvent::Failed {
                     key,
                     message: "PDF tool worker panicked during execution".to_string(),
@@ -673,6 +702,8 @@ fn run_and_emit(
                 shutdown,
                 shutdown_rx,
             );
+            active.store(false, Ordering::Release);
+            clear_current_cancellation(current_cancellation);
             return;
         }
     };
@@ -694,7 +725,7 @@ fn run_and_emit(
                 wrong_password,
             };
             *pending = Some((request, source, wrong_password));
-            if send_event(events, event, shutdown, shutdown_rx).is_err() {
+            if send_event(channels.terminal, event, shutdown, shutdown_rx).is_err() {
                 *pending = None;
             }
             return;
@@ -708,9 +739,9 @@ fn run_and_emit(
             ToolEvent::Failed { key, message }
         }
     };
+    let _ = send_event(channels.terminal, event, shutdown, shutdown_rx);
     active.store(false, Ordering::Release);
     clear_current_cancellation(current_cancellation);
-    let _ = send_event(events, event, shutdown, shutdown_rx);
 }
 
 fn clear_current_cancellation(current: &Mutex<Option<CancellationToken>>) {
@@ -749,6 +780,7 @@ fn execute_request(
     }
 }
 
+#[derive(Debug)]
 enum ToolFailure {
     PasswordRequired {
         source: PathBuf,
@@ -865,9 +897,7 @@ fn execute_request_inner(
             })
             .map_err(|error| operation_error(Some(source), error))?;
             check_cancel(request)?;
-            let output_directory = unique_output_directory(output_parent, base_name)?;
-            std::fs::rename(staging.path(), &output_directory)
-                .map_err(|error| ToolFailure::Failed(format_error_with_source(&error)))?;
+            let output_directory = move_staging_to_unique_dir(staging, output_parent, base_name)?;
             Ok(ToolOutcome::Split {
                 output_directory,
                 file_count: paths.len(),
@@ -898,9 +928,7 @@ fn execute_request_inner(
             })
             .map_err(|error| operation_error(Some(source), error))?;
             check_cancel(request)?;
-            let output_directory = unique_output_directory(output_parent, base_name)?;
-            std::fs::rename(staging.path(), &output_directory)
-                .map_err(|error| ToolFailure::Failed(format_error_with_source(&error)))?;
+            let output_directory = move_staging_to_unique_dir(staging, output_parent, base_name)?;
             Ok(ToolOutcome::Split {
                 output_directory,
                 file_count: paths.len(),
@@ -1159,7 +1187,11 @@ fn persist_file(staged: tempfile::NamedTempFile, output: &Path) -> Result<(), To
         .map_err(|error| ToolFailure::Failed(format_error_with_source(&error.error)))
 }
 
-fn unique_output_directory(parent: &Path, base_name: &str) -> Result<PathBuf, ToolFailure> {
+fn move_staging_to_unique_dir(
+    staging: tempfile::TempDir,
+    parent: &Path,
+    base_name: &str,
+) -> Result<PathBuf, ToolFailure> {
     for suffix in 1..=10_000_u32 {
         let name = if suffix == 1 {
             format!("{base_name}_pages")
@@ -1167,7 +1199,58 @@ fn unique_output_directory(parent: &Path, base_name: &str) -> Result<PathBuf, To
             format!("{base_name}_pages_{suffix}")
         };
         let candidate = parent.join(name);
-        if !candidate.exists() {
+        // Atomically claim the destination directory name so neither empty nor
+        // non-empty existing directories can be overwritten on Windows or Unix.
+        match std::fs::create_dir(&candidate) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(ToolFailure::Failed(format_error_with_source(&error))),
+        }
+        #[cfg(not(windows))]
+        {
+            match std::fs::rename(staging.path(), &candidate) {
+                Ok(()) => {
+                    let _ = staging.keep();
+                    return Ok(candidate);
+                }
+                Err(error) => {
+                    let _ = std::fs::remove_dir(&candidate);
+                    return Err(ToolFailure::Failed(format_error_with_source(&error)));
+                }
+            }
+        }
+        #[cfg(windows)]
+        {
+            let entries = match std::fs::read_dir(staging.path()) {
+                Ok(entries) => entries,
+                Err(error) => {
+                    let _ = std::fs::remove_dir(&candidate);
+                    return Err(ToolFailure::Failed(format_error_with_source(&error)));
+                }
+            };
+            let mut moved = Vec::new();
+            for entry in entries {
+                let entry = match entry {
+                    Ok(entry) => entry,
+                    Err(error) => {
+                        for (dst, src) in moved.into_iter().rev() {
+                            let _ = std::fs::rename(dst, src);
+                        }
+                        let _ = std::fs::remove_dir(&candidate);
+                        return Err(ToolFailure::Failed(format_error_with_source(&error)));
+                    }
+                };
+                let src = entry.path();
+                let dst = candidate.join(entry.file_name());
+                if let Err(error) = std::fs::rename(&src, &dst) {
+                    for (prev_dst, prev_src) in moved.into_iter().rev() {
+                        let _ = std::fs::rename(prev_dst, prev_src);
+                    }
+                    let _ = std::fs::remove_dir(&candidate);
+                    return Err(ToolFailure::Failed(format_error_with_source(&error)));
+                }
+                moved.push((dst, src));
+            }
             return Ok(candidate);
         }
     }
@@ -1410,8 +1493,14 @@ mod tests {
 
         for seq in 1..=(super::EVENT_CAPACITY as u64 + 1) {
             let key = ToolJobKey::new(300 + seq, 1, 1);
-            worker.submit_test_job(key).expect("job queues");
-            while worker.event_receiver.len() < (seq as usize).min(super::EVENT_CAPACITY) {
+            loop {
+                match worker.submit_test_job(key) {
+                    Ok(_) => break,
+                    Err(ToolWorkerError::Busy) => std::thread::yield_now(),
+                    Err(err) => panic!("unexpected submit error: {err}"),
+                }
+            }
+            while worker.terminal_receiver.len() < (seq as usize).min(super::EVENT_CAPACITY) {
                 std::thread::yield_now();
             }
         }
@@ -1731,5 +1820,94 @@ mod tests {
             tmp_entries.is_empty(),
             "unexpected leftover temp files after cancel: {tmp_entries:?}"
         );
+    }
+
+    #[test]
+    fn move_staging_to_unique_dir_skips_collision_and_keeps_moved_dir() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let existing = dir.path().join("report_pages");
+        fs::create_dir(&existing).expect("create colliding non-empty dir");
+        fs::write(existing.join("keep.txt"), b"original").expect("seed existing dir");
+        let existing_empty = dir.path().join("report_pages_2");
+        fs::create_dir(&existing_empty).expect("create colliding empty dir");
+
+        let staging = tempfile::Builder::new()
+            .prefix(".barepdf-split-test-")
+            .tempdir_in(dir.path())
+            .expect("create staging dir");
+        fs::write(staging.path().join("page_1.pdf"), b"pdf-data").expect("write staged file");
+
+        let moved = super::move_staging_to_unique_dir(staging, dir.path(), "report")
+            .expect("move staging directory");
+        assert_eq!(moved, dir.path().join("report_pages_3"));
+        assert_eq!(
+            fs::read(moved.join("page_1.pdf")).expect("read moved file"),
+            b"pdf-data"
+        );
+        assert_eq!(
+            fs::read(existing.join("keep.txt")).expect("existing dir untouched"),
+            b"original"
+        );
+    }
+
+    #[test]
+    fn send_event_waits_past_500ms_without_dropping() {
+        let (tx, rx) = super::bounded(1);
+        let (_shutdown_tx, shutdown_rx) = super::bounded(1);
+        let shutdown = Arc::new(AtomicBool::new(false));
+        let key1 = ToolJobKey::new(401, 1, 1);
+        let key2 = ToolJobKey::new(402, 1, 1);
+        tx.try_send(ToolEvent::Cancelled { key: key1 })
+            .expect("fill channel");
+
+        let sender_tx = tx.clone();
+        let sender_shutdown = shutdown.clone();
+        let handle = std::thread::spawn(move || {
+            super::send_event(
+                &sender_tx,
+                ToolEvent::Cancelled { key: key2 },
+                &sender_shutdown,
+                &shutdown_rx,
+            )
+        });
+
+        std::thread::sleep(Duration::from_millis(600));
+        assert!(matches!(
+            rx.try_recv(),
+            Ok(ToolEvent::Cancelled { key }) if key == key1
+        ));
+        assert!(matches!(
+            rx.recv_timeout(Duration::from_secs(1)),
+            Ok(ToolEvent::Cancelled { key }) if key == key2
+        ));
+        assert!(matches!(handle.join(), Ok(Ok(()))));
+    }
+
+    #[test]
+    fn full_progress_channel_does_not_drop_terminal_event() {
+        let worker = ToolWorker::spawn_with_progress_executor(|request, progress| {
+            if let Some(cb) = progress {
+                for i in 0..(super::EVENT_CAPACITY * 2) {
+                    cb(barepdf_pdf::PdfOperationProgress {
+                        stage: barepdf_pdf::PdfOperationStage::EncodingOutput,
+                        current: i as u32,
+                        total: (super::EVENT_CAPACITY * 2) as u32,
+                        detail: String::new(),
+                    });
+                }
+            }
+            let _ = request;
+            ExecutionResult::Completed(super::ToolOutcome::Test)
+        })
+        .expect("worker starts");
+
+        let key = ToolJobKey::new(501, 1, 1);
+        worker.submit_test_job(key).expect("submit job");
+        let terminal = worker
+            .terminal_receiver
+            .recv_timeout(Duration::from_secs(1))
+            .expect("terminal event must arrive without dropping");
+        assert!(matches!(terminal, ToolEvent::Completed { key: k, .. } if k == key));
+        assert_eq!(worker.progress_receiver.len(), super::EVENT_CAPACITY - 1);
     }
 }

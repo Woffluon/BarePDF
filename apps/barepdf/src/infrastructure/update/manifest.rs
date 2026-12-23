@@ -1,4 +1,4 @@
-use super::transport::{get_with_redirects, RequestTarget};
+use super::transport::{get_with_redirects_with_tag, RequestTarget};
 use super::{UpdateFailure, CURRENT_VERSION};
 use ed25519_dalek::{Signature, VerifyingKey};
 use semver::Version;
@@ -10,6 +10,7 @@ use ureq::Agent;
 
 pub(crate) const METADATA_URL: &str =
     "https://github.com/Woffluon/BarePDF/releases/latest/download/latest.json";
+#[cfg(test)]
 pub(crate) const METADATA_SIGNATURE_URL: &str =
     "https://github.com/Woffluon/BarePDF/releases/latest/download/latest.json.sig";
 
@@ -98,7 +99,7 @@ pub(super) fn check_for_update(
     agent: &Agent,
     cancelled: &AtomicBool,
 ) -> Result<Option<VerifiedUpdate>, UpdateFailure> {
-    let (mut response, manifest_url) = get_with_redirects(
+    let (mut response, _manifest_url, manifest_tag) = get_with_redirects_with_tag(
         agent,
         METADATA_URL,
         RequestTarget::Metadata,
@@ -119,30 +120,25 @@ pub(super) fn check_for_update(
     validate_metadata_size(&manifest)?;
     super::transport::check_cancelled(cancelled)?;
 
-    let signature_url = if let Some(tag) = extract_release_tag(&manifest_url) {
-        format!("https://github.com/Woffluon/BarePDF/releases/download/{tag}/latest.json.sig")
-    } else {
-        METADATA_SIGNATURE_URL.to_owned()
+    let Some(manifest_tag) = manifest_tag else {
+        return Err(UpdateFailure::Rejected(
+            "Update metadata release tag could not be determined",
+        ));
     };
+    let signature_url = format!(
+        "https://github.com/Woffluon/BarePDF/releases/download/{manifest_tag}/latest.json.sig"
+    );
 
-    let (mut signature_response, signature_url_final) = get_with_redirects(
-        agent,
-        &signature_url,
-        RequestTarget::Metadata,
-        METADATA_TIMEOUT,
-        cancelled,
-    )?;
+    let (mut signature_response, _signature_url_final, signature_tag) =
+        get_with_redirects_with_tag(
+            agent,
+            &signature_url,
+            RequestTarget::Metadata,
+            METADATA_TIMEOUT,
+            cancelled,
+        )?;
 
-    if let (Some(tag1), Some(tag2)) = (
-        extract_release_tag(&manifest_url),
-        extract_release_tag(&signature_url_final),
-    ) {
-        if tag1 != tag2 {
-            return Err(UpdateFailure::Rejected(
-                "Update metadata and signature version skew detected",
-            ));
-        }
-    }
+    validate_manifest_signature_tags(Some(&manifest_tag), signature_tag.as_deref())?;
 
     let mut reader = signature_response
         .body_mut()
@@ -157,9 +153,9 @@ pub(super) fn check_for_update(
     )?;
     super::transport::check_cancelled(cancelled)?;
     let update = verify_then_parse_manifest(&manifest, &signature, CURRENT_VERSION)?;
-    if let (Some(verified), Some(tag)) = (update.as_ref(), extract_release_tag(&manifest_url)) {
+    if let Some(verified) = update.as_ref() {
         let expected_tag = format!("v{}", verified.version());
-        if tag != expected_tag {
+        if manifest_tag != expected_tag {
             return Err(UpdateFailure::Rejected(
                 "Update metadata release tag does not match manifest version",
             ));
@@ -168,7 +164,29 @@ pub(super) fn check_for_update(
     Ok(update)
 }
 
-fn extract_release_tag(url: &str) -> Option<&str> {
+fn validate_manifest_signature_tags<'a>(
+    manifest_tag: Option<&'a str>,
+    signature_tag: Option<&str>,
+) -> Result<&'a str, UpdateFailure> {
+    let Some(tag1) = manifest_tag else {
+        return Err(UpdateFailure::Rejected(
+            "Update metadata release tag could not be determined",
+        ));
+    };
+    let Some(tag2) = signature_tag else {
+        return Err(UpdateFailure::Rejected(
+            "Update signature release tag could not be determined",
+        ));
+    };
+    if tag1 != tag2 {
+        return Err(UpdateFailure::Rejected(
+            "Update metadata and signature version skew detected",
+        ));
+    }
+    Ok(tag1)
+}
+
+pub(super) fn extract_release_tag(url: &str) -> Option<&str> {
     let remainder = url.strip_prefix("https://github.com/Woffluon/BarePDF/releases/download/")?;
     let (tag, _) = remainder.split_once('/')?;
     Some(tag)
@@ -749,5 +767,28 @@ mod tests {
                 "System clock is before the Unix epoch"
             ))
         ));
+    }
+
+    #[test]
+    fn missing_or_mismatched_release_tags_fail_closed() {
+        assert_eq!(
+            extract_release_tag(
+                "https://github.com/Woffluon/BarePDF/releases/download/v1.2.3/latest.json"
+            ),
+            Some("v1.2.3")
+        );
+        assert_eq!(
+            extract_release_tag(
+                "https://release-assets.githubusercontent.com/github-production-release-asset/1/2"
+            ),
+            None
+        );
+        assert!(validate_manifest_signature_tags(None, Some("v1.2.3")).is_err());
+        assert!(validate_manifest_signature_tags(Some("v1.2.3"), None).is_err());
+        assert!(validate_manifest_signature_tags(Some("v1.2.3"), Some("v1.2.4")).is_err());
+        assert_eq!(
+            validate_manifest_signature_tags(Some("v1.2.3"), Some("v1.2.3")).ok(),
+            Some("v1.2.3")
+        );
     }
 }

@@ -671,12 +671,25 @@ fn parse_conversion_dpi(value: &str) -> Result<ConversionDpi, AppError> {
     }
 }
 
+fn validate_password_value(name: &str, value: String) -> Result<SecretPassword, AppError> {
+    let mut secret = SecretPassword::new(value);
+    if secret.expose().len() > barepdf_core::MAX_PASSWORD_BYTES
+        || secret.expose().as_bytes().contains(&0)
+    {
+        secret.clear();
+        return Err(AppError::InvalidArguments(format!(
+            "Password environment variable '{name}' exceeds limit or contains NUL"
+        )));
+    }
+    Ok(secret)
+}
+
 fn read_password_env(var_name: Option<&str>) -> Result<Option<SecretPassword>, AppError> {
     let Some(name) = var_name else {
         return Ok(None);
     };
     match std::env::var(name) {
-        Ok(value) => Ok(Some(SecretPassword::new(value))),
+        Ok(value) => validate_password_value(name, value).map(Some),
         Err(std::env::VarError::NotPresent) => Err(AppError::InvalidArguments(format!(
             "Password environment variable '{name}' is not set"
         ))),
@@ -901,5 +914,19 @@ mod tests {
             parse_args(&os_vec(&["convert", "-h"])).expect("convert help"),
             CliAction::Help(HelpTopic::Convert)
         );
+    }
+
+    #[test]
+    fn validate_password_value_enforces_max_bytes_and_rejects_nul() {
+        let at_limit = "a".repeat(barepdf_core::MAX_PASSWORD_BYTES);
+        assert!(validate_password_value("PW", at_limit).is_ok());
+
+        let over_limit = "a".repeat(barepdf_core::MAX_PASSWORD_BYTES + 1);
+        let err = validate_password_value("PW", over_limit).expect_err("oversized must fail");
+        assert_eq!(err.exit_code(), std::process::ExitCode::from(2));
+
+        let with_nul = "abc\0def".to_owned();
+        let nul_err = validate_password_value("PW", with_nul).expect_err("NUL must fail");
+        assert_eq!(nul_err.exit_code(), std::process::ExitCode::from(2));
     }
 }

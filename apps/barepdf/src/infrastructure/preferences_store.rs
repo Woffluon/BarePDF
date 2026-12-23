@@ -1,12 +1,41 @@
 use crate::diagnostics::{self, DiagnosticEvent};
 use barepdf_core::UserPreferences;
+use std::collections::HashMap;
 use std::fs;
 use std::io::{BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::{mpsc, OnceLock};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{mpsc, Mutex, OnceLock};
 use std::time::Duration;
 
 const MAX_PREFERENCES_FILE_BYTES: u64 = 1024 * 1024; // 1 MiB limit
+const PREFS_QUEUE_CAPACITY: usize = 64;
+
+static NEXT_PREFS_SEQ: AtomicU64 = AtomicU64::new(1);
+static FILE_WRITE_STATE: Mutex<Option<HashMap<PathBuf, u64>>> = Mutex::new(None);
+
+fn next_prefs_seq() -> u64 {
+    NEXT_PREFS_SEQ.fetch_add(1, Ordering::Relaxed)
+}
+
+fn save_to_file_with_seq(
+    preferences: &UserPreferences,
+    path: &Path,
+    seq: u64,
+) -> Result<(), std::io::Error> {
+    let mut guard = FILE_WRITE_STATE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let written = guard.get_or_insert_with(HashMap::new);
+    if let Some(&last_seq) = written.get(path) {
+        if seq < last_seq {
+            return Ok(());
+        }
+    }
+    save_to_file(preferences, path)?;
+    written.insert(path.to_path_buf(), seq);
+    Ok(())
+}
 
 #[derive(Debug, thiserror::Error)]
 pub enum PreferencesLoadError {
@@ -172,14 +201,15 @@ pub(crate) fn save_to_file(
 struct PrefsSaveRequest {
     preferences: UserPreferences,
     path: PathBuf,
+    seq: u64,
     done: Option<mpsc::SyncSender<bool>>,
 }
 
-fn get_prefs_sender() -> Option<&'static mpsc::Sender<PrefsSaveRequest>> {
-    static SENDER: OnceLock<Option<mpsc::Sender<PrefsSaveRequest>>> = OnceLock::new();
+fn get_prefs_sender() -> Option<&'static mpsc::SyncSender<PrefsSaveRequest>> {
+    static SENDER: OnceLock<Option<mpsc::SyncSender<PrefsSaveRequest>>> = OnceLock::new();
     SENDER
         .get_or_init(|| {
-            let (sender, receiver) = mpsc::channel();
+            let (sender, receiver) = mpsc::sync_channel(PREFS_QUEUE_CAPACITY);
             match std::thread::Builder::new()
                 .name("barepdf-prefs-io".into())
                 .spawn(move || run_prefs_worker(receiver))
@@ -203,12 +233,15 @@ fn run_prefs_worker(receiver: mpsc::Receiver<PrefsSaveRequest>) {
 
         while let Ok(next) = receiver.try_recv() {
             if next.path == request.path {
-                request.preferences = next.preferences;
+                if next.seq >= request.seq {
+                    request.preferences = next.preferences;
+                    request.seq = next.seq;
+                }
                 if let Some(done) = next.done {
                     done_senders.push(done);
                 }
             } else {
-                let res = save_to_file(&request.preferences, &request.path);
+                let res = save_to_file_with_seq(&request.preferences, &request.path, request.seq);
                 let ok = res.is_ok();
                 if let Err(ref error) = res {
                     diagnostics::warn_redacted(DiagnosticEvent::PreferencesSave, error);
@@ -224,7 +257,7 @@ fn run_prefs_worker(receiver: mpsc::Receiver<PrefsSaveRequest>) {
             }
         }
 
-        let res = save_to_file(&request.preferences, &request.path);
+        let res = save_to_file_with_seq(&request.preferences, &request.path, request.seq);
         let ok = res.is_ok();
         if let Err(ref error) = res {
             diagnostics::warn_redacted(DiagnosticEvent::PreferencesSave, error);
@@ -239,18 +272,20 @@ pub(crate) fn persist_preferences_async(
     preferences: &UserPreferences,
     preferences_path: &Path,
 ) -> bool {
+    let seq = next_prefs_seq();
     if let Some(sender) = get_prefs_sender() {
         let req = PrefsSaveRequest {
             preferences: preferences.clone(),
             path: preferences_path.to_path_buf(),
+            seq,
             done: None,
         };
-        if sender.send(req).is_ok() {
+        if sender.try_send(req).is_ok() {
             return true;
         }
     }
 
-    if let Err(error) = save_to_file(preferences, preferences_path) {
+    if let Err(error) = save_to_file_with_seq(preferences, preferences_path, seq) {
         diagnostics::warn_redacted(DiagnosticEvent::PreferencesSave, &error);
         return false;
     }
@@ -261,21 +296,42 @@ pub(crate) fn persist_preferences_sync(
     preferences: &UserPreferences,
     preferences_path: &Path,
 ) -> bool {
+    let seq = next_prefs_seq();
     if let Some(sender) = get_prefs_sender() {
         let (tx, rx) = mpsc::sync_channel(1);
         let req = PrefsSaveRequest {
             preferences: preferences.clone(),
             path: preferences_path.to_path_buf(),
+            seq,
             done: Some(tx),
         };
-        if sender.send(req).is_ok() {
-            if let Ok(ok) = rx.recv_timeout(Duration::from_secs(5)) {
-                return ok;
+        match sender.try_send(req) {
+            Ok(()) => {
+                return match rx.recv_timeout(Duration::from_secs(5)) {
+                    Ok(ok) => ok,
+                    Err(mpsc::RecvTimeoutError::Timeout) => {
+                        diagnostics::warn_redacted(
+                            DiagnosticEvent::PreferencesSave,
+                            &"preferences save timed out waiting for worker",
+                        );
+                        false
+                    }
+                    Err(mpsc::RecvTimeoutError::Disconnected) => {
+                        if let Err(error) =
+                            save_to_file_with_seq(preferences, preferences_path, seq)
+                        {
+                            diagnostics::warn_redacted(DiagnosticEvent::PreferencesSave, &error);
+                            return false;
+                        }
+                        true
+                    }
+                };
             }
+            Err(mpsc::TrySendError::Full(_) | mpsc::TrySendError::Disconnected(_)) => {}
         }
     }
 
-    if let Err(error) = save_to_file(preferences, preferences_path) {
+    if let Err(error) = save_to_file_with_seq(preferences, preferences_path, seq) {
         diagnostics::warn_redacted(DiagnosticEvent::PreferencesSave, &error);
         return false;
     }
@@ -598,9 +654,10 @@ mod tests {
                     last_window_width: 1000 + i,
                     ..UserPreferences::default()
                 };
-                let _ = sender.send(PrefsSaveRequest {
+                let _ = sender.try_send(PrefsSaveRequest {
                     preferences: prefs,
                     path: path.clone(),
+                    seq: next_prefs_seq(),
                     done: None,
                 });
             }
@@ -614,5 +671,29 @@ mod tests {
 
         let loaded = load(&path);
         assert_eq!(loaded.last_window_width, 9999);
+    }
+
+    #[test]
+    fn older_sequence_write_does_not_overwrite_newer_preferences() {
+        let temp_dir = tempfile::tempdir().expect("create temp dir");
+        let path = temp_dir.path().join("config_seq.json");
+
+        let newer = UserPreferences {
+            last_window_width: 2222,
+            ..UserPreferences::default()
+        };
+        let older = UserPreferences {
+            last_window_width: 1111,
+            ..UserPreferences::default()
+        };
+
+        let newer_seq = next_prefs_seq();
+        let older_seq = newer_seq.saturating_sub(1);
+
+        save_to_file_with_seq(&newer, &path, newer_seq).expect("write newer seq");
+        save_to_file_with_seq(&older, &path, older_seq).expect("stale seq is skipped");
+
+        let loaded = load(&path);
+        assert_eq!(loaded.last_window_width, 2222);
     }
 }
