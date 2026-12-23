@@ -3,8 +3,9 @@ use barepdf_platform::watcher::{
 };
 use barepdf_platform::PlatformError;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -42,7 +43,31 @@ impl FileSnapshot {
     }
 }
 
-type StopSignal = Arc<(Mutex<bool>, Condvar)>;
+struct StopSignal {
+    requested: AtomicBool,
+    state: Mutex<()>,
+    condvar: Condvar,
+}
+
+impl StopSignal {
+    fn new() -> Self {
+        Self {
+            requested: AtomicBool::new(false),
+            state: Mutex::new(()),
+            condvar: Condvar::new(),
+        }
+    }
+
+    fn is_stopped(&self) -> bool {
+        self.requested.load(Ordering::Acquire)
+    }
+
+    fn request_stop(&self) {
+        self.requested.store(true, Ordering::Release);
+        let _guard = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        self.condvar.notify_all();
+    }
+}
 
 /// Linux file watcher monitoring a target document file for external modifications.
 ///
@@ -51,7 +76,7 @@ type StopSignal = Arc<(Mutex<bool>, Condvar)>;
 pub struct LinuxDocumentFileWatcher {
     watched_path: Arc<Mutex<Option<PathBuf>>>,
     debounce: Duration,
-    stop_signal: Mutex<Option<StopSignal>>,
+    stop_signal: Mutex<Option<Arc<StopSignal>>>,
     thread_handle: Mutex<Option<JoinHandle<()>>>,
     notify_callback: Arc<dyn Fn(FileChangeEvent) + Send + Sync + 'static>,
 }
@@ -136,7 +161,7 @@ impl LinuxDocumentFileWatcher {
             });
         }
 
-        let stop_signal = Arc::new((Mutex::new(false), Condvar::new()));
+        let stop_signal = Arc::new(StopSignal::new());
         let debounce = self.debounce;
         let thread_target = target_path.clone();
         let thread_stop = Arc::clone(&stop_signal);
@@ -159,14 +184,29 @@ impl LinuxDocumentFileWatcher {
                 source,
             })?;
 
-        if let Ok(mut wp) = self.watched_path.lock() {
+        {
+            let mut wp = self
+                .watched_path
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
             *wp = Some(target_path);
         }
-        if let Ok(mut ss) = self.stop_signal.lock() {
-            *ss = Some(stop_signal);
+        let prev_signal = self
+            .stop_signal
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .replace(stop_signal);
+        let prev_thread = self
+            .thread_handle
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .replace(handle);
+
+        if let Some(signal) = prev_signal {
+            signal.request_stop();
         }
-        if let Ok(mut th) = self.thread_handle.lock() {
-            *th = Some(handle);
+        if let Some(th) = prev_thread {
+            let _ = th.join();
         }
 
         Ok(())
@@ -184,51 +224,53 @@ impl LinuxDocumentFileWatcher {
 
     /// Stops watching the current file.
     pub fn stop(&self) {
-        if let Ok(mut wp) = self.watched_path.lock() {
+        {
+            let mut wp = self
+                .watched_path
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
             *wp = None;
         }
 
         let stop_signal = self
             .stop_signal
             .lock()
-            .ok()
-            .and_then(|mut guard| guard.take());
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
         let thread = self
             .thread_handle
             .lock()
-            .ok()
-            .and_then(|mut guard| guard.take());
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
 
         if let Some(signal) = stop_signal {
-            let (lock, condvar) = &*signal;
-            if let Ok(mut stopped) = lock.lock() {
-                *stopped = true;
-                condvar.notify_all();
-            }
-            if let Some(th) = thread {
-                let _ = th.join();
-            }
+            signal.request_stop();
+        }
+        if let Some(th) = thread {
+            let _ = th.join();
         }
     }
 }
 
-fn wait_for_stop_or_timeout(signal: &(Mutex<bool>, Condvar), timeout: Duration) -> bool {
-    let (lock, condvar) = signal;
-    let Ok(guard) = lock.lock() else {
-        return true;
-    };
-    if *guard {
+fn wait_for_stop_or_timeout(signal: &StopSignal, timeout: Duration) -> bool {
+    if signal.is_stopped() {
         return true;
     }
-    let Ok((guard, _)) = condvar.wait_timeout(guard, timeout) else {
+    let Ok(guard) = signal.state.lock() else {
         return true;
     };
-    *guard
+    if signal.is_stopped() {
+        return true;
+    }
+    let Ok((_guard, _)) = signal.condvar.wait_timeout(guard, timeout) else {
+        return true;
+    };
+    signal.is_stopped()
 }
 
 fn run_watcher_loop(
     target_path: &Path,
-    stop_signal: &(Mutex<bool>, Condvar),
+    stop_signal: &StopSignal,
     debounce_duration: Duration,
     callback: &Arc<dyn Fn(FileChangeEvent) + Send + Sync + 'static>,
     mut last_snapshot: FileSnapshot,
@@ -294,8 +336,8 @@ impl DocumentFileWatcherTrait for LinuxDocumentFileWatcher {
     fn watched_path(&self) -> Option<PathBuf> {
         self.watched_path
             .lock()
-            .ok()
-            .and_then(|guard| guard.clone())
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
     }
 
     fn stop(&mut self) {
@@ -402,5 +444,61 @@ mod tests {
         fs::write(&file_path, b"%PDF-1.4 modified after stop").expect("write after stop");
         std::thread::sleep(Duration::from_millis(120));
         assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn watcher_stop_joins_worker_even_when_mutexes_are_poisoned() {
+        let dir = tempdir().expect("tempdir");
+        let file_path = dir.path().join("poison_test.pdf");
+        fs::write(&file_path, b"%PDF-1.4 initial").expect("write");
+
+        let (watcher, rx) =
+            LinuxDocumentFileWatcher::with_debounce(&file_path, Duration::from_millis(50))
+                .expect("watcher");
+
+        // Poison internal mutexes simulating a panic while holding locks.
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _wp = watcher.watched_path.lock().expect("wp lock");
+            panic!("poison watched_path");
+        }));
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _ss = watcher.stop_signal.lock().expect("ss lock");
+            panic!("poison stop_signal");
+        }));
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _th = watcher.thread_handle.lock().expect("th lock");
+            panic!("poison thread_handle");
+        }));
+
+        watcher.stop();
+        assert_eq!(watcher.watched_path(), None);
+        assert!(watcher
+            .thread_handle
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .is_none());
+        assert!(watcher
+            .stop_signal
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .is_none());
+
+        fs::write(&file_path, b"%PDF-1.4 modified after poisoned stop").expect("write");
+        std::thread::sleep(Duration::from_millis(120));
+        assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn stop_signal_requests_stop_even_when_state_mutex_is_poisoned() {
+        let signal = Arc::new(StopSignal::new());
+        let signal_clone = Arc::clone(&signal);
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _guard = signal_clone.state.lock().expect("state lock");
+            panic!("poison signal state");
+        }));
+
+        signal.request_stop();
+        assert!(signal.is_stopped());
+        assert!(wait_for_stop_or_timeout(&signal, Duration::from_secs(5)));
     }
 }

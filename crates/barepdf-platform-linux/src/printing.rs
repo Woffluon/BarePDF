@@ -266,6 +266,122 @@ pub fn encode_print_page_to_png(page: PrintPage<'_>) -> Result<Vec<u8>, PrintErr
     Ok(cursor.into_inner())
 }
 
+fn validate_cups_printer_name(name: &str) -> Result<(), PrintError> {
+    if name.starts_with('-') || name.chars().any(char::is_control) {
+        return Err(PrintError::Platform {
+            operation: "invalid printer name",
+            code: 1,
+        });
+    }
+    Ok(())
+}
+
+fn validate_cups_title(title: &str) -> Result<(), PrintError> {
+    if title.starts_with('-') || title.chars().any(char::is_control) {
+        return Err(PrintError::Platform {
+            operation: "invalid job title",
+            code: 1,
+        });
+    }
+    Ok(())
+}
+
+fn exit_code_to_u32(code: Option<i32>) -> u32 {
+    code.and_then(|c| u32::try_from(c).ok()).unwrap_or(1)
+}
+
+fn push_common_cups_options(
+    args: &mut Vec<String>,
+    orientation: PrintOrientation,
+    duplex: PrintDuplex,
+) {
+    match orientation {
+        PrintOrientation::Portrait => {
+            args.push("-o".to_string());
+            args.push("orientation-requested=3".to_string());
+        }
+        PrintOrientation::Landscape => {
+            args.push("-o".to_string());
+            args.push("orientation-requested=4".to_string());
+        }
+        PrintOrientation::Auto => {}
+    }
+    match duplex {
+        PrintDuplex::TwoSidedLongEdge => {
+            args.push("-o".to_string());
+            args.push("sides=two-sided-long-edge".to_string());
+        }
+        PrintDuplex::TwoSidedShortEdge => {
+            args.push("-o".to_string());
+            args.push("sides=two-sided-short-edge".to_string());
+        }
+        PrintDuplex::OneSided => {
+            args.push("-o".to_string());
+            args.push("sides=one-sided".to_string());
+        }
+    }
+}
+
+fn build_lp_args(
+    printer_name: &str,
+    copies: u16,
+    title: Option<&str>,
+    orientation: PrintOrientation,
+    duplex: PrintDuplex,
+    page_files: &[PathBuf],
+) -> Result<Vec<String>, PrintError> {
+    let mut args = Vec::new();
+    if !printer_name.is_empty() {
+        validate_cups_printer_name(printer_name)?;
+        args.push("-d".to_string());
+        args.push(printer_name.to_string());
+    }
+    if copies > 1 {
+        args.push("-n".to_string());
+        args.push(copies.to_string());
+    }
+    if let Some(title) = title {
+        validate_cups_title(title)?;
+        args.push("-t".to_string());
+        args.push(title.to_string());
+    }
+    push_common_cups_options(&mut args, orientation, duplex);
+    args.push("--".to_string());
+    for path in page_files {
+        args.push(path.to_string_lossy().to_string());
+    }
+    Ok(args)
+}
+
+fn build_lpr_args(
+    printer_name: &str,
+    copies: u16,
+    title: Option<&str>,
+    orientation: PrintOrientation,
+    duplex: PrintDuplex,
+    page_files: &[PathBuf],
+) -> Result<Vec<String>, PrintError> {
+    let mut args = Vec::new();
+    if !printer_name.is_empty() {
+        validate_cups_printer_name(printer_name)?;
+        args.push(format!("-P{printer_name}"));
+    }
+    if copies > 1 {
+        args.push(format!("-#{copies}"));
+    }
+    if let Some(title) = title {
+        validate_cups_title(title)?;
+        args.push("-T".to_string());
+        args.push(title.to_string());
+    }
+    push_common_cups_options(&mut args, orientation, duplex);
+    args.push("--".to_string());
+    for path in page_files {
+        args.push(path.to_string_lossy().to_string());
+    }
+    Ok(args)
+}
+
 /// Linux printer spooling sink that writes rendered pages as PNG files and spools them via CUPS `lp`/`lpr`.
 pub struct LinuxPrinterSink {
     job_id: PrintJobId,
@@ -331,6 +447,9 @@ impl LinuxPrinterSink {
         if copies == 0 {
             return Err(PrintError::InvalidCopies(copies));
         }
+        if !printer_name.is_empty() {
+            validate_cups_printer_name(printer_name)?;
+        }
 
         let cmd_runner: &dyn CommandRunner = runner.as_deref().unwrap_or(&SystemCommandRunner);
         if !is_cups_available(cmd_runner) {
@@ -376,6 +495,7 @@ impl PrinterSink for LinuxPrinterSink {
         if self.started {
             return Err(PrintError::InvalidState);
         }
+        validate_cups_title(title)?;
         let cmd_runner: &dyn CommandRunner = self.runner.as_deref().unwrap_or(&SystemCommandRunner);
         if !is_cups_available(cmd_runner) {
             return Err(PrintError::Unavailable);
@@ -430,48 +550,14 @@ impl PrinterSink for LinuxPrinterSink {
 
         let cmd_runner: &dyn CommandRunner = self.runner.as_deref().unwrap_or(&SystemCommandRunner);
 
-        let mut lp_args: Vec<String> = Vec::new();
-        if !self.printer_name.is_empty() {
-            lp_args.push("-d".to_string());
-            lp_args.push(self.printer_name.clone());
-        }
-        if self.copies > 1 {
-            lp_args.push("-n".to_string());
-            lp_args.push(self.copies.to_string());
-        }
-        if let Some(ref title) = self.title {
-            lp_args.push("-t".to_string());
-            lp_args.push(title.clone());
-        }
-        match self.orientation {
-            PrintOrientation::Portrait => {
-                lp_args.push("-o".to_string());
-                lp_args.push("orientation-requested=3".to_string());
-            }
-            PrintOrientation::Landscape => {
-                lp_args.push("-o".to_string());
-                lp_args.push("orientation-requested=4".to_string());
-            }
-            PrintOrientation::Auto => {}
-        }
-        match self.duplex {
-            PrintDuplex::TwoSidedLongEdge => {
-                lp_args.push("-o".to_string());
-                lp_args.push("sides=two-sided-long-edge".to_string());
-            }
-            PrintDuplex::TwoSidedShortEdge => {
-                lp_args.push("-o".to_string());
-                lp_args.push("sides=two-sided-short-edge".to_string());
-            }
-            PrintDuplex::OneSided => {
-                lp_args.push("-o".to_string());
-                lp_args.push("sides=one-sided".to_string());
-            }
-        }
-        for path in &self.page_files {
-            lp_args.push(path.to_string_lossy().to_string());
-        }
-
+        let lp_args = build_lp_args(
+            &self.printer_name,
+            self.copies,
+            self.title.as_deref(),
+            self.orientation,
+            self.duplex,
+            &self.page_files,
+        )?;
         let lp_args_refs: Vec<&str> = lp_args.iter().map(String::as_str).collect();
         match cmd_runner.run("lp", &lp_args_refs) {
             Ok(output) if output.status_success => {
@@ -479,7 +565,7 @@ impl PrinterSink for LinuxPrinterSink {
                 return Ok(());
             }
             Ok(output) => {
-                let code = output.status_code.unwrap_or(1) as u32;
+                let code = exit_code_to_u32(output.status_code);
                 return Err(PrintError::Platform {
                     operation: "lp print command failed",
                     code,
@@ -491,51 +577,19 @@ impl PrinterSink for LinuxPrinterSink {
             Err(e) => {
                 return Err(PrintError::Platform {
                     operation: "lp execution error",
-                    code: e.raw_os_error().unwrap_or(1) as u32,
+                    code: exit_code_to_u32(e.raw_os_error()),
                 });
             }
         }
 
-        let mut lpr_args: Vec<String> = Vec::new();
-        if !self.printer_name.is_empty() {
-            lpr_args.push(format!("-P{}", self.printer_name));
-        }
-        if self.copies > 1 {
-            lpr_args.push(format!("-#{}", self.copies));
-        }
-        if let Some(ref title) = self.title {
-            lpr_args.push("-T".to_string());
-            lpr_args.push(title.clone());
-        }
-        match self.orientation {
-            PrintOrientation::Portrait => {
-                lpr_args.push("-o".to_string());
-                lpr_args.push("orientation-requested=3".to_string());
-            }
-            PrintOrientation::Landscape => {
-                lpr_args.push("-o".to_string());
-                lpr_args.push("orientation-requested=4".to_string());
-            }
-            PrintOrientation::Auto => {}
-        }
-        match self.duplex {
-            PrintDuplex::TwoSidedLongEdge => {
-                lpr_args.push("-o".to_string());
-                lpr_args.push("sides=two-sided-long-edge".to_string());
-            }
-            PrintDuplex::TwoSidedShortEdge => {
-                lpr_args.push("-o".to_string());
-                lpr_args.push("sides=two-sided-short-edge".to_string());
-            }
-            PrintDuplex::OneSided => {
-                lpr_args.push("-o".to_string());
-                lpr_args.push("sides=one-sided".to_string());
-            }
-        }
-        for path in &self.page_files {
-            lpr_args.push(path.to_string_lossy().to_string());
-        }
-
+        let lpr_args = build_lpr_args(
+            &self.printer_name,
+            self.copies,
+            self.title.as_deref(),
+            self.orientation,
+            self.duplex,
+            &self.page_files,
+        )?;
         let lpr_args_refs: Vec<&str> = lpr_args.iter().map(String::as_str).collect();
         match cmd_runner.run("lpr", &lpr_args_refs) {
             Ok(output) if output.status_success => {
@@ -543,7 +597,7 @@ impl PrinterSink for LinuxPrinterSink {
                 Ok(())
             }
             Ok(output) => {
-                let code = output.status_code.unwrap_or(1) as u32;
+                let code = exit_code_to_u32(output.status_code);
                 Err(PrintError::Platform {
                     operation: "lpr print command failed",
                     code,
@@ -552,7 +606,7 @@ impl PrinterSink for LinuxPrinterSink {
             Err(e) if e.kind() == io::ErrorKind::NotFound => Err(PrintError::Unavailable),
             Err(e) => Err(PrintError::Platform {
                 operation: "lpr execution error",
-                code: e.raw_os_error().unwrap_or(1) as u32,
+                code: exit_code_to_u32(e.raw_os_error()),
             }),
         }
     }
@@ -664,5 +718,146 @@ impl PrinterDialog for LinuxPrinterDialog {
         page_count: PageCount,
     ) -> Result<Option<PrintSelection<Self::Sink>>, PrintError> {
         self.select_with_defaults(job_id, page_count, PrintRange::all(page_count), 0)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cups_arg_builders_place_double_dash_before_files() {
+        let files = vec![
+            PathBuf::from("-evil.png"),
+            PathBuf::from("/tmp/page_0001.png"),
+        ];
+        let lp_args = build_lp_args(
+            "HP_LaserJet",
+            2,
+            Some("Q1 - Report"),
+            PrintOrientation::Landscape,
+            PrintDuplex::TwoSidedLongEdge,
+            &files,
+        )
+        .expect("valid lp args");
+
+        let lp_sep = lp_args
+            .iter()
+            .position(|a| a == "--")
+            .expect("lp -- separator");
+        assert_eq!(&lp_args[lp_sep + 1..], &["-evil.png", "/tmp/page_0001.png"]);
+
+        let lpr_args = build_lpr_args(
+            "HP_LaserJet",
+            2,
+            Some("Q1 - Report"),
+            PrintOrientation::Portrait,
+            PrintDuplex::OneSided,
+            &files,
+        )
+        .expect("valid lpr args");
+
+        let lpr_sep = lpr_args
+            .iter()
+            .position(|a| a == "--")
+            .expect("lpr -- separator");
+        assert_eq!(
+            &lpr_args[lpr_sep + 1..],
+            &["-evil.png", "/tmp/page_0001.png"]
+        );
+    }
+
+    #[test]
+    fn cups_arg_builders_reject_leading_dash_and_control_chars() {
+        let files = vec![PathBuf::from("/tmp/page_0000.png")];
+        let bad_printers = ["-bad", "--option", "hp\nevil", "hp\0bad", "hp\rbad"];
+        for printer in bad_printers {
+            assert!(
+                matches!(
+                    build_lp_args(
+                        printer,
+                        1,
+                        Some("Doc"),
+                        PrintOrientation::Auto,
+                        PrintDuplex::OneSided,
+                        &files,
+                    ),
+                    Err(PrintError::Platform {
+                        operation: "invalid printer name",
+                        code: 1
+                    })
+                ),
+                "expected lp rejection for printer {printer:?}"
+            );
+            assert!(
+                matches!(
+                    build_lpr_args(
+                        printer,
+                        1,
+                        Some("Doc"),
+                        PrintOrientation::Auto,
+                        PrintDuplex::OneSided,
+                        &files,
+                    ),
+                    Err(PrintError::Platform {
+                        operation: "invalid printer name",
+                        code: 1
+                    })
+                ),
+                "expected lpr rejection for printer {printer:?}"
+            );
+        }
+
+        let bad_titles = ["-o evil", "--title", "Doc\n-o evil", "Doc\0", "Doc\tbad"];
+        for title in bad_titles {
+            assert!(
+                matches!(
+                    build_lp_args(
+                        "HP_LaserJet",
+                        1,
+                        Some(title),
+                        PrintOrientation::Auto,
+                        PrintDuplex::OneSided,
+                        &files,
+                    ),
+                    Err(PrintError::Platform {
+                        operation: "invalid job title",
+                        code: 1
+                    })
+                ),
+                "expected lp rejection for title {title:?}"
+            );
+            assert!(
+                matches!(
+                    build_lpr_args(
+                        "HP_LaserJet",
+                        1,
+                        Some(title),
+                        PrintOrientation::Auto,
+                        PrintDuplex::OneSided,
+                        &files,
+                    ),
+                    Err(PrintError::Platform {
+                        operation: "invalid job title",
+                        code: 1
+                    })
+                ),
+                "expected lpr rejection for title {title:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn exit_code_to_u32_handles_negative_and_missing_codes_without_wrapping() {
+        assert_eq!(exit_code_to_u32(None), 1);
+        assert_eq!(exit_code_to_u32(Some(0)), 0);
+        assert_eq!(exit_code_to_u32(Some(2)), 2);
+        assert_eq!(exit_code_to_u32(Some(-1)), 1);
+        assert_eq!(exit_code_to_u32(Some(-9)), 1);
+        assert_eq!(exit_code_to_u32(Some(i32::MIN)), 1);
+        assert_eq!(
+            exit_code_to_u32(Some(i32::MAX)),
+            u32::try_from(i32::MAX).expect("i32::MAX fits in u32")
+        );
     }
 }

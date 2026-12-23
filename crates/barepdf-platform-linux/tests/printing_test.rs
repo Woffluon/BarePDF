@@ -360,9 +360,14 @@ fn test_linux_printer_sink_full_spool_flow_with_lp() {
     assert!(args.contains(&"orientation-requested=4".to_string())); // Landscape
     assert!(args.contains(&"sides=two-sided-long-edge".to_string()));
 
-    // Check that two page files were passed as arguments
-    let page_args: Vec<_> = args.iter().filter(|a| a.ends_with(".png")).collect();
+    // Check that `--` appears before the two page file arguments
+    let sep_idx = args
+        .iter()
+        .position(|a| a == "--")
+        .expect("-- separator present");
+    let page_args: Vec<_> = args[sep_idx + 1..].iter().collect();
     assert_eq!(page_args.len(), 2);
+    assert!(page_args.iter().all(|a| a.ends_with(".png")));
 }
 
 #[test]
@@ -411,6 +416,13 @@ fn test_linux_printer_sink_fallback_to_lpr() {
     assert!(args.contains(&"Fallback Document".to_string()));
     assert!(args.contains(&"orientation-requested=3".to_string()));
     assert!(args.contains(&"sides=one-sided".to_string()));
+
+    let sep_idx = args
+        .iter()
+        .position(|a| a == "--")
+        .expect("-- separator present");
+    assert_eq!(args[sep_idx + 1..].len(), 1);
+    assert!(args[sep_idx + 1].ends_with(".png"));
 }
 
 #[test]
@@ -494,4 +506,145 @@ fn test_linux_printer_dialog_unavailable_cups_returns_unavailable() {
 
     let err = dialog.select(job_id, page_count);
     assert!(matches!(err, Err(PrintError::Unavailable)));
+}
+
+#[test]
+fn test_linux_printer_sink_rejects_flag_injection_in_printer_name_and_title() {
+    let job_id = PrintJobId::new(606).unwrap();
+
+    for bad_printer in ["-bad", "--device", "HP\n-o evil", "HP\0Printer"] {
+        let err = LinuxPrinterSink::direct_with_runner(
+            job_id,
+            300,
+            bad_printer,
+            PrintOrientation::Portrait,
+            PrintDuplex::OneSided,
+            1,
+            Some(Arc::new(MockCommandRunner::new())),
+        );
+        assert!(
+            matches!(
+                err,
+                Err(PrintError::Platform {
+                    operation: "invalid printer name",
+                    code: 1
+                })
+            ),
+            "expected invalid printer name error for {bad_printer:?}"
+        );
+    }
+
+    for bad_title in ["-o evil", "--job", "Report\nInjected", "Report\0"] {
+        let mut runner = MockCommandRunner::new();
+        runner.lpstat_a_result = Some(Ok(CommandOutput {
+            status_success: true,
+            status_code: Some(0),
+            stdout: b"HP_Deskjet accepting requests\n".to_vec(),
+            stderr: Vec::new(),
+        }));
+        let mut sink = LinuxPrinterSink::direct_with_runner(
+            job_id,
+            300,
+            "HP_Deskjet",
+            PrintOrientation::Portrait,
+            PrintDuplex::OneSided,
+            1,
+            Some(Arc::new(runner)),
+        )
+        .expect("valid sink");
+        let err = sink.begin(bad_title);
+        assert!(
+            matches!(
+                err,
+                Err(PrintError::Platform {
+                    operation: "invalid job title",
+                    code: 1
+                })
+            ),
+            "expected invalid job title error for {bad_title:?}"
+        );
+    }
+}
+
+#[test]
+fn test_linux_printer_sink_negative_exit_code_does_not_wrap() {
+    let job_id = PrintJobId::new(707).unwrap();
+    let mut runner = MockCommandRunner::new();
+    runner.lpstat_a_result = Some(Ok(CommandOutput {
+        status_success: true,
+        status_code: Some(0),
+        stdout: b"HP_Deskjet accepting requests\n".to_vec(),
+        stderr: Vec::new(),
+    }));
+    runner.lp_result = Some(Ok(CommandOutput {
+        status_success: false,
+        status_code: Some(-1),
+        stdout: Vec::new(),
+        stderr: b"terminated by signal\n".to_vec(),
+    }));
+
+    let mut sink: Box<dyn PrinterSink> = Box::new(
+        LinuxPrinterSink::direct_with_runner(
+            job_id,
+            300,
+            "HP_Deskjet",
+            PrintOrientation::Portrait,
+            PrintDuplex::OneSided,
+            1,
+            Some(Arc::new(runner)),
+        )
+        .expect("valid sink"),
+    );
+    sink.begin("Signal Test").expect("begin");
+    let page = PrintPage::new(1, 1, &[255_u8; 4]).unwrap();
+    sink.write_page(page).expect("write page");
+    assert!(matches!(
+        sink.finish(),
+        Err(PrintError::Platform {
+            operation: "lp print command failed",
+            code: 1
+        })
+    ));
+}
+
+#[test]
+fn test_linux_printer_sink_lpr_negative_exit_code_does_not_wrap() {
+    let job_id = PrintJobId::new(708).unwrap();
+    let mut runner = MockCommandRunner::new();
+    runner.lpstat_a_result = Some(Ok(CommandOutput {
+        status_success: true,
+        status_code: Some(0),
+        stdout: b"HP_Deskjet accepting requests\n".to_vec(),
+        stderr: Vec::new(),
+    }));
+    runner.lp_result = Some(Err(io::ErrorKind::NotFound));
+    runner.lpr_result = Some(Ok(CommandOutput {
+        status_success: false,
+        status_code: Some(-9),
+        stdout: Vec::new(),
+        stderr: b"killed\n".to_vec(),
+    }));
+
+    let mut sink: Box<dyn PrinterSink> = Box::new(
+        LinuxPrinterSink::direct_with_runner(
+            job_id,
+            300,
+            "HP_Deskjet",
+            PrintOrientation::Portrait,
+            PrintDuplex::OneSided,
+            1,
+            Some(Arc::new(runner)),
+        )
+        .expect("valid sink"),
+    );
+    sink.begin("Signal Test LPR").expect("begin");
+    let page = PrintPage::new(1, 1, &[255_u8; 4]).unwrap();
+    sink.write_page(page).expect("write page");
+    assert!(matches!(
+        sink.finish(),
+        Err(PrintError::Platform {
+            operation: "lpr print command failed",
+            code: 1
+        })
+    ));
 }
