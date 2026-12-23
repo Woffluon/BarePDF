@@ -4,7 +4,7 @@ use std::sync::atomic::{AtomicU8, Ordering};
 
 pub use barepdf_core::{Language, ResolvedLanguage};
 
-// 0 = unset, 1 = English, 2 = Turkish
+// 0 = unset, 1 = English, 2 = Turkish, 3 = Spanish
 static WINDOWS_SYSTEM_LANGUAGE: AtomicU8 = AtomicU8::new(0);
 
 #[must_use]
@@ -12,6 +12,7 @@ pub fn resolve_language(language: Language) -> ResolvedLanguage {
     match language {
         Language::English => ResolvedLanguage::English,
         Language::Turkish => ResolvedLanguage::Turkish,
+        Language::Spanish => ResolvedLanguage::Spanish,
         Language::System => detect_system_language(),
     }
 }
@@ -97,6 +98,7 @@ const ENGLISH_TRANSLATIONS: &[(&str, &str)] = &[
     ("hud.cmd.zen.subtitle", "Focus view without distractions"),
     ("hud.cmd.zen.title", "Toggle Full Screen (F11)"),
     ("language.english", "English"),
+    ("language.spanish", "Español"),
     ("language.turkish", "Türkçe"),
     ("open.file", "Open PDF"),
     ("open.file.tooltip", "Open PDF Document (Ctrl+O)"),
@@ -117,6 +119,7 @@ const ENGLISH_TRANSLATIONS: &[(&str, &str)] = &[
     ("password.unlock", "Unlock"),
     ("paste.note_prefilled", "Clipboard text prefilled into note"),
     ("presentation", "Presentation"),
+    ("presentation.exit", "Exit (Esc)"),
     ("print.action", "Print"),
     ("print.busy", "Another print job is already active."),
     ("print.cancel", "Cancel"),
@@ -526,6 +529,7 @@ const TURKISH_TRANSLATIONS: &[(&str, &str)] = &[
     ("hud.cmd.zen.subtitle", "Dikkat dağıtıcılar olmadan odaklanın"),
     ("hud.cmd.zen.title", "Tam Ekranı Aç/Kapat (F11)"),
     ("language.english", "İngilizce"),
+    ("language.spanish", "Español"),
     ("language.turkish", "Türkçe"),
     ("open.file", "PDF Aç"),
     ("open.file.tooltip", "PDF Belgesi Aç (Ctrl+O)"),
@@ -546,6 +550,7 @@ const TURKISH_TRANSLATIONS: &[(&str, &str)] = &[
     ("password.unlock", "Kilidi Aç"),
     ("paste.note_prefilled", "Pano metni not alanına aktarıldı"),
     ("presentation", "Sunum"),
+    ("presentation.exit", "Sunumdan Çık (Esc)"),
     ("print.action", "Yazdır"),
     ("print.busy", "Başka bir yazdırma işi zaten etkin."),
     ("print.cancel", "İptal"),
@@ -885,6 +890,437 @@ const TURKISH_TRANSLATIONS: &[(&str, &str)] = &[
     ("zoom.out", "Uzaklaştır"),
 ];
 
+const SPANISH_TRANSLATIONS: &[(&str, &str)] = &[
+    ("action.dismiss", "Descartar"),
+    ("action.retry", "Reintentar"),
+    ("annotation.typewriter", "Máquina de escribir / Texto"),
+    ("app.title", "BarePDF"),
+    ("bookmark.add", "Añadir marcador"),
+    ("bookmark.added", "Marcador añadido"),
+    ("bookmark.placeholder", "Nota del marcador (opcional)…"),
+    ("bookmark.remove", "Quitar marcador"),
+    ("bookmark.removed", "Marcador eliminado"),
+    ("capsule.dock_align", "Cambiar de lado"),
+    ("command_palette_invert_colors_desc", "Modo de lectura invertido de alto contraste"),
+    ("command_palette_invert_colors_title", "Alternar colores invertidos de página (Ctrl+I)"),
+    ("context.copy", "Copiar"),
+    ("context.find", "Buscar en el documento"),
+    ("context.fit_page", "Ajustar página"),
+    ("context.highlight", "Resaltar"),
+    ("context.rotate_cw", "Girar a la derecha"),
+    ("context.select_all", "Seleccionar todo"),
+    ("document.reloaded", "Documento recargado"),
+    ("draw.clear", "Limpiar"),
+    ("draw.discard", "Descartar"),
+    ("draw.eraser", "Borrador"),
+    ("draw.pen", "Lápiz"),
+    ("draw.redo", "Rehacer"),
+    ("draw.save", "Guardar"),
+    ("draw.save_as", "Guardar como…"),
+    ("draw.text", "Máquina de escribir / Texto"),
+    ("draw.typewriter", "Máquina de escribir / Texto"),
+    ("draw.undo", "Deshacer"),
+    ("empty.desc", "Haz clic en «Abrir PDF» o arrastra un archivo PDF aquí para empezar a leer."),
+    ("empty.title", "No hay ningún documento cargado"),
+    ("fullscreen", "Pantalla completa"),
+    ("hud.cmd.fit_page.subtitle", "Ajustar la página del documento a la ventana"),
+    ("hud.cmd.fit_page.title", "Zoom: Ajustar página completa"),
+    ("hud.cmd.fit_width.subtitle", "Ajustar la página del documento al ancho de la ventana"),
+    ("hud.cmd.fit_width.title", "Zoom: Ajustar al ancho"),
+    ("hud.cmd.invert_colors.subtitle", "Modo de lectura invertido de alto contraste"),
+    ("hud.cmd.invert_colors.title", "Alternar colores invertidos de página (Ctrl+I)"),
+    ("hud.cmd.print.subtitle", "Abrir vista previa de impresión"),
+    ("hud.cmd.print.title", "Imprimir documento (Ctrl+P)"),
+    ("hud.cmd.theme_dark.subtitle", "Espacio de trabajo oscuro neutro de bajo brillo"),
+    ("hud.cmd.theme_dark.title", "Tema: Oscuro"),
+    ("hud.cmd.theme_light.subtitle", "Espacio de trabajo claro para lectura diurna"),
+    ("hud.cmd.theme_light.title", "Tema: Claro"),
+    ("hud.cmd.theme_midnight.subtitle", "Espacio de trabajo nocturno en azul pizarra profundo"),
+    ("hud.cmd.theme_midnight.title", "Tema: Medianoche"),
+    ("hud.cmd.theme_sepia.subtitle", "Espacio de trabajo con tono de papel cálido"),
+    ("hud.cmd.theme_sepia.title", "Tema: Sepia"),
+    ("hud.cmd.theme_system.subtitle", "Seguir la apariencia del sistema operativo"),
+    ("hud.cmd.theme_system.title", "Tema: Sistema"),
+    ("hud.cmd.tint_amber.subtitle", "Brillo ámbar cálido sobre negro profundo"),
+    ("hud.cmd.tint_amber.title", "Tinte de papel: Ámbar OLED"),
+    ("hud.cmd.tint_night.subtitle", "Lectura nocturna invertida de alto contraste"),
+    ("hud.cmd.tint_night.title", "Tinte de papel: Oscuro invertido"),
+    ("hud.cmd.tint_normal.subtitle", "Colores estándar del PDF"),
+    ("hud.cmd.tint_normal.title", "Tinte de papel: Original"),
+    ("hud.cmd.tint_sepia.subtitle", "Modo de descanso visual para leer libros"),
+    ("hud.cmd.tint_sepia.title", "Tinte de papel: Sepia cálido"),
+    ("hud.cmd.view_book.subtitle", "Dos páginas con la primera como portada"),
+    ("hud.cmd.view_book.title", "Modo de vista: Vista de libro"),
+    ("hud.cmd.view_continuous.subtitle", "Desplazar páginas verticalmente"),
+    ("hud.cmd.view_continuous.title", "Modo de vista: Continuo"),
+    ("hud.cmd.view_single.subtitle", "Mostrar una página a la vez"),
+    ("hud.cmd.view_single.title", "Modo de vista: Una página"),
+    ("hud.cmd.view_two_page.subtitle", "Vista de doble página lado a lado"),
+    ("hud.cmd.view_two_page.title", "Modo de vista: Dos páginas"),
+    ("hud.cmd.zen.subtitle", "Vista de concentración sin distracciones"),
+    ("hud.cmd.zen.title", "Alternar pantalla completa (F11)"),
+    ("language.english", "English"),
+    ("language.spanish", "Español"),
+    ("language.turkish", "Türkçe"),
+    ("open.file", "Abrir PDF"),
+    ("open.file.tooltip", "Abrir documento PDF (Ctrl+O)"),
+    ("outline.empty", "Este documento no tiene índice."),
+    ("page.next", "Página siguiente"),
+    ("page.previous", "Página anterior"),
+    ("page.thumbnail", "Página"),
+    ("paper_tint.amber", "Ámbar"),
+    ("paper_tint.label", "Tinte de papel"),
+    ("paper_tint.night", "Noche"),
+    ("paper_tint.normal", "Original"),
+    ("paper_tint.sepia", "Sepia"),
+    ("password.cancel", "Cancelar"),
+    ("password.desc", "Este documento está cifrado. Introduce la contraseña para abrirlo:"),
+    ("password.error.too_long", "La contraseña es demasiado larga."),
+    ("password.placeholder", "Contraseña"),
+    ("password.title", "Se requiere contraseña"),
+    ("password.unlock", "Desbloquear"),
+    ("paste.note_prefilled", "Texto del portapapeles insertado en la nota"),
+    ("presentation", "Presentación"),
+    ("presentation.exit", "Salir (Esc)"),
+    ("print.action", "Imprimir"),
+    ("print.busy", "Ya hay otro trabajo de impresión en curso."),
+    ("print.cancel", "Cancelar"),
+    ("print.default_document", "Documento de BarePDF"),
+    ("print.dialog_failed", "No se pudo abrir el cuadro de diálogo de impresión."),
+    ("print.dialog_unavailable", "El cuadro de diálogo de impresión de Windows no está disponible."),
+    ("print.open_document", "Abre un PDF antes de imprimir."),
+    ("print.preview.all_pages", "Todas"),
+    ("print.preview.cancel_tooltip", "Cancelar vista previa de impresión"),
+    ("print.preview.continue", "Continuar"),
+    ("print.preview.copies", "Copias"),
+    ("print.preview.current_page", "Actual"),
+    ("print.preview.custom_range", "Personalizado"),
+    ("print.preview.duplex", "Impresión a doble cara"),
+    ("print.preview.duplex.long", "Voltear por el borde largo"),
+    ("print.preview.duplex.off", "Una cara"),
+    ("print.preview.duplex.short", "Voltear por el borde corto"),
+    ("print.preview.empty", "Vista previa de página"),
+    ("print.preview.more_settings", "Más ajustes"),
+    ("print.preview.n_up", "Páginas por hoja"),
+    ("print.preview.orientation", "Orientación"),
+    ("print.preview.orientation.auto", "Automática"),
+    ("print.preview.orientation.landscape", "Horizontal"),
+    ("print.preview.orientation.portrait", "Vertical"),
+    ("print.preview.page", "Página"),
+    ("print.preview.page_range", "Intervalo de páginas"),
+    ("print.preview.paper_size", "Tamaño de papel"),
+    ("print.preview.printer", "Destino"),
+    ("print.preview.range_accessible", "Intervalo de páginas a imprimir"),
+    ("print.preview.range_placeholder", "Todas o 1-3"),
+    ("print.preview.scale", "Escala"),
+    ("print.preview.scale.custom", "Personalizada"),
+    ("print.preview.scale.default", "100%"),
+    ("print.preview.scale.fit", "Ajustar al área imprimible"),
+    ("print.preview.select_printer", "Selecciona una impresora"),
+    ("print.preview.title", "Vista previa de impresión"),
+    ("print.queue_failed", "No se pudo poner en cola el trabajo de impresión."),
+    ("print.start_failed", "No se pudo iniciar la impresión."),
+    ("print.status.cancelled", "Impresión cancelada."),
+    ("print.status.cancelling", "Cancelando trabajo de impresión…"),
+    ("print.status.complete", "Impresión completada."),
+    ("print.status.failed", "Error de impresión."),
+    ("print.status.preparing", "Preparando trabajo de impresión…"),
+    ("print.status.progress", "Imprimiendo página"),
+    ("print.unavailable", "La impresión no está disponible."),
+    ("recent.title", "Archivos recientes"),
+    ("search.counter", "{current} / {total}"),
+    ("search.match_case", "Mayús./minús."),
+    ("search.no_matches", "No se encontraron coincidencias"),
+    ("search.placeholder", "Buscar en el documento..."),
+    ("search.whole_word", "Palabra completa"),
+    ("settings", "Ajustes"),
+    ("settings.about", "Acerca de"),
+    ("settings.appearance", "Apariencia"),
+    ("settings.close", "Cerrar"),
+    ("settings.developer", "Desarrollador"),
+    ("settings.language", "Idioma"),
+    ("settings.manifesto", "Manifiesto"),
+    ("settings.manifesto.button", "Leer el manifiesto ↗"),
+    ("settings.project_website", "Sitio web"),
+    ("settings.reading_dir", "Dirección de lectura"),
+    ("settings.reading_dir.ltr", "Izquierda a derecha (LTR)"),
+    ("settings.reading_dir.rtl", "Derecha a izquierda (RTL)"),
+    ("settings.theme", "Tema"),
+    ("settings.theme.dark", "Oscuro"),
+    ("settings.theme.light", "Claro"),
+    ("settings.theme.midnight", "Medianoche"),
+    ("settings.theme.sepia", "Sepia"),
+    ("settings.theme.system", "Sistema"),
+    ("settings.title", "Preferencias"),
+    ("settings.view_mode", "Modo de vista predeterminado"),
+    ("settings_invert_colors", "Invertir colores de página"),
+    ("sidebar.bookmarks", "Marcadores"),
+    ("sidebar.outline", "Índice"),
+    ("sidebar.thumbnails", "Miniaturas"),
+    ("sidebar.toggle", "Barra lateral"),
+    ("sign.apply", "Aplicar firma"),
+    ("sign.cancel", "Cancelar"),
+    ("sign.clear", "Limpiar"),
+    ("sign.draw_tab", "Dibujar firma"),
+    ("sign.image_tab", "Subir imagen"),
+    ("sign.pick_image", "Elegir imagen (PNG/JPG)…"),
+    ("sign.place", "Colocar en la página"),
+    ("sign.title", "Añadir firma"),
+    ("status.error", "Error: {error}"),
+    ("status.loading", "Cargando"),
+    ("status.opened", "{name} ({pages} páginas)"),
+    ("status.opening", "Abriendo documento..."),
+    ("status.ready", "Listo"),
+    ("status.reloaded", "Documento recargado"),
+    ("status.saved", "Cambios guardados en {name}"),
+    ("tab.new", "Nueva pestaña"),
+    ("theme.custom_title", "Temas personalizados"),
+    ("theme.customize", "Personalizar temas…"),
+    ("theme.slot.accent", "Acento"),
+    ("theme.slot.canvas", "Lienzo"),
+    ("theme.slot.control", "Control"),
+    ("theme.slot.danger", "Peligro"),
+    ("theme.slot.divider", "Separador"),
+    ("theme.slot.info", "Información"),
+    ("theme.slot.layer", "Superficie / Tarjeta"),
+    ("theme.slot.layer_elevated", "Superficie elevada"),
+    ("theme.slot.sidebar", "Barra lateral"),
+    ("theme.slot.stroke", "Borde"),
+    ("theme.slot.success", "Éxito"),
+    ("theme.slot.text", "Texto"),
+    ("theme.slot.text_muted", "Texto secundario"),
+    ("theme.slot.toolbar", "Barra de herramientas"),
+    ("theme.slot.warning", "Aviso"),
+    ("theme.slot.window", "Ventana"),
+    ("theme.studio.advanced_colors", "Colores avanzados"),
+    ("theme.studio.auto", "Auto"),
+    ("theme.studio.contrast_low", "Contraste bajo {ratio}:1 (< 4.5:1)"),
+    ("theme.studio.contrast_ok", "Contraste {ratio}:1 (cumple AA)"),
+    ("theme.studio.copy_json", "Copiar JSON"),
+    ("theme.studio.copy_suffix", "Copia de {name}"),
+    ("theme.studio.core_colors", "Colores principales"),
+    ("theme.studio.dark_mode", "Polaridad de tema oscuro"),
+    ("theme.studio.default_name", "{name} personalizado"),
+    ("theme.studio.delete", "Eliminar"),
+    ("theme.studio.duplicate", "Duplicar"),
+    ("theme.studio.empty", "Crea un tema personalizado desde cualquier ajuste preestablecido o importa un archivo JSON."),
+    ("theme.studio.export_file", "Exportar JSON…"),
+    ("theme.studio.import_file", "Importar JSON…"),
+    ("theme.studio.new_from", "Nuevo desde plantilla"),
+    ("theme.studio.paste_json", "Pegar JSON"),
+    ("theme.studio.rename", "Nombre del tema"),
+    ("theme.studio.reset", "Restablecer"),
+    ("theme.studio.status.clipboard_error", "Error al acceder al portapapeles."),
+    ("theme.studio.status.copied", "JSON del tema copiado al portapapeles."),
+    ("theme.studio.status.deleted", "Tema personalizado eliminado."),
+    ("theme.studio.status.export_error", "No se pudo guardar el archivo del tema."),
+    ("theme.studio.status.exported", "Tema exportado a archivo."),
+    ("theme.studio.status.import_error", "No se pudo importar el JSON del tema."),
+    ("theme.studio.status.imported", "Tema «{name}» importado."),
+    ("theme.studio.status.invalid_hex", "Introduce un color hexadecimal válido (p. ej. #f69423)."),
+    ("theme.studio.status.limit", "Se alcanzó el máximo de 24 temas personalizados."),
+    ("theme.studio.status.pasted", "Tema importado desde el portapapeles."),
+    ("theme.studio.status.reset", "Tema restablecido a la plantilla base."),
+    ("theme.studio.title", "Estudio de temas"),
+    ("toolbar.book", "Vista de libro"),
+    ("toolbar.command_palette", "Paleta de comandos (Ctrl+K)"),
+    ("toolbar.crop", "Recortar páginas"),
+    ("toolbar.dock_bottom", "Mover barra abajo"),
+    ("toolbar.dock_top", "Mover barra arriba"),
+    ("toolbar.draw", "Dibujar"),
+    ("toolbar.fit", "Ajustar"),
+    ("toolbar.more", "Más"),
+    ("toolbar.organizer", "Organizador visual"),
+    ("toolbar.pan", "Mover"),
+    ("toolbar.rotate", "Girar (Ctrl+R)"),
+    ("toolbar.search", "Buscar (Ctrl+F)"),
+    ("toolbar.sign", "Firmar"),
+    ("toolbar.text", "Texto"),
+    ("toolbar.theme", "Tema"),
+    ("toolbar.typewriter", "Máquina de escribir / Texto"),
+    ("tools.btn.add_files", "Añadir archivos…"),
+    ("tools.btn.cancel", "Cancelar"),
+    ("tools.btn.clear", "Limpiar todo"),
+    ("tools.btn.execute", "Procesar"),
+    ("tools.btn.move_down", "Bajar"),
+    ("tools.btn.move_up", "Subir"),
+    ("tools.btn.remove", "Quitar"),
+    ("tools.btn.save", "Guardar resultado…"),
+    ("tools.compress", "Comprimir PDF"),
+    ("tools.compress.after", "Después"),
+    ("tools.compress.before", "Antes"),
+    ("tools.compress.btn_run", "Comprimir y guardar…"),
+    ("tools.compress.desc", "Reduce las imágenes de mapa de bits manteniendo el texto y los vectores 100 % sin pérdidas."),
+    ("tools.compress.mode", "Modo de compresión"),
+    ("tools.compress.mode.balanced", "Equilibrado (150 DPI)"),
+    ("tools.compress.mode.balanced_detail", "150 DPI · 75% JPEG · Equilibrio óptimo entre nitidez y tamaño"),
+    ("tools.compress.mode.light", "Ligero (220 DPI)"),
+    ("tools.compress.mode.light_detail", "220 DPI · 85% JPEG · Calidad de archivo de alta resolución"),
+    ("tools.compress.mode.maximum", "Máximo (110 DPI)"),
+    ("tools.compress.mode.maximum_detail", "110 DPI · 60% JPEG · Tamaño mínimo para compartir"),
+    ("tools.compress.open_output", "Abrir PDF comprimido"),
+    ("tools.compress.result_title", "Compresión completada"),
+    ("tools.compress.result_unchanged", "Ya tiene el tamaño óptimo"),
+    ("tools.compress.saved", "Ahorrado"),
+    ("tools.compress.vector_note", "El texto, las fuentes y los trazos vectoriales permanecen 100 % sin pérdidas. Las imágenes transparentes no se alteran."),
+    ("tools.convert", "Convertir PDF"),
+    ("tools.convert.all_pages", "Todas las páginas"),
+    ("tools.convert.btn_all", "Convertir todas las páginas"),
+    ("tools.convert.custom_range", "Páginas personalizadas"),
+    ("tools.convert.desc", "Exporta páginas o texto al formato que mejor se adapte a tu flujo de trabajo."),
+    ("tools.crop", "Recortar páginas"),
+    ("tools.crop.bottom", "Inferior"),
+    ("tools.crop.canvas_hint", "Arrastra los bordes o esquinas"),
+    ("tools.crop.desc", "Recorta márgenes o áreas personalizadas de las páginas."),
+    ("tools.crop.left", "Izquierdo"),
+    ("tools.crop.placeholder", "Vacío = todas (p. ej. 1-3)"),
+    ("tools.crop.preset", "Ajuste de márgenes"),
+    ("tools.crop.preset.custom", "Personalizado"),
+    ("tools.crop.preset.narrow", "Estrecho 18 pt"),
+    ("tools.crop.preset.normal", "Normal 36 pt"),
+    ("tools.crop.preset.wide", "Ancho 54 pt"),
+    ("tools.crop.preview", "Vista previa de recorte"),
+    ("tools.crop.preview_next", "Página siguiente"),
+    ("tools.crop.preview_prev", "Página anterior"),
+    ("tools.crop.right", "Derecho"),
+    ("tools.crop.top", "Superior"),
+    ("tools.crop.unit_pt", "pt"),
+    ("tools.crop.unit_px", "px"),
+    ("tools.delete_pages", "Eliminar páginas"),
+    ("tools.delete_pages.desc", "Elimina las páginas seleccionadas y crea un nuevo documento PDF."),
+    ("tools.drop.compress", "Suelta un PDF para comprimir"),
+    ("tools.drop.convert", "Suelta un PDF para convertir"),
+    ("tools.drop.crop", "Suelta un PDF para recortar páginas"),
+    ("tools.drop.delete", "Suelta un PDF para eliminar páginas"),
+    ("tools.drop.merge", "Suelta PDFs para añadirlos a la combinación"),
+    ("tools.drop.reorder", "Suelta un PDF para reordenar páginas"),
+    ("tools.drop.rotate", "Suelta un PDF para girar páginas"),
+    ("tools.drop.split", "Suelta un PDF para dividir"),
+    ("tools.error.busy", "Ya hay una herramienta PDF en ejecución."),
+    ("tools.error.drop_pdf", "Suelta uno o más archivos PDF."),
+    ("tools.error.format", "Elige un formato de conversión."),
+    ("tools.error.invalid_range", "El intervalo de páginas no es válido."),
+    ("tools.error.no_files", "Selecciona al menos un archivo PDF."),
+    ("tools.error.no_pages", "Indica las páginas que quieres procesar."),
+    ("tools.error.resolution", "Elige 150 o 300 DPI."),
+    ("tools.error.single_source", "Elige un único PDF de origen para esta herramienta."),
+    ("tools.error.source", "Elige primero un PDF de origen."),
+    ("tools.format", "Formato"),
+    ("tools.jpeg_quality", "Calidad JPEG"),
+    ("tools.label.pages", "Páginas (p. ej. 1-3, 5, 8-10):"),
+    ("tools.label.rotation", "Rotación:"),
+    ("tools.label.split_mode", "Modo de división:"),
+    ("tools.log.background", "Ejecutar en segundo plano"),
+    ("tools.log.cancelled", "Operación cancelada."),
+    ("tools.log.clear", "Limpiar"),
+    ("tools.log.completed", "Operación completada."),
+    ("tools.log.empty", "Sin actividad todavía."),
+    ("tools.log.failed", "La operación ha fallado."),
+    ("tools.log.stage.encoding", "Escribiendo salida"),
+    ("tools.log.stage.finalizing", "Finalizando"),
+    ("tools.log.stage.preparing", "Preparando"),
+    ("tools.log.stage.processing", "Procesando páginas"),
+    ("tools.log.stage.reading", "Leyendo origen"),
+    ("tools.log.started", "Operación iniciada."),
+    ("tools.log.title", "Registro de operaciones"),
+    ("tools.merge", "Combinar PDFs"),
+    ("tools.merge.desc", "Une varios documentos PDF en un único archivo."),
+    ("tools.merge.drag_hint", "Primera página • arrastra o usa ↑ / ↓ para reordenar"),
+    ("tools.merge.dragged_hint", "Suelta sobre una tarjeta para mover"),
+    ("tools.organizer", "Organizador visual"),
+    ("tools.organizer.desc", "Reordena, gira o elimina páginas de forma visual."),
+    ("tools.pages.clear_selection", "Limpiar"),
+    ("tools.pages.empty_hint", "vacío para todas las páginas"),
+    ("tools.pages.select_all", "Seleccionar todo"),
+    ("tools.pages.unit", "páginas"),
+    ("tools.password.incorrect", "La contraseña no es correcta. Inténtalo de nuevo."),
+    ("tools.password.required", "Este PDF está protegido con contraseña."),
+    ("tools.prompt.open_result", "Abrir en nueva pestaña"),
+    ("tools.range.delete_placeholder", "2, 4-6, 10"),
+    ("tools.range.rotate_placeholder", "Todas o p. ej. 1, 3-5"),
+    ("tools.range.split_placeholder", "1-3, 5, 8-10"),
+    ("tools.reorder", "Reordenar páginas"),
+    ("tools.reorder.hint", "Arrastra las tarjetas o usa Mover antes / después para reordenar."),
+    ("tools.reorder.move_earlier", "Mover antes"),
+    ("tools.reorder.move_later", "Mover después"),
+    ("tools.reorder.reset", "Restablecer"),
+    ("tools.reorder.sequence_label", "Orden de páginas:"),
+    ("tools.resolution", "Resolución"),
+    ("tools.rotate", "Girar páginas"),
+    ("tools.rotate.desc", "Gira las páginas 90°, 180° o 270° y guarda el resultado."),
+    ("tools.rotation.180", "180°"),
+    ("tools.rotation.180_short", "180°"),
+    ("tools.rotation.270", "90° a la izquierda"),
+    ("tools.rotation.270_short", "90° izq."),
+    ("tools.rotation.90", "90° a la derecha"),
+    ("tools.rotation.90_short", "90° der."),
+    ("tools.split", "Dividir / Extraer páginas"),
+    ("tools.split.desc", "Extrae intervalos específicos o divide cada página en archivos independientes."),
+    ("tools.split_mode.extract", "Extraer intervalo de páginas a un único archivo"),
+    ("tools.split_mode.extract_short", "Extraer intervalo"),
+    ("tools.split_mode.separate", "Dividir cada página en archivos independientes"),
+    ("tools.split_mode.separate_short", "Dividir todas"),
+    ("tools.status.failed", "La operación ha fallado."),
+    ("tools.status.success", "Operación completada correctamente."),
+    ("tools.status.working", "Procesando operación PDF…"),
+    ("tools.title", "Herramientas PDF"),
+    ("tools.toast.cancel", "Cancelar"),
+    ("tools.toast.open_result", "Abrir"),
+    ("tools.toast.running_title", "Ejecutando herramienta PDF"),
+    ("tools.tooltip", "Operaciones y herramientas PDF"),
+    ("tour.btn.done", "Listo"),
+    ("tour.btn.next", "Siguiente"),
+    ("tour.btn.prev", "Atrás"),
+    ("tour.btn.replay", "Iniciar visita guiada"),
+    ("tour.btn.skip", "Omitir visita"),
+    ("tour.step.1.desc", "Cambia entre PDFs abiertos, reordena pestañas o abre una nueva en cualquier momento desde la barra superior."),
+    ("tour.step.1.title", "Pestañas de documentos"),
+    ("tour.step.2.desc", "Abre archivos PDF desde el disco y muestra la barra lateral para explorar miniaturas, marcadores o el índice."),
+    ("tour.step.2.title", "Abrir y barra lateral"),
+    ("tour.step.3.desc", "Salta a cualquier página, ajusta el zoom o cambia entre vista Única, Doble, Libro y Pantalla completa."),
+    ("tour.step.3.title", "Navegación y zoom"),
+    ("tour.step.4.desc", "Anota páginas a mano alzada o con notas, muévete arrastrando con comodidad o inserta tu firma."),
+    ("tour.step.4.title", "Dibujar, mover y firmar"),
+    ("tour.step.5.desc", "Abre la vista previa de impresión con Ctrl+P para elegir intervalos de páginas, diseño e impresora."),
+    ("tour.step.5.title", "Impresión rápida"),
+    ("tour.step.6.desc", "Combina, divide, gira, comprime o recorta visualmente páginas PDF directamente en tu equipo."),
+    ("tour.step.6.title", "Herramientas PDF sin conexión"),
+    ("tour.step.7.desc", "Personaliza el tema, el idioma y tus preferencias aquí, o repite esta visita guiada cuando quieras."),
+    ("tour.step.7.title", "Ajustes y repetir visita"),
+    ("updates", "Actualizaciones"),
+    ("updates.action.download", "Descargar actualización"),
+    ("updates.action.install", "Instalar actualización"),
+    ("updates.action.release", "Ver versión"),
+    ("updates.check_now", "Buscar ahora"),
+    ("updates.consent.body", "¿Permitir que BarePDF busque actualizaciones en GitHub? Si lo activas, comprobará como máximo una vez cada 24 horas. Puedes cambiarlo en Ajustes."),
+    ("updates.consent.title", "Actualizaciones de BarePDF"),
+    ("updates.disabled", "Desactivado"),
+    ("updates.enabled", "Activado"),
+    ("updates.status.available", "Hay una nueva versión de BarePDF disponible."),
+    ("updates.status.checking", "Buscando actualizaciones..."),
+    ("updates.status.current", "BarePDF está actualizado."),
+    ("updates.status.downloading", "Descargando y verificando la actualización..."),
+    ("updates.status.error", "No se pudo completar la actualización."),
+    ("updates.status.installing", "Iniciando el instalador..."),
+    ("updates.status.ready", "Listo para buscar actualizaciones."),
+    ("updates.status.verified", "Actualización verificada y lista para instalar."),
+    ("view.mode", "Vista"),
+    ("view.mode.book", "Vista de libro"),
+    ("view.mode.continuous", "Continuo"),
+    ("view.mode.single", "Una página"),
+    ("view.mode.two_page", "Dos páginas"),
+    ("window.close", "Cerrar"),
+    ("window.maximize", "Maximizar"),
+    ("window.minimize", "Minimizar"),
+    ("window.restore", "Restaurar"),
+    ("zoom.actual_size", "Tamaño real"),
+    ("zoom.fit_page", "Ajustar página"),
+    ("zoom.fit_width", "Ajustar ancho"),
+    ("zoom.in", "Acercar"),
+    ("zoom.label", "Zoom"),
+    ("zoom.out", "Alejar"),
+];
+
 fn lookup_translation(table: &[(&'static str, &'static str)], key: &str) -> Option<&'static str> {
     table
         .binary_search_by_key(&key, |&(k, _)| k)
@@ -897,6 +1333,7 @@ pub fn t(lang: ResolvedLanguage, key: &str) -> &'static str {
     let table = match lang {
         ResolvedLanguage::English => ENGLISH_TRANSLATIONS,
         ResolvedLanguage::Turkish => TURKISH_TRANSLATIONS,
+        ResolvedLanguage::Spanish => SPANISH_TRANSLATIONS,
     };
 
     lookup_translation(table, key)
@@ -908,11 +1345,10 @@ pub fn t(lang: ResolvedLanguage, key: &str) -> &'static str {
 #[must_use]
 pub const fn detect_system_language_from_lcid(lang_id: u16) -> Language {
     let primary_lang = lang_id & 0x3FF; // LANGID primary language bits
-    if primary_lang == 0x1F {
-        // LANG_TURKISH
-        Language::Turkish
-    } else {
-        Language::English
+    match primary_lang {
+        0x1F => Language::Turkish, // LANG_TURKISH
+        0x0A => Language::Spanish, // LANG_SPANISH
+        _ => Language::English,
     }
 }
 
@@ -922,6 +1358,7 @@ pub fn set_system_language(language: Language) {
         Language::System => 0,
         Language::English => 1,
         Language::Turkish => 2,
+        Language::Spanish => 3,
     };
     WINDOWS_SYSTEM_LANGUAGE.store(encoded, Ordering::Release);
 }
@@ -932,6 +1369,7 @@ pub fn detect_system_language() -> ResolvedLanguage {
     {
         match WINDOWS_SYSTEM_LANGUAGE.load(Ordering::Acquire) {
             2 => ResolvedLanguage::Turkish,
+            3 => ResolvedLanguage::Spanish,
             _ => ResolvedLanguage::English,
         }
     }
@@ -973,6 +1411,7 @@ fn locale_language(locale: &str) -> Option<ResolvedLanguage> {
     }
     match primary.to_ascii_lowercase().as_str() {
         "tr" => Some(ResolvedLanguage::Turkish),
+        "es" => Some(ResolvedLanguage::Spanish),
         _ => Some(ResolvedLanguage::English),
     }
 }
@@ -991,11 +1430,45 @@ mod tests {
             TURKISH_TRANSLATIONS.windows(2).all(|w| w[0].0 < w[1].0),
             "TURKISH_TRANSLATIONS must be strictly sorted by key"
         );
+        assert!(
+            SPANISH_TRANSLATIONS.windows(2).all(|w| w[0].0 < w[1].0),
+            "SPANISH_TRANSLATIONS must be strictly sorted by key"
+        );
         assert_eq!(
             ENGLISH_TRANSLATIONS.len(),
             TURKISH_TRANSLATIONS.len(),
             "English and Turkish translation table lengths must match"
         );
+        assert_eq!(
+            ENGLISH_TRANSLATIONS.len(),
+            SPANISH_TRANSLATIONS.len(),
+            "English and Spanish translation table lengths must match"
+        );
+
+        for &(key, en_val) in ENGLISH_TRANSLATIONS {
+            let es_val = lookup_translation(SPANISH_TRANSLATIONS, key);
+            assert!(
+                es_val.is_some(),
+                "Missing Spanish translation for key: {key}"
+            );
+            let es_val = es_val.unwrap();
+            assert!(!es_val.is_empty(), "Empty Spanish translation for: {key}");
+
+            let en_placeholders: Vec<&str> = en_val
+                .match_indices('{')
+                .filter_map(|(start, _)| {
+                    en_val[start..]
+                        .find('}')
+                        .map(|end| &en_val[start..=start + end])
+                })
+                .collect();
+            for placeholder in en_placeholders {
+                assert!(
+                    es_val.contains(placeholder),
+                    "Spanish translation for '{key}' is missing placeholder '{placeholder}' from English '{en_val}'"
+                );
+            }
+        }
 
         for &(key, en_val) in ENGLISH_TRANSLATIONS {
             let tr_val = lookup_translation(TURKISH_TRANSLATIONS, key);
@@ -1106,27 +1579,44 @@ mod tests {
     }
 
     #[test]
+    fn linux_locale_with_spanish_lang_maps_to_spanish() {
+        assert_eq!(
+            detect_system_language_with(|name| (name == "LANG").then(|| "es_ES.UTF-8".to_owned())),
+            ResolvedLanguage::Spanish
+        );
+    }
+
+    #[test]
     fn test_language_metadata_and_resolution() {
         assert_eq!(Language::System.code(), "system");
         assert_eq!(Language::English.code(), "en");
         assert_eq!(Language::Turkish.code(), "tr");
+        assert_eq!(Language::Spanish.code(), "es");
         assert_eq!(Language::System.display_name(), "System Default");
         assert_eq!(Language::English.display_name(), "English");
         assert_eq!(Language::Turkish.display_name(), "Türkçe");
+        assert_eq!(Language::Spanish.display_name(), "Español");
         assert_eq!(Language::English.resolve().code(), "en");
         assert_eq!(Language::Turkish.resolve().code(), "tr");
+        assert_eq!(Language::Spanish.resolve().code(), "es");
     }
 
     #[test]
     fn detect_system_language_from_lcid_maps_turkish_and_defaults_to_english() {
         assert_eq!(detect_system_language_from_lcid(0x041F), Language::Turkish);
         assert_eq!(detect_system_language_from_lcid(0x001F), Language::Turkish);
+        assert_eq!(detect_system_language_from_lcid(0x0C0A), Language::Spanish);
+        assert_eq!(detect_system_language_from_lcid(0x000A), Language::Spanish);
         assert_eq!(detect_system_language_from_lcid(0x0409), Language::English);
         assert_eq!(detect_system_language_from_lcid(0x0407), Language::English);
         assert_eq!(detect_system_language_from_lcid(0x0000), Language::English);
         assert_eq!(
             detect_system_language_from_lcid(0x041F).resolve(),
             ResolvedLanguage::Turkish
+        );
+        assert_eq!(
+            detect_system_language_from_lcid(0x0C0A).resolve(),
+            ResolvedLanguage::Spanish
         );
         assert_eq!(
             detect_system_language_from_lcid(0x0409).resolve(),
@@ -1140,6 +1630,9 @@ mod tests {
         set_system_language(detect_system_language_from_lcid(0x041F));
         assert_eq!(Language::System.resolve(), ResolvedLanguage::Turkish);
 
+        set_system_language(detect_system_language_from_lcid(0x0C0A));
+        assert_eq!(Language::System.resolve(), ResolvedLanguage::Spanish);
+
         set_system_language(detect_system_language_from_lcid(0x0409));
         assert_eq!(Language::System.resolve(), ResolvedLanguage::English);
 
@@ -1151,6 +1644,8 @@ mod tests {
     fn test_translation_lookups() {
         assert_eq!(t(ResolvedLanguage::English, "open.file"), "Open PDF");
         assert_eq!(t(ResolvedLanguage::Turkish, "open.file"), "PDF Aç");
+        assert_eq!(t(ResolvedLanguage::Spanish, "open.file"), "Abrir PDF");
+        assert_eq!(t(ResolvedLanguage::Spanish, "presentation.exit"), "Salir (Esc)");
         assert_eq!(
             t(ResolvedLanguage::English, "sidebar.thumbnails"),
             "Thumbnails"

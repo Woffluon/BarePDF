@@ -223,55 +223,101 @@ pub fn parse_hud_action(lang: ResolvedLanguage, query: &str) -> HudAction {
         || lower.contains("fullscreen")
         || lower.contains("full screen")
         || lower.contains("tam ekran")
+        || lower.contains("pantalla completa")
         || lower.contains("f11")
     {
         HudAction::ToggleFullscreen
     } else if lower.contains("theme") || lower.contains("tema") {
-        if lower.contains("midnight") || lower.contains("gece") {
+        if lower.contains("midnight")
+            || lower.contains("gece")
+            || lower.contains("medianoche")
+        {
             HudAction::SetTheme(barepdf_core::ThemeMode::Midnight)
         } else if lower.contains("sepia") || lower.contains("sepya") {
             HudAction::SetTheme(barepdf_core::ThemeMode::Sepia)
-        } else if lower.contains("dark") || lower.contains("koyu") {
+        } else if lower.contains("dark")
+            || lower.contains("koyu")
+            || lower.contains("oscuro")
+        {
             HudAction::SetTheme(barepdf_core::ThemeMode::Dark)
-        } else if lower.contains("light") || lower.contains("açık") || lower.contains("acik") {
+        } else if lower.contains("light")
+            || lower.contains("açık")
+            || lower.contains("acik")
+            || lower.contains("claro")
+        {
             HudAction::SetTheme(barepdf_core::ThemeMode::Light)
-        } else if lower.contains("system") || lower.contains("sistem") {
+        } else if lower.contains("system")
+            || lower.contains("sistem")
+            || lower.contains("sistema")
+        {
             HudAction::SetTheme(barepdf_core::ThemeMode::System)
         } else {
             HudAction::None
         }
-    } else if lower.contains("midnight") || lower.contains("gece mavisi") {
+    } else if lower.contains("midnight")
+        || lower.contains("gece mavisi")
+        || lower.contains("medianoche")
+    {
         HudAction::SetTheme(barepdf_core::ThemeMode::Midnight)
-    } else if lower.contains("night") || lower.contains("gece") || lower.contains("dark") {
+    } else if lower.contains("night")
+        || lower.contains("gece")
+        || lower.contains("dark")
+        || lower.contains("noche")
+    {
         HudAction::SetPaperTint(2)
     } else if lower.contains("invert") || lower.contains("ters") {
         HudAction::ToggleInvertColors
     } else if lower.contains("sepia") || lower.contains("sepya") {
         HudAction::SetPaperTint(1)
-    } else if lower.contains("amber") || lower.contains("kehribar") {
+    } else if lower.contains("amber")
+        || lower.contains("kehribar")
+        || lower.contains("ámbar")
+        || lower.contains("ambar")
+    {
         HudAction::SetPaperTint(3)
     } else if lower.contains("normal") || lower.contains("orijinal") || lower.contains("original") {
         HudAction::SetPaperTint(0)
-    } else if lower.contains("print") || lower.contains("yazd") {
+    } else if lower.contains("print")
+        || lower.contains("yazd")
+        || lower.contains("imprimir")
+    {
         HudAction::RequestPrint
     } else if lower.contains("fit width")
         || lower.contains("fit to width")
         || lower.contains("geni")
+        || lower.contains("ajustar ancho")
+        || lower.contains("ajustar al ancho")
     {
         HudAction::SetZoomMode(barepdf_core::ZoomMode::FitWidth)
     } else if lower.contains("fit page")
         || lower.contains("fit entire page")
         || lower.contains("sayfa s")
         || lower.contains("tam sayfa")
+        || lower.contains("ajustar página")
+        || lower.contains("ajustar pagina")
     {
         HudAction::SetZoomMode(barepdf_core::ZoomMode::FitPage)
-    } else if lower.contains("book") || lower.contains("kitap") {
+    } else if lower.contains("book") || lower.contains("kitap") || lower.contains("libro") {
         HudAction::SetViewingMode(barepdf_core::ViewingMode::BookMode)
-    } else if lower.contains("two page") || lower.contains("çift") || lower.contains("spread") {
+    } else if lower.contains("two page")
+        || lower.contains("çift")
+        || lower.contains("spread")
+        || lower.contains("doble página")
+        || lower.contains("doble pagina")
+        || lower.contains("dos páginas")
+        || lower.contains("dos paginas")
+    {
         HudAction::SetViewingMode(barepdf_core::ViewingMode::TwoPageSpread)
-    } else if lower.contains("single page") || lower.contains("tek sayfa") {
+    } else if lower.contains("single page")
+        || lower.contains("tek sayfa")
+        || lower.contains("una página")
+        || lower.contains("una pagina")
+    {
         HudAction::SetViewingMode(barepdf_core::ViewingMode::SinglePage)
-    } else if lower.contains("continuous") || lower.contains("sürekli") {
+    } else if lower.contains("continuous")
+        || lower.contains("sürekli")
+        || lower.contains("continuo")
+    {
         HudAction::SetViewingMode(barepdf_core::ViewingMode::ContinuousVertical)
     } else {
         HudAction::None
@@ -388,11 +434,16 @@ mod tests {
 
     #[test]
     fn parse_hud_action_identifies_all_commands() {
-        for lang in [ResolvedLanguage::English, ResolvedLanguage::Turkish] {
+        for lang in [
+            ResolvedLanguage::English,
+            ResolvedLanguage::Turkish,
+            ResolvedLanguage::Spanish,
+        ] {
             assert_eq!(parse_hud_action(lang, "print"), HudAction::RequestPrint);
             assert_eq!(parse_hud_action(lang, "PRINT"), HudAction::RequestPrint);
             assert_eq!(parse_hud_action(lang, "  print  "), HudAction::RequestPrint);
             assert_eq!(parse_hud_action(lang, "yazdır"), HudAction::RequestPrint);
+            assert_eq!(parse_hud_action(lang, "imprimir"), HudAction::RequestPrint);
             assert_eq!(parse_hud_action(lang, "zen"), HudAction::ToggleFullscreen);
             assert_eq!(
                 parse_hud_action(lang, "invert"),
@@ -416,6 +467,10 @@ mod tests {
             parse_hud_action(ResolvedLanguage::Turkish, "Belgeyi Yazdır (Ctrl+P)"),
             HudAction::RequestPrint
         );
+        assert_eq!(
+            parse_hud_action(ResolvedLanguage::Spanish, "Imprimir documento (Ctrl+P)"),
+            HudAction::RequestPrint
+        );
     }
 
     #[test]
@@ -426,6 +481,11 @@ mod tests {
                 ResolvedLanguage::Turkish,
                 "Yazdırma önizlemesini aç",
                 "önizleme",
+            ),
+            (
+                ResolvedLanguage::Spanish,
+                "Abrir vista previa de impresión",
+                "vista previa",
             ),
         ] {
             let items = filter_hud_commands(lang, "");
@@ -543,6 +603,22 @@ mod tests {
                 parse_hud_action(ResolvedLanguage::Turkish, query),
                 expected,
                 "TR mismatch for '{query}'"
+            );
+        }
+
+        for (query, expected) in [
+            ("tema sistema", HudAction::SetTheme(ThemeMode::System)),
+            ("tema claro", HudAction::SetTheme(ThemeMode::Light)),
+            ("tema oscuro", HudAction::SetTheme(ThemeMode::Dark)),
+            ("tema sepia", HudAction::SetTheme(ThemeMode::Sepia)),
+            ("medianoche", HudAction::SetTheme(ThemeMode::Midnight)),
+            ("noche", HudAction::SetPaperTint(2)),
+            ("ámbar", HudAction::SetPaperTint(3)),
+        ] {
+            assert_eq!(
+                parse_hud_action(ResolvedLanguage::Spanish, query),
+                expected,
+                "ES mismatch for '{query}'"
             );
         }
 

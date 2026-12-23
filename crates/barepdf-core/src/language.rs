@@ -6,6 +6,7 @@ pub enum Language {
     System,
     English,
     Turkish,
+    Spanish,
 }
 
 impl Language {
@@ -15,6 +16,7 @@ impl Language {
             Self::System => "system",
             Self::English => "en",
             Self::Turkish => "tr",
+            Self::Spanish => "es",
         }
     }
 
@@ -24,6 +26,7 @@ impl Language {
             Self::System => "System Default",
             Self::English => "English",
             Self::Turkish => "Türkçe",
+            Self::Spanish => "Español",
         }
     }
 }
@@ -32,6 +35,7 @@ impl Language {
 pub enum ResolvedLanguage {
     English,
     Turkish,
+    Spanish,
 }
 
 impl ResolvedLanguage {
@@ -40,6 +44,7 @@ impl ResolvedLanguage {
         match self {
             Self::English => "en",
             Self::Turkish => "tr",
+            Self::Spanish => "es",
         }
     }
 }
@@ -54,16 +59,24 @@ mod tests {
         assert_eq!(Language::System.code(), "system");
         assert_eq!(Language::English.code(), "en");
         assert_eq!(Language::Turkish.code(), "tr");
+        assert_eq!(Language::Spanish.code(), "es");
         assert_eq!(Language::System.display_name(), "System Default");
         assert_eq!(Language::English.display_name(), "English");
         assert_eq!(Language::Turkish.display_name(), "Türkçe");
+        assert_eq!(Language::Spanish.display_name(), "Español");
         assert_eq!(ResolvedLanguage::English.code(), "en");
         assert_eq!(ResolvedLanguage::Turkish.code(), "tr");
+        assert_eq!(ResolvedLanguage::Spanish.code(), "es");
     }
 
     #[test]
     fn language_serde_round_trips() {
-        for lang in [Language::System, Language::English, Language::Turkish] {
+        for lang in [
+            Language::System,
+            Language::English,
+            Language::Turkish,
+            Language::Spanish,
+        ] {
             let json = serde_json::to_string(&lang).expect("serialize language");
             let parsed: Language = serde_json::from_str(&json).expect("deserialize language");
             assert_eq!(parsed, lang);

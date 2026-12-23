@@ -75,6 +75,7 @@ export component PreferencesDialog inherits Rectangle {
                 TextButton { text: "System"; active: root.current-language == 0; clicked => { root.change-language(0); } }
                 TextButton { text: "English"; active: root.current-language == 1; clicked => { root.change-language(1); } }
                 TextButton { text: "Türkçe"; active: root.current-language == 2; clicked => { root.change-language(2); } }
+                TextButton { text: "Español"; active: root.current-language == 3; clicked => { root.change-language(3); } }
             }
         }
 

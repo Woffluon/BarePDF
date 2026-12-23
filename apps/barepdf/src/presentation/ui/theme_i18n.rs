@@ -146,6 +146,7 @@ pub(super) const fn language_index(language: Language) -> i32 {
         Language::System => 0,
         Language::English => 1,
         Language::Turkish => 2,
+        Language::Spanish => 3,
     }
 }
 
@@ -338,6 +339,8 @@ pub(crate) fn update_ui_strings(window: &AppWindow, language: ResolvedLanguage) 
     set_text!(set_text_settings_system, "settings.theme.system");
     set_text!(set_text_settings_english, "language.english");
     set_text!(set_text_settings_turkish, "language.turkish");
+    set_text!(set_text_settings_spanish, "language.spanish");
+    set_text!(set_text_exit_presentation, "presentation.exit");
     set_text!(set_text_settings_light, "settings.theme.light");
     set_text!(set_text_settings_dark, "settings.theme.dark");
     set_text!(set_text_settings_sepia, "settings.theme.sepia");
