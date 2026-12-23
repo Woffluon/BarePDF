@@ -114,14 +114,15 @@ impl PdfiumDocumentOwned {
                     }
                 },
             )?;
-        let target_width = i32::try_from(target_width).map_err(|_| PdfError::RenderingFailed {
-            page_index: page_index.get(),
-            reason: "target width exceeds PDFium's supported range".into(),
-        })?;
-        let target_height =
-            i32::try_from(target_height).map_err(|_| PdfError::RenderingFailed {
+        let target_width =
+            i32::try_from(target_width).map_err(|err| PdfError::RenderingFailed {
                 page_index: page_index.get(),
-                reason: "target height exceeds PDFium's supported range".into(),
+                reason: format!("target width exceeds PDFium's supported range: {err}"),
+            })?;
+        let target_height =
+            i32::try_from(target_height).map_err(|err| PdfError::RenderingFailed {
+                page_index: page_index.get(),
+                reason: format!("target height exceeds PDFium's supported range: {err}"),
             })?;
         let p_idx = to_pdfium_index(page_index)?;
         let pdfium_rotation = match rotation {
@@ -157,13 +158,13 @@ impl PdfiumDocumentOwned {
                 }
             })?;
 
-            let w = u32::try_from(bitmap.width()).map_err(|_| PdfError::RenderingFailed {
+            let w = u32::try_from(bitmap.width()).map_err(|err| PdfError::RenderingFailed {
                 page_index: page_index.get(),
-                reason: "PDFium returned a negative bitmap width".into(),
+                reason: format!("PDFium returned a negative bitmap width: {err}"),
             })?;
-            let h = u32::try_from(bitmap.height()).map_err(|_| PdfError::RenderingFailed {
+            let h = u32::try_from(bitmap.height()).map_err(|err| PdfError::RenderingFailed {
                 page_index: page_index.get(),
-                reason: "PDFium returned a negative bitmap height".into(),
+                reason: format!("PDFium returned a negative bitmap height: {err}"),
             })?;
             let pixels = bitmap.as_rgba_bytes();
             (w, h, pixels)
@@ -179,7 +180,7 @@ impl PdfiumDocumentOwned {
     ///
     /// # Errors
     ///
-    /// Returns `PdfError` if serialization fails within PDFium.
+    /// Returns `PdfError` if serialization fails within `PDFium`.
     pub fn save_to_bytes(&self) -> Result<Vec<u8>, PdfError> {
         let _ffi_guard = acquire_pdfium_ffi(FfiPriority::Interactive);
         self.doc()?
@@ -228,7 +229,7 @@ impl PdfBackend for PdfiumEngine {
         password: Option<&str>,
     ) -> Result<Box<dyn CorePdfDocument>, PdfError> {
         let mut ffi_password = ZeroizingFfiPassword::new(password)?;
-        let _ffi_guard = acquire_pdfium_ffi(FfiPriority::Interactive);
+        let ffi_guard = acquire_pdfium_ffi(FfiPriority::Interactive);
         let load_result = self.pdfium.load_pdf_from_file(
             path,
             ffi_password.as_ref().map(ZeroizingFfiPassword::expose),
@@ -238,7 +239,7 @@ impl PdfBackend for PdfiumEngine {
         }
         let doc = load_result.map_err(|error| map_load_error(error, password.is_some()))?;
         let _ = validate_loaded_page_count(doc.pages().len())?;
-        drop(_ffi_guard);
+        drop(ffi_guard);
         Ok(Box::new(PdfiumDocumentOwned { doc: Some(doc) }))
     }
 
@@ -248,7 +249,7 @@ impl PdfBackend for PdfiumEngine {
         password: Option<&str>,
     ) -> Result<Box<dyn CorePdfDocument>, PdfError> {
         let mut ffi_password = ZeroizingFfiPassword::new(password)?;
-        let _ffi_guard = acquire_pdfium_ffi(FfiPriority::Interactive);
+        let ffi_guard = acquire_pdfium_ffi(FfiPriority::Interactive);
         let load_result = self.pdfium.load_pdf_from_byte_vec(
             bytes,
             ffi_password.as_ref().map(ZeroizingFfiPassword::expose),
@@ -258,7 +259,7 @@ impl PdfBackend for PdfiumEngine {
         }
         let doc = load_result.map_err(|error| map_load_error(error, password.is_some()))?;
         let _ = validate_loaded_page_count(doc.pages().len())?;
-        drop(_ffi_guard);
+        drop(ffi_guard);
         Ok(Box::new(PdfiumDocumentOwned { doc: Some(doc) }))
     }
 }
@@ -382,121 +383,14 @@ impl CorePdfDocument for PdfiumDocumentOwned {
         &self,
         page_index: PageIndex,
     ) -> Result<barepdf_core::PageTextGeometry, PdfError> {
-        let p_idx = to_pdfium_index(page_index)?;
-        let _ffi_guard = acquire_pdfium_ffi(FfiPriority::Interactive);
-        let pages = self.doc()?.pages();
-        let page = pages
-            .get(p_idx)
-            .map_err(|e| PdfError::TextExtractionFailed {
-                page_index: page_index.get(),
-                reason: e.to_string(),
-            })?;
+        self.get_page_text_geometry_with_priority(page_index, FfiPriority::Interactive)
+    }
 
-        let text_page = page.text().map_err(|e| PdfError::TextExtractionFailed {
-            page_index: page_index.get(),
-            reason: e.to_string(),
-        })?;
-
-        let chars = text_page.chars();
-        validate_glyph_count(page_index, chars.len())?;
-        let mut glyphs = Vec::new();
-        glyphs
-            .try_reserve_exact(chars.len())
-            .map_err(|_| PdfError::TextExtractionFailed {
-                page_index: page_index.get(),
-                reason: "could not allocate page text geometry".into(),
-            })?;
-        for char_info in chars.iter() {
-            let ch = char_info.unicode_char().unwrap_or(' ');
-            if let Ok(rect) = char_info.loose_bounds() {
-                let x1 = rect.left().value.min(rect.right().value);
-                let x2 = rect.left().value.max(rect.right().value);
-                let y1 = rect.bottom().value.min(rect.top().value);
-                let y2 = rect.bottom().value.max(rect.top().value);
-                glyphs.push(barepdf_core::GlyphRect {
-                    x: x1,
-                    y: y1,
-                    width: (x2 - x1).max(0.0),
-                    height: (y2 - y1).max(0.0),
-                    ch,
-                });
-            } else {
-                glyphs.push(barepdf_core::GlyphRect {
-                    x: 0.0,
-                    y: 0.0,
-                    width: 0.0,
-                    height: 0.0,
-                    ch,
-                });
-            }
-        }
-
-        let page_links = page.links();
-        let link_reserve = page_links.len().min(MAX_LINKS_PER_PAGE);
-        let mut links = Vec::new();
-        links.try_reserve(link_reserve).map_err(|_| {
-            PdfError::OutOfMemoryBudget(
-                link_reserve.saturating_mul(std::mem::size_of::<barepdf_core::PageLink>()),
-            )
-        })?;
-        if page_links.len() > MAX_LINKS_PER_PAGE {
-            tracing::warn!(
-                page_index = page_index.as_u32(),
-                total_links = page_links.len(),
-                limit = MAX_LINKS_PER_PAGE,
-                "Truncating page links to safety limit"
-            );
-        }
-        for link in page_links.iter().take(MAX_LINKS_PER_PAGE) {
-            let Ok(rect) = link.rect() else {
-                continue;
-            };
-            let x1 = rect.left().value.min(rect.right().value);
-            let x2 = rect.left().value.max(rect.right().value);
-            let y1 = rect.bottom().value.min(rect.top().value);
-            let y2 = rect.bottom().value.max(rect.top().value);
-
-            let mut target = None;
-            if let Some(action) = link.action() {
-                if let Some(uri_action) = action.as_uri_action() {
-                    if let Ok(uri) = uri_action.uri() {
-                        target = Some(barepdf_core::LinkTarget::Url(uri));
-                    }
-                } else if let Some(local) = action.as_local_destination_action() {
-                    if let Ok(dest) = local.destination() {
-                        if let Ok(idx) = dest.page_index() {
-                            if let Some(page) = bounded_link_page_index(idx) {
-                                target = Some(barepdf_core::LinkTarget::Page(page));
-                            }
-                        }
-                    }
-                }
-            }
-            if target.is_none() {
-                if let Some(dest) = link.destination() {
-                    if let Ok(idx) = dest.page_index() {
-                        if let Some(page) = bounded_link_page_index(idx) {
-                            target = Some(barepdf_core::LinkTarget::Page(page));
-                        }
-                    }
-                }
-            }
-            if let Some(target) = target {
-                links.push(barepdf_core::PageLink {
-                    x: x1,
-                    y: y1,
-                    width: (x2 - x1).max(0.0),
-                    height: (y2 - y1).max(0.0),
-                    target,
-                });
-            }
-        }
-
-        Ok(barepdf_core::PageTextGeometry {
-            page_index,
-            glyphs,
-            links,
-        })
+    fn get_page_text_geometry_background(
+        &self,
+        page_index: PageIndex,
+    ) -> Result<barepdf_core::PageTextGeometry, PdfError> {
+        self.get_page_text_geometry_with_priority(page_index, FfiPriority::Background)
     }
 
     fn get_outline(&self) -> Result<Vec<OutlineNode>, PdfError> {
@@ -526,7 +420,8 @@ impl CorePdfDocument for PdfiumDocumentOwned {
         let total_annots = annots.len();
         let reserve_len = total_annots.min(MAX_ANNOTATIONS_PER_PAGE);
         let mut records = Vec::new();
-        records.try_reserve(reserve_len).map_err(|_| {
+        records.try_reserve(reserve_len).map_err(|err| {
+            tracing::warn!(error = %err, reserve_len, "Failed to reserve AnnotationRecord storage");
             PdfError::OutOfMemoryBudget(
                 reserve_len.saturating_mul(std::mem::size_of::<AnnotationRecord>()),
             )
@@ -607,18 +502,21 @@ impl CorePdfDocument for PdfiumDocumentOwned {
                     continue;
                 }
             };
-            let raw_page_idx = u32::try_from(page_idx).map_err(|_| {
-                PdfError::InvalidPdfReason("Page index exceeds supported document range".into())
+            let raw_page_idx = u32::try_from(page_idx).map_err(|err| {
+                PdfError::InvalidPdfReason(format!(
+                    "Page index exceeds supported document range: {err}"
+                ))
             })?;
-            let core_page_index = PageIndex::try_from_raw(raw_page_idx).map_err(|_| {
-                PdfError::InvalidPdfReason(
-                    "Page index exceeds supported document page limit".into(),
-                )
+            let core_page_index = PageIndex::try_from_raw(raw_page_idx).map_err(|err| {
+                PdfError::InvalidPdfReason(format!(
+                    "Page index exceeds supported document page limit: {err}"
+                ))
             })?;
             let annotations = page.annotations();
             let remaining = MAX_FORM_FIELDS_PER_DOCUMENT.saturating_sub(records.len());
             let page_reserve = annotations.len().min(remaining).min(256);
-            records.try_reserve(page_reserve).map_err(|_| {
+            records.try_reserve(page_reserve).map_err(|err| {
+                tracing::warn!(error = %err, page_reserve, "Failed to reserve FormFieldRecord storage");
                 PdfError::OutOfMemoryBudget(
                     page_reserve.saturating_mul(std::mem::size_of::<FormFieldRecord>()),
                 )
@@ -642,108 +540,11 @@ impl CorePdfDocument for PdfiumDocumentOwned {
                     break 'pages;
                 }
 
-                let bounds = extract_crop_rect(&annot, core_page_index);
-
-                let record = if let Some(field) = form_field_opt {
-                    let name = validated_field_string("name", field.name().unwrap_or_default())?;
-                    let is_read_only = field.is_read_only();
-                    let (field_type, value, options) = match field.field_type() {
-                        PdfFormFieldType::Text => {
-                            let val = validated_optional_field_value(
-                                field.as_text_field().and_then(|t| t.value()),
-                            )?;
-                            (FormFieldType::Text, val, Vec::new())
-                        }
-                        PdfFormFieldType::Checkbox => {
-                            let val = field.as_checkbox_field().map(|cb| {
-                                if cb.is_checked().unwrap_or(false) {
-                                    "true".to_string()
-                                } else {
-                                    "false".to_string()
-                                }
-                            });
-                            (FormFieldType::Checkbox, val, Vec::new())
-                        }
-                        PdfFormFieldType::RadioButton => {
-                            let val = if let Some(rb) = field.as_radio_button_field() {
-                                if rb.is_checked().unwrap_or(false) {
-                                    let group_val =
-                                        validated_optional_field_value(rb.group_value())?;
-                                    Some(group_val.unwrap_or_else(|| "true".to_string()))
-                                } else {
-                                    Some("false".to_string())
-                                }
-                            } else {
-                                None
-                            };
-                            (FormFieldType::RadioButton, val, Vec::new())
-                        }
-                        PdfFormFieldType::ComboBox => {
-                            let combo = field.as_combo_box_field();
-                            let val =
-                                validated_optional_field_value(combo.and_then(|cb| cb.value()))?;
-                            let opts = combo
-                                .map(|cb| {
-                                    cb.options()
-                                        .iter()
-                                        .filter_map(|opt| opt.label().cloned())
-                                        .collect::<Vec<_>>()
-                                })
-                                .unwrap_or_default();
-                            (FormFieldType::ComboBox, val, opts)
-                        }
-                        PdfFormFieldType::ListBox => {
-                            let list = field.as_list_box_field();
-                            let val =
-                                validated_optional_field_value(list.and_then(|lb| lb.value()))?;
-                            let opts = list
-                                .map(|lb| {
-                                    lb.options()
-                                        .iter()
-                                        .filter_map(|opt| opt.label().cloned())
-                                        .collect::<Vec<_>>()
-                                })
-                                .unwrap_or_default();
-                            (FormFieldType::ListBox, val, opts)
-                        }
-                        PdfFormFieldType::Signature => (FormFieldType::Signature, None, Vec::new()),
-                        PdfFormFieldType::PushButton => (
-                            FormFieldType::Unknown("PushButton".to_string()),
-                            None,
-                            Vec::new(),
-                        ),
-                        PdfFormFieldType::Unknown => (
-                            FormFieldType::Unknown("Unknown".to_string()),
-                            None,
-                            Vec::new(),
-                        ),
-                    };
-
-                    FormFieldRecord {
-                        name,
-                        field_type,
-                        page_index: core_page_index,
-                        bounds,
-                        value,
-                        is_read_only,
-                        options,
-                    }
-                } else {
-                    let name = validated_field_string("name", annot.name().unwrap_or_default())?;
-                    let raw_type = format!("{:?}", annot.annotation_type());
-                    FormFieldRecord {
-                        name,
-                        field_type: FormFieldType::Unknown(raw_type),
-                        page_index: core_page_index,
-                        bounds,
-                        value: None,
-                        is_read_only: false,
-                        options: Vec::new(),
-                    }
-                };
+                let record = extract_form_field_record(&annot, form_field_opt, core_page_index)?;
 
                 if records.len() == records.capacity() {
-                    records.try_reserve(1).map_err(|_| {
+                    records.try_reserve(1).map_err(|err| {
+                        tracing::warn!(error = %err, "Failed to grow FormFieldRecord storage");
                         PdfError::OutOfMemoryBudget(std::mem::size_of::<FormFieldRecord>())
                     })?;
                 }
@@ -772,15 +573,14 @@ impl CorePdfDocument for PdfiumDocumentOwned {
             };
 
             let annotations = page.annotations();
-            let annot_count = annotations.len();
+            let annot_count = annotations.len().min(MAX_ANNOTATIONS_PER_PAGE);
 
             for annot_idx in 0..annot_count {
-                let mut annot = match annotations.get(annot_idx) {
-                    Ok(a) => a,
-                    Err(_) => continue,
+                let Ok(mut annot) = annotations.get(annot_idx) else {
+                    continue;
                 };
 
-                let Some(mut field) = annot.as_form_field_mut() else {
+                let Some(field) = annot.as_form_field_mut() else {
                     continue;
                 };
 
@@ -792,7 +592,7 @@ impl CorePdfDocument for PdfiumDocumentOwned {
                         )));
                     }
 
-                    match &mut field {
+                    match field {
                         PdfFormField::Text(text_field) => {
                             text_field
                                 .set_value(value)
@@ -849,9 +649,247 @@ impl CorePdfDocument for PdfiumDocumentOwned {
     }
 }
 
+impl PdfiumDocumentOwned {
+    fn get_page_text_geometry_with_priority(
+        &self,
+        page_index: PageIndex,
+        priority: FfiPriority,
+    ) -> Result<barepdf_core::PageTextGeometry, PdfError> {
+        let p_idx = to_pdfium_index(page_index)?;
+        let _ffi_guard = acquire_pdfium_ffi(priority);
+        let pages = self.doc()?.pages();
+        let page = pages
+            .get(p_idx)
+            .map_err(|e| PdfError::TextExtractionFailed {
+                page_index: page_index.get(),
+                reason: e.to_string(),
+            })?;
+
+        let text_page = page.text().map_err(|e| PdfError::TextExtractionFailed {
+            page_index: page_index.get(),
+            reason: e.to_string(),
+        })?;
+
+        let chars = text_page.chars();
+        validate_glyph_count(page_index, chars.len())?;
+        let mut glyphs = Vec::new();
+        glyphs
+            .try_reserve_exact(chars.len())
+            .map_err(|err| PdfError::TextExtractionFailed {
+                page_index: page_index.get(),
+                reason: format!("could not allocate page text geometry: {err}"),
+            })?;
+        for char_info in chars.iter() {
+            let ch = char_info.unicode_char().unwrap_or(' ');
+            if let Ok(rect) = char_info.loose_bounds() {
+                let x1 = rect.left().value.min(rect.right().value);
+                let x2 = rect.left().value.max(rect.right().value);
+                let y1 = rect.bottom().value.min(rect.top().value);
+                let y2 = rect.bottom().value.max(rect.top().value);
+                glyphs.push(barepdf_core::GlyphRect {
+                    x: x1,
+                    y: y1,
+                    width: (x2 - x1).max(0.0),
+                    height: (y2 - y1).max(0.0),
+                    ch,
+                });
+            } else {
+                glyphs.push(barepdf_core::GlyphRect {
+                    x: 0.0,
+                    y: 0.0,
+                    width: 0.0,
+                    height: 0.0,
+                    ch,
+                });
+            }
+        }
+
+        let links = extract_page_links(&page, page_index)?;
+
+        Ok(barepdf_core::PageTextGeometry {
+            page_index,
+            glyphs,
+            links,
+        })
+    }
+}
+
+fn extract_page_links(
+    page: &pdfium_render::prelude::PdfPage<'_>,
+    page_index: PageIndex,
+) -> Result<Vec<barepdf_core::PageLink>, PdfError> {
+    let page_links = page.links();
+    let link_reserve = page_links.len().min(MAX_LINKS_PER_PAGE);
+    let mut links = Vec::new();
+    links.try_reserve(link_reserve).map_err(|err| {
+        tracing::warn!(error = %err, link_reserve, "Failed to reserve PageLink storage");
+        PdfError::OutOfMemoryBudget(
+            link_reserve.saturating_mul(std::mem::size_of::<barepdf_core::PageLink>()),
+        )
+    })?;
+    if page_links.len() > MAX_LINKS_PER_PAGE {
+        tracing::warn!(
+            page_index = page_index.as_u32(),
+            total_links = page_links.len(),
+            limit = MAX_LINKS_PER_PAGE,
+            "Truncating page links to safety limit"
+        );
+    }
+    for link in page_links.iter().take(MAX_LINKS_PER_PAGE) {
+        let Ok(rect) = link.rect() else {
+            continue;
+        };
+        let x1 = rect.left().value.min(rect.right().value);
+        let x2 = rect.left().value.max(rect.right().value);
+        let y1 = rect.bottom().value.min(rect.top().value);
+        let y2 = rect.bottom().value.max(rect.top().value);
+
+        let mut target = None;
+        if let Some(action) = link.action() {
+            if let Some(uri_action) = action.as_uri_action() {
+                if let Ok(uri) = uri_action.uri() {
+                    target = Some(barepdf_core::LinkTarget::Url(uri));
+                }
+            } else if let Some(local) = action.as_local_destination_action() {
+                if let Ok(dest) = local.destination() {
+                    if let Ok(idx) = dest.page_index() {
+                        if let Some(page) = bounded_link_page_index(idx) {
+                            target = Some(barepdf_core::LinkTarget::Page(page));
+                        }
+                    }
+                }
+            }
+        }
+        if target.is_none() {
+            if let Some(dest) = link.destination() {
+                if let Ok(idx) = dest.page_index() {
+                    if let Some(page) = bounded_link_page_index(idx) {
+                        target = Some(barepdf_core::LinkTarget::Page(page));
+                    }
+                }
+            }
+        }
+        if let Some(target) = target {
+            links.push(barepdf_core::PageLink {
+                x: x1,
+                y: y1,
+                width: (x2 - x1).max(0.0),
+                height: (y2 - y1).max(0.0),
+                target,
+            });
+        }
+    }
+    Ok(links)
+}
+
+fn extract_form_field_record(
+    annot: &PdfPageAnnotation<'_>,
+    form_field_opt: Option<&PdfFormField<'_>>,
+    core_page_index: PageIndex,
+) -> Result<FormFieldRecord, PdfError> {
+    let bounds = extract_crop_rect(annot, core_page_index);
+    let Some(field) = form_field_opt else {
+        let name = validated_field_string("name", annot.name().unwrap_or_default())?;
+        let raw_type = format!("{:?}", annot.annotation_type());
+        return Ok(FormFieldRecord {
+            name,
+            field_type: FormFieldType::Unknown(raw_type),
+            page_index: core_page_index,
+            bounds,
+            value: None,
+            is_read_only: false,
+            options: Vec::new(),
+        });
+    };
+
+    let name = validated_field_string("name", field.name().unwrap_or_default())?;
+    let is_read_only = field.is_read_only();
+    let (field_type, value, options) = match field.field_type() {
+        PdfFormFieldType::Text => {
+            let val = validated_optional_field_value(
+                field
+                    .as_text_field()
+                    .and_then(pdfium_render::prelude::PdfFormTextField::value),
+            )?;
+            (FormFieldType::Text, val, Vec::new())
+        }
+        PdfFormFieldType::Checkbox => {
+            let val = field.as_checkbox_field().map(|cb| {
+                if cb.is_checked().unwrap_or(false) {
+                    "true".to_string()
+                } else {
+                    "false".to_string()
+                }
+            });
+            (FormFieldType::Checkbox, val, Vec::new())
+        }
+        PdfFormFieldType::RadioButton => {
+            let val = if let Some(rb) = field.as_radio_button_field() {
+                if rb.is_checked().unwrap_or(false) {
+                    let group_val = validated_optional_field_value(rb.group_value())?;
+                    Some(group_val.unwrap_or_else(|| "true".to_string()))
+                } else {
+                    Some("false".to_string())
+                }
+            } else {
+                None
+            };
+            (FormFieldType::RadioButton, val, Vec::new())
+        }
+        PdfFormFieldType::ComboBox => {
+            let combo = field.as_combo_box_field();
+            let val = validated_optional_field_value(
+                combo.and_then(pdfium_render::prelude::PdfFormComboBoxField::value),
+            )?;
+            let opts = combo.map_or_else(Vec::new, |cb| {
+                cb.options()
+                    .iter()
+                    .filter_map(|opt| opt.label().cloned())
+                    .collect()
+            });
+            (FormFieldType::ComboBox, val, opts)
+        }
+        PdfFormFieldType::ListBox => {
+            let list = field.as_list_box_field();
+            let val = validated_optional_field_value(
+                list.and_then(pdfium_render::prelude::PdfFormListBoxField::value),
+            )?;
+            let opts = list.map_or_else(Vec::new, |lb| {
+                lb.options()
+                    .iter()
+                    .filter_map(|opt| opt.label().cloned())
+                    .collect()
+            });
+            (FormFieldType::ListBox, val, opts)
+        }
+        PdfFormFieldType::Signature => (FormFieldType::Signature, None, Vec::new()),
+        PdfFormFieldType::PushButton => (
+            FormFieldType::Unknown("PushButton".to_string()),
+            None,
+            Vec::new(),
+        ),
+        PdfFormFieldType::Unknown => (
+            FormFieldType::Unknown("Unknown".to_string()),
+            None,
+            Vec::new(),
+        ),
+    };
+
+    Ok(FormFieldRecord {
+        name,
+        field_type,
+        page_index: core_page_index,
+        bounds,
+        value,
+        is_read_only,
+        options,
+    })
+}
+
 fn validate_loaded_page_count(raw_len: PdfPageIndex) -> Result<PageCount, PdfError> {
-    let count = u32::try_from(raw_len)
-        .map_err(|_| PdfError::InvalidPdfReason("PDF page count exceeds supported range".into()))?;
+    let count = u32::try_from(raw_len).map_err(|err| {
+        PdfError::InvalidPdfReason(format!("PDF page count exceeds supported range: {err}"))
+    })?;
     let page_count = PageCount::new(count)
         .ok_or_else(|| PdfError::InvalidPdfReason("PDF contains no pages".into()))?;
     barepdf_core::validate_document_page_count(page_count)
@@ -914,8 +952,10 @@ fn to_pdfium_index(index: PageIndex) -> Result<i32, PdfError> {
             "Page index exceeds supported document page limit".into(),
         ));
     }
-    i32::try_from(index.get()).map_err(|_| {
-        PdfError::InvalidPdfReason("Page index exceeds PDFium's supported range".into())
+    i32::try_from(index.get()).map_err(|err| {
+        PdfError::InvalidPdfReason(format!(
+            "Page index exceeds PDFium's supported range: {err}"
+        ))
     })
 }
 
@@ -1110,7 +1150,8 @@ fn extract_quads_from_annotation(
     let total_points = points.len();
     let reserve_len = total_points.min(MAX_ANNOTATION_QUADS);
     let mut quads = Vec::new();
-    quads.try_reserve(reserve_len).map_err(|_| {
+    quads.try_reserve(reserve_len).map_err(|err| {
+        tracing::warn!(error = %err, reserve_len, "Failed to reserve HighlightQuad storage");
         PdfError::OutOfMemoryBudget(
             reserve_len.saturating_mul(std::mem::size_of::<HighlightQuad>()),
         )
@@ -1136,9 +1177,10 @@ fn extract_quads_from_annotation(
 
     if quads.is_empty() {
         if let Ok(bounds) = annot.bounds() {
-            quads
-                .try_reserve(1)
-                .map_err(|_| PdfError::OutOfMemoryBudget(std::mem::size_of::<HighlightQuad>()))?;
+            quads.try_reserve(1).map_err(|err| {
+                tracing::warn!(error = %err, "Failed to reserve fallback HighlightQuad storage");
+                PdfError::OutOfMemoryBudget(std::mem::size_of::<HighlightQuad>())
+            })?;
             let left = bounds.left().value.min(bounds.right().value);
             let right = bounds.left().value.max(bounds.right().value);
             let bottom = bounds.bottom().value.min(bounds.top().value);
@@ -1327,7 +1369,7 @@ mod tests {
         assert_eq!(ffi_password.expose(), "top-secret-pass");
         assert_eq!(ffi_password.bytes_for_test(), b"top-secret-pass");
         ffi_password.clear();
-        assert!(ffi_password.bytes_for_test().is_empty());
+        assert_eq!(ffi_password.bytes_for_test(), &[] as &[u8]);
         assert_eq!(ffi_password.expose(), "");
     }
 

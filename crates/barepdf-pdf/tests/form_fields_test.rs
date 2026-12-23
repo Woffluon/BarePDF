@@ -154,7 +154,7 @@ fn test_fake_document_form_fields_reading_and_updating() {
 
     // Save to bytes
     let saved = doc.save_to_bytes().expect("saves to bytes");
-    assert!(!saved.is_empty());
+    assert_ne!(saved, [] as [u8; 0]);
 }
 
 fn create_acroform_pdf_bytes() -> Vec<u8> {
@@ -335,7 +335,7 @@ fn test_form_field_record_with_options_builder() {
         Some("TR".into()),
         false,
     );
-    assert!(record.options.is_empty());
+    assert_eq!(record.options, [] as [String; 0]);
 
     let with_opts = record.with_options(vec!["TR".into(), "US".into()]);
     assert_eq!(with_opts.options, vec!["TR", "US"]);

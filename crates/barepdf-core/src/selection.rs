@@ -9,6 +9,15 @@ pub fn hit_test_link(
     norm_x: f32,
     norm_y: f32,
 ) -> Option<&LinkTarget> {
+    if !norm_x.is_finite()
+        || !norm_y.is_finite()
+        || !page_width_pts.is_finite()
+        || !page_height_pts.is_finite()
+        || page_width_pts <= 0.0
+        || page_height_pts <= 0.0
+    {
+        return None;
+    }
     let pdf_x = norm_x * page_width_pts;
     let pdf_y = (1.0 - norm_y) * page_height_pts;
     geometry
@@ -86,17 +95,25 @@ impl SelectionEngine {
 
         let mut start = target;
         while start > 0 {
-            let ch = geom.glyphs[start as usize - 1].ch;
-            if !is_word_char(ch) {
+            let Some(prev) = start
+                .checked_sub(1)
+                .and_then(|idx| usize::try_from(idx).ok())
+                .and_then(|idx| geom.glyphs.get(idx))
+            else {
+                break;
+            };
+            if !is_word_char(prev.ch) {
                 break;
             }
             start -= 1;
         }
 
         let mut end = target;
-        while (end as usize) < geom.glyphs.len() {
-            let ch = geom.glyphs[end as usize].ch;
-            if !is_word_char(ch) {
+        while let Some(curr) = usize::try_from(end)
+            .ok()
+            .and_then(|idx| geom.glyphs.get(idx))
+        {
+            if !is_word_char(curr.ch) {
                 break;
             }
             end += 1;
@@ -119,13 +136,25 @@ impl SelectionEngine {
 
         let last = u32::try_from(geom.glyphs.len() - 1).unwrap_or(u32::MAX);
         let target = char_index.min(last);
-        let target_glyph = &geom.glyphs[target as usize];
+        let Some(target_glyph) = usize::try_from(target)
+            .ok()
+            .and_then(|idx| geom.glyphs.get(idx))
+        else {
+            let pos = TextPosition::new(page, 0);
+            return TextSelection::new(pos, pos);
+        };
         let line_y = target_glyph.y;
         let line_h = target_glyph.height.max(1.0);
 
         let mut start = target;
         while start > 0 {
-            let prev = &geom.glyphs[start as usize - 1];
+            let Some(prev) = start
+                .checked_sub(1)
+                .and_then(|idx| usize::try_from(idx).ok())
+                .and_then(|idx| geom.glyphs.get(idx))
+            else {
+                break;
+            };
             if (prev.y - line_y).abs() > line_h * 0.8 || prev.ch == '\n' || prev.ch == '\r' {
                 break;
             }
@@ -133,8 +162,10 @@ impl SelectionEngine {
         }
 
         let mut end = target;
-        while (end as usize) < geom.glyphs.len() {
-            let curr = &geom.glyphs[end as usize];
+        while let Some(curr) = usize::try_from(end)
+            .ok()
+            .and_then(|idx| geom.glyphs.get(idx))
+        {
             if (curr.y - line_y).abs() > line_h * 0.8 || curr.ch == '\n' || curr.ch == '\r' {
                 break;
             }

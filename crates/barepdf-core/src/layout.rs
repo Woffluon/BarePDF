@@ -99,25 +99,33 @@ pub fn compute_target_dimensions(
     zoom_mode: ZoomMode,
     dpi_scale: f32,
 ) -> RenderDimensions {
-    let scale = match zoom_mode {
-        ZoomMode::ActualSize => dpi_scale,
-        ZoomMode::FitWidth => {
-            if page_width_pts > 0.0 {
-                (viewport_width as f32) / page_width_pts
-            } else {
-                1.0
+    let scale = if !page_width_pts.is_finite()
+        || !page_height_pts.is_finite()
+        || !dpi_scale.is_finite()
+        || dpi_scale <= 0.0
+    {
+        1.0
+    } else {
+        match zoom_mode {
+            ZoomMode::ActualSize => dpi_scale,
+            ZoomMode::FitWidth => {
+                if page_width_pts > 0.0 {
+                    (viewport_width as f32) / page_width_pts
+                } else {
+                    1.0
+                }
             }
-        }
-        ZoomMode::FitPage => {
-            if page_width_pts > 0.0 && page_height_pts > 0.0 {
-                let scale_w = (viewport_width as f32) / page_width_pts;
-                let scale_h = (viewport_height as f32) / page_height_pts;
-                scale_w.min(scale_h)
-            } else {
-                1.0
+            ZoomMode::FitPage => {
+                if page_width_pts > 0.0 && page_height_pts > 0.0 {
+                    let scale_w = (viewport_width as f32) / page_width_pts;
+                    let scale_h = (viewport_height as f32) / page_height_pts;
+                    scale_w.min(scale_h)
+                } else {
+                    1.0
+                }
             }
+            ZoomMode::Custom(factor) => factor.get() * dpi_scale,
         }
-        ZoomMode::Custom(factor) => factor.get() * dpi_scale,
     };
 
     let raw_w = (page_width_pts * scale).max(1.0);
@@ -372,7 +380,7 @@ mod tests {
         let dims = vec![(600.0, 800.0), (600.0, 800.0), (600.0, 800.0)];
         let layout = ContinuousLayout::compute(&dims, 800, 1000, ZoomMode::FitWidth, 1.0, 10.0);
         let visible = layout.visible_pages(0.0, 900.0);
-        assert!(!visible.is_empty());
+        assert_ne!(visible, []);
         assert_eq!(visible[0], PageIndex::from_raw(0));
     }
 
@@ -522,7 +530,7 @@ mod tests {
         assert_eq!(empty_anchor.page_index, PageIndex::zero());
         assert_eq!(empty_anchor.relative_y_ratio, 0.0);
         assert_eq!(empty.restore_anchor(empty_anchor), 0.0);
-        assert!(empty.visible_pages(0.0, -10.0).is_empty());
+        assert_eq!(empty.visible_pages(0.0, -10.0), []);
 
         let dims = vec![(600.0, 800.0); 5];
         let layout = ContinuousLayout::compute(&dims, 800, 1000, ZoomMode::FitWidth, 1.0, 14.0);

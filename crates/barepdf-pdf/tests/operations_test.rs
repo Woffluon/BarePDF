@@ -13,8 +13,9 @@ fn create_test_pdf(path: &Path, count: usize) {
     let pdfium = Pdfium::default();
     let mut doc = pdfium.create_new_pdf().expect("create new pdf");
     for i in 0..count {
-        let width = PdfPoints::new(100.0 * (i as f32 + 1.0));
-        let height = PdfPoints::new(200.0 * (i as f32 + 1.0));
+        let scale = f32::from(u16::try_from(i).expect("page index fits in u16")) + 1.0;
+        let width = PdfPoints::new(100.0 * scale);
+        let height = PdfPoints::new(200.0 * scale);
         doc.pages_mut()
             .create_page_at_end(PdfPagePaperSize::Custom(width, height))
             .expect("create page");
@@ -45,7 +46,7 @@ fn decode_base64(value: &str) -> Vec<u8> {
         bits += 6;
         if bits >= 8 {
             bits -= 8;
-            output.push((accumulator >> bits) as u8);
+            output.push(u8::try_from((accumulator >> bits) & 0xFF).unwrap_or(0));
             accumulator &= (1_u32 << bits) - 1;
         }
     }
@@ -58,7 +59,7 @@ fn inspect_pdf(path: &Path) -> (usize, Vec<(f32, f32)>, Vec<PdfPageRenderRotatio
     let _engine = PdfiumEngine::new().expect("PDFium engine initializes");
     let pdfium = Pdfium::default();
     let doc = pdfium.load_pdf_from_file(path, None).expect("load pdf");
-    let count = doc.pages().len() as usize;
+    let count = usize::try_from(doc.pages().len()).expect("page count fits in usize");
     let mut dimensions = Vec::with_capacity(count);
     let mut rotations = Vec::with_capacity(count);
     for i in 0..doc.pages().len() {
@@ -160,7 +161,7 @@ fn test_merge_files_non_existent_input_fails() {
     assert!(result.is_err());
     assert!(matches!(
         result,
-        Err(PdfError::FileNotFound(_)) | Err(PdfError::FileAccess { .. })
+        Err(PdfError::FileNotFound(_) | PdfError::FileAccess { .. })
     ));
 }
 
@@ -289,7 +290,10 @@ fn test_split_into_single_pages_success() {
         assert!(file_path.is_file());
         let (count, dims, _) = inspect_pdf(file_path);
         assert_eq!(count, 1);
-        assert_eq!(dims[0].0, 100.0 * (i as f32 + 1.0));
+        assert_eq!(
+            dims[0].0,
+            100.0 * (f32::from(u16::try_from(i).expect("page index fits in u16")) + 1.0)
+        );
     }
 }
 
@@ -866,7 +870,7 @@ fn test_save_with_annotations_atomic_write_preserves_original_on_failure() {
     // Verify no temporary files remain in output directory
     let temp_files: Vec<_> = std::fs::read_dir(&output_dir)
         .expect("read dir")
-        .filter_map(|entry| entry.ok())
+        .filter_map(Result::ok)
         .filter(|entry| {
             entry
                 .file_name()
@@ -1237,17 +1241,27 @@ fn signature_custom_stroke_width_is_preserved() {
 // ---------------------------------------------------------------------------
 
 fn make_gradient_photo_bgra(width: i32, height: i32, alpha: u8) -> Vec<u8> {
-    let mut bgra = Vec::with_capacity((width * height * 4) as usize);
+    let w_usize = usize::try_from(width).expect("positive width");
+    let h_usize = usize::try_from(height).expect("positive height");
+    let w_f32 = f32::from(u16::try_from(width).expect("width fits in u16"));
+    let h_f32 = f32::from(u16::try_from(height).expect("height fits in u16"));
+    let mut bgra = Vec::with_capacity(w_usize * h_usize * 4);
     for y in 0..height {
+        let fy = f32::from(u16::try_from(y).expect("y fits in u16")) / h_f32;
         for x in 0..width {
             // Smooth multi-frequency photographic gradient (realistic natural tones)
-            let fx = x as f32 / width as f32;
-            let fy = y as f32 / height as f32;
-            let r = ((128.0 + 90.0 * (fx * 6.0).sin() + 30.0 * (fy * 11.0).cos()).clamp(0.0, 255.0))
-                as u8;
-            let g = ((120.0 + 70.0 * (fy * 5.0).sin() + 40.0 * ((fx + fy) * 8.0).cos())
-                .clamp(0.0, 255.0)) as u8;
-            let b = ((140.0 + 80.0 * ((fx - fy) * 7.0).cos()).clamp(0.0, 255.0)) as u8;
+            let fx = f32::from(u16::try_from(x).expect("x fits in u16")) / w_f32;
+            let to_u8 = |val: f32| -> u8 {
+                let rounded = val.round().clamp(0.0, 255.0);
+                let mut byte = 0_u8;
+                while f32::from(byte) < rounded && byte < u8::MAX {
+                    byte += 1;
+                }
+                byte
+            };
+            let r = to_u8(128.0 + 90.0 * (fx * 6.0).sin() + 30.0 * (fy * 11.0).cos());
+            let g = to_u8(120.0 + 70.0 * (fy * 5.0).sin() + 40.0 * ((fx + fy) * 8.0).cos());
+            let b = to_u8(140.0 + 80.0 * ((fx - fy) * 7.0).cos());
             bgra.extend_from_slice(&[b, g, r, alpha]);
         }
     }
@@ -1279,7 +1293,9 @@ fn create_hybrid_vector_and_image_pdf(path: &Path, img_w: i32, img_h: i32) {
         .expect("add bg rect");
 
     // Z=1: high-DPI opaque raster image (placed in 240x180 pt box => ~360 DPI at 1200x900)
-    let mut bgr = Vec::with_capacity((img_w * img_h * 3) as usize);
+    let w_usize = usize::try_from(img_w).expect("positive img_w");
+    let h_usize = usize::try_from(img_h).expect("positive img_h");
+    let mut bgr = Vec::with_capacity(w_usize * h_usize * 3);
     let bgra = make_gradient_photo_bgra(img_w, img_h, 255);
     for px in bgra.as_chunks::<4>().0 {
         bgr.extend_from_slice(&px[..3]);
@@ -1553,13 +1569,19 @@ fn test_split_streaming_many_pages_produces_exact_outputs_without_temp_artifacts
         assert!(file_path.is_file(), "missing split output {file_path:?}");
         let (count, dims, _) = inspect_pdf(file_path);
         assert_eq!(count, 1);
-        assert_eq!(dims[0].0, 100.0 * (i as f32 + 1.0));
-        assert_eq!(dims[0].1, 200.0 * (i as f32 + 1.0));
+        assert_eq!(
+            dims[0].0,
+            100.0 * (f32::from(u16::try_from(i).expect("page index fits in u16")) + 1.0)
+        );
+        assert_eq!(
+            dims[0].1,
+            200.0 * (f32::from(u16::try_from(i).expect("page index fits in u16")) + 1.0)
+        );
     }
 
     let entries: Vec<_> = std::fs::read_dir(&out_dir)
         .expect("read out_dir")
-        .filter_map(|entry| entry.ok())
+        .filter_map(Result::ok)
         .map(|entry| entry.file_name().to_string_lossy().into_owned())
         .collect();
     assert_eq!(entries.len(), page_count);
@@ -1590,7 +1612,7 @@ fn test_split_with_password_decrypts_encrypted_source_without_temp_artifacts() {
 
     let temp_leftovers: Vec<_> = std::fs::read_dir(&out_dir)
         .expect("read out_dir")
-        .filter_map(|entry| entry.ok())
+        .filter_map(Result::ok)
         .filter(|entry| entry.file_name().to_string_lossy().contains(".tmp-"))
         .collect();
     assert!(
@@ -1615,7 +1637,7 @@ fn test_split_rollback_leaves_no_staging_temp_files() {
 
     let leftover_names: Vec<_> = std::fs::read_dir(&out_dir)
         .expect("read out_dir")
-        .filter_map(|entry| entry.ok())
+        .filter_map(Result::ok)
         .map(|entry| entry.file_name().to_string_lossy().into_owned())
         .collect();
     assert_eq!(leftover_names, vec!["doc_page_2.pdf".to_string()]);
@@ -1645,7 +1667,10 @@ fn test_split_concurrent_with_interactive_pdfium_render_and_reads() {
         let dims = interactive_doc
             .page_dimensions(page_idx)
             .expect("interactive page dimensions");
-        assert_eq!(dims.0, 100.0 * (page as f32 + 1.0));
+        assert_eq!(
+            dims.0,
+            100.0 * (f32::from(u16::try_from(page).expect("page fits in u16")) + 1.0)
+        );
         let bitmap = interactive_doc
             .render_page(page_idx, 64, 64, Rotation::Degrees0)
             .expect("interactive render succeeds concurrently");
@@ -1703,7 +1728,7 @@ fn test_operation_context_cancellation_stops_batch_operations_and_cleans_temps()
 
     let leftover_temps: Vec<_> = std::fs::read_dir(dir.path())
         .expect("read dir")
-        .filter_map(|e| e.ok())
+        .filter_map(Result::ok)
         .filter(|e| e.file_name().to_string_lossy().contains(".tmp-"))
         .collect();
     assert!(leftover_temps.is_empty());
@@ -1756,7 +1781,7 @@ fn test_split_by_ranges_splits_expected_page_counts_and_cleans_up_on_cancel() {
 
     let remaining: Vec<_> = std::fs::read_dir(&cancel_dir)
         .expect("read cancel_dir")
-        .filter_map(|e| e.ok())
+        .filter_map(Result::ok)
         .collect();
     assert!(
         remaining.is_empty(),

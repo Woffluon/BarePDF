@@ -142,13 +142,15 @@ static HUFFMAN_TABLES: LazyLock<HuffmanTables> = LazyLock::new(|| HuffmanTables 
 
 static DCT_BASIS: LazyLock<[[f32; 8]; 8]> = LazyLock::new(|| {
     let mut table = [[0.0_f32; 8]; 8];
-    let inv_sqrt2 = std::f64::consts::FRAC_1_SQRT_2;
-    let pi = std::f64::consts::PI;
-    for (u, row) in table.iter_mut().enumerate() {
+    let inv_sqrt2 = std::f32::consts::FRAC_1_SQRT_2;
+    let pi = std::f32::consts::PI;
+    for (u_idx, row) in table.iter_mut().enumerate() {
+        let u = u8::try_from(u_idx).unwrap_or(0);
         let cu = if u == 0 { inv_sqrt2 } else { 1.0 };
-        for (x, cell) in row.iter_mut().enumerate() {
-            let angle = ((2 * x + 1) as f64 * u as f64 * pi) / 16.0;
-            *cell = (0.5 * cu * angle.cos()) as f32;
+        for (x_idx, cell) in row.iter_mut().enumerate() {
+            let x = u8::try_from(x_idx).unwrap_or(0);
+            let angle = (f32::from(2 * x + 1) * f32::from(u) * pi) / 16.0;
+            *cell = 0.5 * cu * angle.cos();
         }
     }
     table
@@ -159,11 +161,13 @@ fn build_huffman_lut<const N: usize>(bits: &[u8; 16], vals: &[u8]) -> [(u16, u8)
     let mut code: u16 = 0;
     let mut idx = 0_usize;
     for (len_idx, &count) in bits.iter().enumerate() {
-        let bit_len = (len_idx + 1) as u8;
+        let bit_len = u8::try_from(len_idx + 1).unwrap_or(16);
         for _ in 0..count {
-            let sym = vals[idx] as usize;
-            if sym < N {
-                lut[sym] = (code, bit_len);
+            let Some(&sym_byte) = vals.get(idx) else {
+                return lut;
+            };
+            if let Some(slot) = lut.get_mut(usize::from(sym_byte)) {
+                *slot = (code, bit_len);
             }
             code = code.wrapping_add(1);
             idx += 1;
@@ -239,11 +243,14 @@ fn encode_magnitude(val: i32) -> (u8, u16) {
         return (0, 0);
     }
     let abs_val = val.unsigned_abs();
-    let cat = (32 - abs_val.leading_zeros()) as u8;
+    let cat = u8::try_from(32 - abs_val.leading_zeros()).unwrap_or(32);
     let bits = if val > 0 {
-        abs_val as u16
+        u16::try_from(abs_val).unwrap_or(u16::MAX)
     } else {
-        ((1_u32 << cat) - 1 - abs_val) as u16
+        let mask = 1_u32
+            .checked_shl(u32::from(cat))
+            .map_or(u32::MAX, |v| v - 1);
+        u16::try_from(mask.saturating_sub(abs_val)).unwrap_or(u16::MAX)
     };
     (cat, bits)
 }
@@ -305,7 +312,7 @@ fn encode_block(
     *prev_dc = dc;
 
     let (dc_cat, dc_bits) = encode_magnitude(diff);
-    let (dc_code, dc_len) = dc_lut[dc_cat as usize];
+    let &(dc_code, dc_len) = dc_lut.get(usize::from(dc_cat)).unwrap_or(&(0, 0));
     writer.write_bits(dc_code, dc_len);
     if dc_cat > 0 {
         writer.write_bits(dc_bits, dc_cat);
@@ -313,7 +320,7 @@ fn encode_block(
 
     let mut zero_run = 0_u8;
     for &nat_idx in &ZIGZAG[1..] {
-        let coeff = coeffs[nat_idx];
+        let coeff = coeffs.get(nat_idx).copied().unwrap_or(0);
         if coeff == 0 {
             zero_run += 1;
         } else {
@@ -323,8 +330,8 @@ fn encode_block(
                 zero_run -= 16;
             }
             let (ac_cat, ac_bits) = encode_magnitude(coeff);
-            let sym = ((zero_run << 4) | ac_cat) as usize;
-            let (ac_code, ac_len) = ac_lut[sym];
+            let sym = usize::from((zero_run << 4) | ac_cat);
+            let &(ac_code, ac_len) = ac_lut.get(sym).unwrap_or(&(0, 0));
             writer.write_bits(ac_code, ac_len);
             writer.write_bits(ac_bits, ac_cat);
             zero_run = 0;
@@ -374,6 +381,131 @@ fn validate_dimensions(width: u32, height: u32) -> Result<(u16, u16), JpegEncode
     Ok((w, h))
 }
 
+struct RgbMcuState {
+    luma_mcu: [f32; 256],
+    blue_chroma_mcu: [f32; 256],
+    red_chroma_mcu: [f32; 256],
+    prev_dc_luma: i32,
+    prev_dc_blue: i32,
+    prev_dc_red: i32,
+}
+
+impl RgbMcuState {
+    const fn new() -> Self {
+        Self {
+            luma_mcu: [0.0; 256],
+            blue_chroma_mcu: [0.0; 256],
+            red_chroma_mcu: [0.0; 256],
+            prev_dc_luma: 0,
+            prev_dc_blue: 0,
+            prev_dc_red: 0,
+        }
+    }
+
+    fn load_mcu(
+        &mut self,
+        rgb: &[u8],
+        width_px: usize,
+        height_px: usize,
+        base_x: usize,
+        base_y: usize,
+    ) {
+        for dy in 0..16 {
+            let sy = (base_y + dy).min(height_px - 1);
+            let row_off = sy * width_px;
+            for dx in 0..16 {
+                let sx = (base_x + dx).min(width_px - 1);
+                let px_off = (row_off + sx) * 3;
+                let Some(&[red_b, green_b, blue_b]) = rgb
+                    .get(px_off..px_off + 3)
+                    .and_then(|s| s.first_chunk::<3>())
+                else {
+                    continue;
+                };
+                let red = f32::from(red_b);
+                let green = f32::from(green_b);
+                let blue = f32::from(blue_b);
+                let mcu_idx = dy * 16 + dx;
+                self.luma_mcu[mcu_idx] = 0.299 * red + 0.587 * green + 0.114 * blue - 128.0;
+                self.blue_chroma_mcu[mcu_idx] = -0.168_736 * red - 0.331_264 * green + 0.5 * blue;
+                self.red_chroma_mcu[mcu_idx] = 0.5 * red - 0.418_688 * green - 0.081_312 * blue;
+            }
+        }
+    }
+
+    fn encode_mcu(
+        &mut self,
+        writer: &mut BitWriter<'_>,
+        luma_recip: &[f32; 64],
+        chroma_recip: &[f32; 64],
+        basis: &[[f32; 8]; 8],
+        huff: &HuffmanTables,
+    ) {
+        let mut luma_block = [0.0_f32; 64];
+        for (sub_y, sub_x) in [(0, 0), (0, 8), (8, 0), (8, 8)] {
+            for by in 0..8 {
+                let src_start = (sub_y + by) * 16 + sub_x;
+                if let (Some(dst), Some(src)) = (
+                    luma_block.get_mut(by * 8..by * 8 + 8),
+                    self.luma_mcu.get(src_start..src_start + 8),
+                ) {
+                    dst.copy_from_slice(src);
+                }
+            }
+            encode_block(
+                writer,
+                &luma_block,
+                luma_recip,
+                basis,
+                &mut self.prev_dc_luma,
+                &huff.dc_luma,
+                &huff.ac_luma,
+            );
+        }
+
+        let mut blue_block = [0.0_f32; 64];
+        let mut red_block = [0.0_f32; 64];
+        for by in 0..8 {
+            let r0 = (by * 2) * 16;
+            let r1 = r0 + 16;
+            for bx in 0..8 {
+                let c0 = bx * 2;
+                let c1 = c0 + 1;
+                let out_idx = by * 8 + bx;
+                blue_block[out_idx] = 0.25
+                    * (self.blue_chroma_mcu[r0 + c0]
+                        + self.blue_chroma_mcu[r0 + c1]
+                        + self.blue_chroma_mcu[r1 + c0]
+                        + self.blue_chroma_mcu[r1 + c1]);
+                red_block[out_idx] = 0.25
+                    * (self.red_chroma_mcu[r0 + c0]
+                        + self.red_chroma_mcu[r0 + c1]
+                        + self.red_chroma_mcu[r1 + c0]
+                        + self.red_chroma_mcu[r1 + c1]);
+            }
+        }
+
+        encode_block(
+            writer,
+            &blue_block,
+            chroma_recip,
+            basis,
+            &mut self.prev_dc_blue,
+            &huff.dc_chroma,
+            &huff.ac_chroma,
+        );
+        encode_block(
+            writer,
+            &red_block,
+            chroma_recip,
+            basis,
+            &mut self.prev_dc_red,
+            &huff.dc_chroma,
+            &huff.ac_chroma,
+        );
+    }
+}
+
 /// Encodes tightly packed RGB24 pixels (`width * height * 3` bytes) into a
 /// baseline JFIF JPEG stream using YCbCr 4:2:0 subsampling.
 ///
@@ -388,10 +520,10 @@ pub fn encode_rgb_jpeg(
     quality: u8,
 ) -> Result<Vec<u8>, JpegEncodeError> {
     let (w_u16, h_u16) = validate_dimensions(width, height)?;
-    let w = width as usize;
-    let h = height as usize;
-    let expected = w
-        .checked_mul(h)
+    let width_px = width as usize;
+    let height_px = height as usize;
+    let expected = width_px
+        .checked_mul(height_px)
         .and_then(|px| px.checked_mul(3))
         .ok_or(JpegEncodeError::DimensionsExceedJpegLimit { width, height })?;
     if rgb.len() != expected {
@@ -434,91 +566,16 @@ pub fn encode_rgb_jpeg(
     ]);
 
     let mut writer = BitWriter::new(&mut out);
-    let mut prev_dc_y = 0_i32;
-    let mut prev_dc_cb = 0_i32;
-    let mut prev_dc_cr = 0_i32;
-
-    let mut y_mcu = [0.0_f32; 256];
-    let mut cb_mcu = [0.0_f32; 256];
-    let mut cr_mcu = [0.0_f32; 256];
-    let mut y_block = [0.0_f32; 64];
-    let mut cb_block = [0.0_f32; 64];
-    let mut cr_block = [0.0_f32; 64];
-
-    let mcu_cols = w.div_ceil(16);
-    let mcu_rows = h.div_ceil(16);
+    let mut state = RgbMcuState::new();
+    let mcu_cols = width_px.div_ceil(16);
+    let mcu_rows = height_px.div_ceil(16);
 
     for mcu_y in 0..mcu_rows {
         let base_y = mcu_y * 16;
         for mcu_x in 0..mcu_cols {
             let base_x = mcu_x * 16;
-
-            for dy in 0..16 {
-                let sy = (base_y + dy).min(h - 1);
-                let row_off = sy * w;
-                for dx in 0..16 {
-                    let sx = (base_x + dx).min(w - 1);
-                    let px_off = (row_off + sx) * 3;
-                    let r = f32::from(rgb[px_off]);
-                    let g = f32::from(rgb[px_off + 1]);
-                    let b = f32::from(rgb[px_off + 2]);
-                    let mcu_idx = dy * 16 + dx;
-                    y_mcu[mcu_idx] = 0.299 * r + 0.587 * g + 0.114 * b - 128.0;
-                    cb_mcu[mcu_idx] = -0.168_736 * r - 0.331_264 * g + 0.5 * b;
-                    cr_mcu[mcu_idx] = 0.5 * r - 0.418_688 * g - 0.081_312 * b;
-                }
-            }
-
-            // 4 Y blocks in 2x2 grid: top-left, top-right, bottom-left, bottom-right
-            for (sub_y, sub_x) in [(0, 0), (0, 8), (8, 0), (8, 8)] {
-                for by in 0..8 {
-                    let src_start = (sub_y + by) * 16 + sub_x;
-                    y_block[by * 8..by * 8 + 8].copy_from_slice(&y_mcu[src_start..src_start + 8]);
-                }
-                encode_block(
-                    &mut writer,
-                    &y_block,
-                    &luma_recip,
-                    basis,
-                    &mut prev_dc_y,
-                    &huff.dc_luma,
-                    &huff.ac_luma,
-                );
-            }
-
-            // 4:2:0 subsampled Cb and Cr blocks (average of 2x2 pixel blocks)
-            for by in 0..8 {
-                let r0 = (by * 2) * 16;
-                let r1 = r0 + 16;
-                for bx in 0..8 {
-                    let c0 = bx * 2;
-                    let c1 = c0 + 1;
-                    let out_idx = by * 8 + bx;
-                    cb_block[out_idx] = 0.25
-                        * (cb_mcu[r0 + c0] + cb_mcu[r0 + c1] + cb_mcu[r1 + c0] + cb_mcu[r1 + c1]);
-                    cr_block[out_idx] = 0.25
-                        * (cr_mcu[r0 + c0] + cr_mcu[r0 + c1] + cr_mcu[r1 + c0] + cr_mcu[r1 + c1]);
-                }
-            }
-
-            encode_block(
-                &mut writer,
-                &cb_block,
-                &chroma_recip,
-                basis,
-                &mut prev_dc_cb,
-                &huff.dc_chroma,
-                &huff.ac_chroma,
-            );
-            encode_block(
-                &mut writer,
-                &cr_block,
-                &chroma_recip,
-                basis,
-                &mut prev_dc_cr,
-                &huff.dc_chroma,
-                &huff.ac_chroma,
-            );
+            state.load_mcu(rgb, width_px, height_px, base_x, base_y);
+            state.encode_mcu(&mut writer, &luma_recip, &chroma_recip, basis, huff);
         }
     }
 
@@ -662,16 +719,16 @@ mod tests {
 
     #[test]
     fn encode_rgb_handles_non_multiple_of_16_and_markers() {
-        for (w, h) in [(1, 1), (7, 9), (16, 16), (33, 25)] {
-            let mut rgb = Vec::with_capacity(w * h * 3);
+        for (w, h) in [(1_u32, 1_u32), (7, 9), (16, 16), (33, 25)] {
+            let mut rgb = Vec::with_capacity((w * h * 3) as usize);
             for y in 0..h {
                 for x in 0..w {
-                    rgb.push(((x * 13 + y * 7) % 256) as u8);
-                    rgb.push(((x * 5 + y * 19) % 256) as u8);
-                    rgb.push(((x * 23 + y * 3) % 256) as u8);
+                    rgb.push(u8::try_from((x * 13 + y * 7) % 256).expect("byte"));
+                    rgb.push(u8::try_from((x * 5 + y * 19) % 256).expect("byte"));
+                    rgb.push(u8::try_from((x * 23 + y * 3) % 256).expect("byte"));
                 }
             }
-            let jpeg = encode_rgb_jpeg(&rgb, w as u32, h as u32, 75).expect("encode RGB");
+            let jpeg = encode_rgb_jpeg(&rgb, w, h, 75).expect("encode RGB");
             assert_eq!(&jpeg[..2], &[0xFF, 0xD8]);
             assert_eq!(&jpeg[jpeg.len() - 2..], &[0xFF, 0xD9]);
             assert!(jpeg.windows(4).any(|w| w == b"JFIF"));

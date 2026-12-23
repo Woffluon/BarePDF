@@ -83,6 +83,12 @@ pub trait PdfDocument: Send {
     fn extract_text(&self, page_index: PageIndex) -> Result<String, PdfError>;
     fn extract_text_spans(&self, page_index: PageIndex) -> Result<Vec<TextSpan>, PdfError>;
     fn get_page_text_geometry(&self, page_index: PageIndex) -> Result<PageTextGeometry, PdfError>;
+    fn get_page_text_geometry_background(
+        &self,
+        page_index: PageIndex,
+    ) -> Result<PageTextGeometry, PdfError> {
+        self.get_page_text_geometry(page_index)
+    }
     fn get_outline(&self) -> Result<Vec<OutlineNode>, PdfError>;
     fn annotations(&self, _page: PageIndex) -> Result<Vec<AnnotationRecord>, PdfError> {
         Err(PdfError::UnsupportedCapability {

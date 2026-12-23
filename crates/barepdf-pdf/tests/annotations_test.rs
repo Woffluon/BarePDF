@@ -255,6 +255,54 @@ fn create_annotated_pdf_fixture(path: &Path) {
     doc.save_to_file(path).expect("save pdf");
 }
 
+fn assert_highlight_annotation(annotations: &[AnnotationRecord], p0: PageIndex) {
+    let highlight = annotations
+        .iter()
+        .find(|a| matches!(a, AnnotationRecord::Highlight { .. }))
+        .expect("highlight annotation found");
+    match highlight {
+        AnnotationRecord::Highlight {
+            page,
+            quads,
+            contents,
+        } => {
+            assert_eq!(*page, p0);
+            assert_eq!(contents.as_deref(), Some("Important finding"));
+            assert!(!quads.is_empty(), "Highlight must have at least one quad");
+            let q = &quads[0];
+            assert_eq!(q.page, p0);
+            assert!(q.x_norm >= 0.0 && q.x_norm <= 1.0);
+            assert!(q.y_norm >= 0.0 && q.y_norm <= 1.0);
+            assert!(q.w_norm > 0.0 && q.w_norm <= 1.0);
+            assert!(q.h_norm > 0.0 && q.h_norm <= 1.0);
+        }
+        _ => unreachable!(),
+    }
+}
+
+fn assert_underline_annotation(annotations: &[AnnotationRecord], p0: PageIndex) {
+    let underline = annotations
+        .iter()
+        .find(|a| matches!(a, AnnotationRecord::Underline { .. }))
+        .expect("underline annotation found");
+    match underline {
+        AnnotationRecord::Underline {
+            page,
+            quads,
+            contents,
+        } => {
+            assert_eq!(*page, p0);
+            assert_eq!(contents.as_deref(), Some("Check reference"));
+            assert!(!quads.is_empty(), "Underline must have at least one quad");
+            let q = &quads[0];
+            assert_eq!(q.page, p0);
+            assert!(q.x_norm >= 0.0 && q.x_norm <= 1.0);
+            assert!(q.y_norm >= 0.0 && q.y_norm <= 1.0);
+        }
+        _ => unreachable!(),
+    }
+}
+
 #[test]
 fn test_pdfium_engine_reads_annotations_with_zero_loss_guarantee() {
     let dir = tempdir().expect("tempdir");
@@ -281,50 +329,10 @@ fn test_pdfium_engine_reads_annotations_with_zero_loss_guarantee() {
     );
 
     // 1. Verify Highlight
-    let highlight = annotations
-        .iter()
-        .find(|a| matches!(a, AnnotationRecord::Highlight { .. }))
-        .expect("highlight annotation found");
-    match highlight {
-        AnnotationRecord::Highlight {
-            page,
-            quads,
-            contents,
-        } => {
-            assert_eq!(*page, p0);
-            assert_eq!(contents.as_deref(), Some("Important finding"));
-            assert!(!quads.is_empty(), "Highlight must have at least one quad");
-            let q = &quads[0];
-            assert_eq!(q.page, p0);
-            assert!(q.x_norm >= 0.0 && q.x_norm <= 1.0);
-            assert!(q.y_norm >= 0.0 && q.y_norm <= 1.0);
-            assert!(q.w_norm > 0.0 && q.w_norm <= 1.0);
-            assert!(q.h_norm > 0.0 && q.h_norm <= 1.0);
-        }
-        _ => unreachable!(),
-    }
+    assert_highlight_annotation(&annotations, p0);
 
     // 2. Verify Underline
-    let underline = annotations
-        .iter()
-        .find(|a| matches!(a, AnnotationRecord::Underline { .. }))
-        .expect("underline annotation found");
-    match underline {
-        AnnotationRecord::Underline {
-            page,
-            quads,
-            contents,
-        } => {
-            assert_eq!(*page, p0);
-            assert_eq!(contents.as_deref(), Some("Check reference"));
-            assert!(!quads.is_empty(), "Underline must have at least one quad");
-            let q = &quads[0];
-            assert_eq!(q.page, p0);
-            assert!(q.x_norm >= 0.0 && q.x_norm <= 1.0);
-            assert!(q.y_norm >= 0.0 && q.y_norm <= 1.0);
-        }
-        _ => unreachable!(),
-    }
+    assert_underline_annotation(&annotations, p0);
 
     // 3. Verify FreeText
     let free_text = annotations
@@ -475,10 +483,10 @@ fn test_pdfium_write_annotations_roundtrip_and_capabilities() {
         r,
         AnnotationRecord::Unknown { raw_type, .. } if raw_type.contains("Ink")
     )));
-    assert!(reloaded
-        .annotations(p1)
-        .expect("reads page 1 annotations")
-        .is_empty());
+    assert_eq!(
+        reloaded.annotations(p1).expect("reads page 1 annotations"),
+        []
+    );
 }
 
 #[test]

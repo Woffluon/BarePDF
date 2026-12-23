@@ -71,8 +71,9 @@ struct FakeDocument {
 
 impl PdfDocument for FakeDocument {
     fn page_count(&self) -> Result<PageCount, PdfError> {
-        PageCount::new(self.texts.len() as u32)
-            .ok_or_else(|| PdfError::InvalidPdfReason("empty fake document".into()))
+        let len = u32::try_from(self.texts.len())
+            .map_err(|err| PdfError::InvalidPdfReason(err.to_string()))?;
+        PageCount::new(len).ok_or_else(|| PdfError::InvalidPdfReason("empty fake document".into()))
     }
 
     fn page_dimensions(&self, page_index: PageIndex) -> Result<(f32, f32), PdfError> {
@@ -96,7 +97,12 @@ impl PdfDocument for FakeDocument {
             .ok_or(PdfError::OutOfMemoryBudget(usize::MAX))?;
         let mut pixels = vec![0; byte_len];
         for pixel in pixels.as_chunks_mut::<4>().0 {
-            *pixel = [page_index.get() as u8, 2, 3, 255];
+            *pixel = [
+                u8::try_from(page_index.get() & 0xFF).unwrap_or(0),
+                2,
+                3,
+                255,
+            ];
         }
         RawBitmap::new(target_width, target_height, pixels)
             .map_err(|error| PdfError::InvalidPdfReason(error.to_string()))
@@ -227,7 +233,7 @@ fn text_conversion_uses_selected_embedded_text_and_job_password() {
         std::fs::read_to_string(&report.files[0]).unwrap(),
         "third\n\nfirst\n"
     );
-    assert!(report.warnings.is_empty());
+    assert_eq!(report.warnings.len(), 0);
     assert_eq!(
         visible_directories(directory.path()),
         vec![report.output_directory]
@@ -274,7 +280,7 @@ fn all_blank_selected_pages_fail_without_publishing_empty_output() {
     let error = convert_pdf(&backend, None, request).unwrap_err();
 
     assert!(matches!(error, ConversionError::OcrNotSupported { .. }));
-    assert!(visible_directories(directory.path()).is_empty());
+    assert_eq!(visible_directories(directory.path()), [] as [PathBuf; 0]);
 }
 
 #[test]
@@ -296,7 +302,7 @@ fn wrong_password_leaves_no_output_or_staging_directory() {
         error,
         ConversionError::Pdf(PdfError::IncorrectPassword)
     ));
-    assert!(visible_directories(directory.path()).is_empty());
+    assert_eq!(visible_directories(directory.path()), [] as [PathBuf; 0]);
 }
 
 #[test]
@@ -407,7 +413,7 @@ fn cancellation_after_an_encoded_page_removes_all_partial_files() {
     let error = convert_pdf(&backend, Some(&encoder), request).unwrap_err();
 
     assert!(matches!(error, ConversionError::Cancelled));
-    assert!(visible_directories(directory.path()).is_empty());
+    assert_eq!(visible_directories(directory.path()), [] as [PathBuf; 0]);
 }
 
 #[test]
@@ -429,7 +435,7 @@ fn encoder_failure_after_writing_removes_all_partial_files() {
     let error = convert_pdf(&backend, Some(&encoder), request).unwrap_err();
 
     assert!(matches!(error, ConversionError::ImageEncoding { .. }));
-    assert!(visible_directories(directory.path()).is_empty());
+    assert_eq!(visible_directories(directory.path()), [] as [PathBuf; 0]);
 }
 
 #[test]

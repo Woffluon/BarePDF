@@ -72,17 +72,16 @@ impl SearchQuery {
 
             let mut is_whole_word = true;
             if self.whole_word {
-                let prev_char_alphanumeric = if glyph_start > 0 {
-                    geom.glyphs[(glyph_start - 1) as usize].ch.is_alphanumeric()
-                } else {
-                    false
-                };
+                let prev_char_alphanumeric = glyph_start
+                    .checked_sub(1)
+                    .and_then(|idx| usize::try_from(idx).ok())
+                    .and_then(|idx| geom.glyphs.get(idx))
+                    .is_some_and(|glyph| glyph.ch.is_alphanumeric());
 
-                let next_char_alphanumeric = if (glyph_end as usize) < geom.glyphs.len() {
-                    geom.glyphs[glyph_end as usize].ch.is_alphanumeric()
-                } else {
-                    false
-                };
+                let next_char_alphanumeric = usize::try_from(glyph_end)
+                    .ok()
+                    .and_then(|idx| geom.glyphs.get(idx))
+                    .is_some_and(|glyph| glyph.ch.is_alphanumeric());
 
                 if prev_char_alphanumeric || next_char_alphanumeric {
                     is_whole_word = false;
@@ -93,7 +92,11 @@ impl SearchQuery {
                 matches.push(glyph_start..glyph_end);
             }
 
-            start_idx = absolute_match_idx + needle.chars().next().map_or(1, char::len_utf8);
+            start_idx = absolute_match_idx
+                + haystack[absolute_match_idx..]
+                    .chars()
+                    .next()
+                    .map_or(1, char::len_utf8);
         }
 
         matches

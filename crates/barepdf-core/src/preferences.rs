@@ -1,4 +1,5 @@
 use std::collections::HashSet;
+use std::fmt::Write as _;
 use std::path::PathBuf;
 
 use crate::types::{
@@ -208,7 +209,6 @@ impl CustomThemeProfile {
             0 => canvas,
             1 => toolbar,
             2 => sidebar,
-            3 => layer,
             4 => accent,
             5 => text,
             6 => text_muted,
@@ -393,17 +393,17 @@ pub fn format_hex_rgb(rgb: (u8, u8, u8)) -> String {
 }
 
 #[must_use]
-pub fn rgb_to_hsv(r: u8, g: u8, b: u8) -> (f32, f32, f32) {
-    let rf = f32::from(r) / 255.0;
-    let gf = f32::from(g) / 255.0;
-    let bf = f32::from(b) / 255.0;
+pub fn rgb_to_hsv(red: u8, green: u8, blue: u8) -> (f32, f32, f32) {
+    let rf = f32::from(red) / 255.0;
+    let gf = f32::from(green) / 255.0;
+    let bf = f32::from(blue) / 255.0;
     let max = rf.max(gf).max(bf);
     let min = rf.min(gf).min(bf);
     let delta = max - min;
 
-    let v = max;
-    let s = if max <= 1e-6 { 0.0 } else { delta / max };
-    let mut h = if delta <= 1e-6 {
+    let val = max;
+    let sat = if max <= 1e-6 { 0.0 } else { delta / max };
+    let mut hue = if delta <= 1e-6 {
         0.0
     } else if (max - rf).abs() <= 1e-6 {
         60.0 * ((gf - bf) / delta).rem_euclid(6.0)
@@ -412,13 +412,13 @@ pub fn rgb_to_hsv(r: u8, g: u8, b: u8) -> (f32, f32, f32) {
     } else {
         60.0 * (((rf - gf) / delta) + 4.0)
     };
-    if h < 0.0 {
-        h += 360.0;
+    if hue < 0.0 {
+        hue += 360.0;
     }
-    if h >= 360.0 {
-        h = 0.0;
+    if hue >= 360.0 {
+        hue = 0.0;
     }
-    (h, s, v)
+    (hue, sat, val)
 }
 
 #[must_use]
@@ -444,19 +444,20 @@ pub fn hsv_to_rgb(h: f32, s: f32, v: f32) -> (u8, u8, u8) {
         0.0
     };
 
-    let c = val * sat;
-    let x = c * (1.0 - ((hue / 60.0).rem_euclid(2.0) - 1.0).abs());
-    let m = val - c;
+    let chroma = val * sat;
+    let secondary = chroma * (1.0 - ((hue / 60.0).rem_euclid(2.0) - 1.0).abs());
+    let offset = val - chroma;
     let sector = (hue / 60.0).floor() as i32;
     let (r1, g1, b1) = match sector {
-        0 => (c, x, 0.0),
-        1 => (x, c, 0.0),
-        2 => (0.0, c, x),
-        3 => (0.0, x, c),
-        4 => (x, 0.0, c),
-        _ => (c, 0.0, x),
+        0 => (chroma, secondary, 0.0),
+        1 => (secondary, chroma, 0.0),
+        2 => (0.0, chroma, secondary),
+        3 => (0.0, secondary, chroma),
+        4 => (secondary, 0.0, chroma),
+        _ => (chroma, 0.0, secondary),
     };
-    let to_u8 = |channel: f32| -> u8 { ((channel + m) * 255.0).round().clamp(0.0, 255.0) as u8 };
+    let to_u8 =
+        |channel: f32| -> u8 { ((channel + offset) * 255.0).round().clamp(0.0, 255.0) as u8 };
     (to_u8(r1), to_u8(g1), to_u8(b1))
 }
 
@@ -613,9 +614,10 @@ pub fn export_custom_theme_json(profile: &CustomThemeProfile) -> String {
 
     let mut out = String::with_capacity(512);
     out.push_str("{\n");
-    out.push_str(&format!(
-        "  \"schema_version\": {CUSTOM_THEME_JSON_SCHEMA_VERSION},\n"
-    ));
+    let _ = writeln!(
+        out,
+        "  \"schema_version\": {CUSTOM_THEME_JSON_SCHEMA_VERSION},"
+    );
     out.push_str("  \"theme\": {\n");
     let fields: [(&str, Option<&str>); 17] = [
         (
@@ -646,7 +648,7 @@ pub fn export_custom_theme_json(profile: &CustomThemeProfile) -> String {
     out.push_str("    \"name\": ");
     push_json_escaped(&mut out, &sanitized.name);
     out.push_str(",\n");
-    out.push_str(&format!("    \"is_dark\": {},\n", sanitized.is_dark));
+    let _ = writeln!(out, "    \"is_dark\": {},", sanitized.is_dark);
 
     for (idx, (key, value)) in fields.iter().enumerate() {
         out.push_str("    ");
@@ -663,44 +665,9 @@ pub fn export_custom_theme_json(profile: &CustomThemeProfile) -> String {
     out
 }
 
-/// Parses and validates a versioned custom theme JSON payload.
-///
-/// # Errors
-///
-/// Returns [`CustomThemeImportError`] if the payload exceeds size limits, has invalid JSON syntax,
-/// uses an unsupported schema version, or contains invalid hex colors.
-pub fn import_custom_theme_json(raw: &str) -> Result<CustomThemeProfile, CustomThemeImportError> {
-    if raw.len() > MAX_CUSTOM_THEME_JSON_BYTES {
-        return Err(CustomThemeImportError::PayloadTooLarge);
-    }
-
-    let mut parser = MiniJsonParser::new(raw);
-    let root = parser.parse_document()?;
-    let JsonValue::Object(root_entries) = root else {
-        return Err(CustomThemeImportError::InvalidJson(
-            "root value must be a JSON object".into(),
-        ));
-    };
-
-    let version_val = find_json_field(&root_entries, "schema_version")
-        .ok_or_else(|| CustomThemeImportError::InvalidJson("missing 'schema_version'".into()))?;
-    let JsonValue::Uint(version) = version_val else {
-        return Err(CustomThemeImportError::InvalidJson(
-            "'schema_version' must be a non-negative integer".into(),
-        ));
-    };
-    if *version != u64::from(CUSTOM_THEME_JSON_SCHEMA_VERSION) {
-        return Err(CustomThemeImportError::UnsupportedVersion(*version));
-    }
-
-    let theme_val = find_json_field(&root_entries, "theme")
-        .ok_or_else(|| CustomThemeImportError::InvalidJson("missing 'theme' object".into()))?;
-    let JsonValue::Object(theme_entries) = theme_val else {
-        return Err(CustomThemeImportError::InvalidJson(
-            "'theme' must be a JSON object".into(),
-        ));
-    };
-
+fn parse_theme_profile_entries(
+    theme_entries: &[(String, JsonValue)],
+) -> Result<CustomThemeProfile, CustomThemeImportError> {
     let id = match find_json_field(theme_entries, "id") {
         Some(JsonValue::String(s)) => {
             let clean = sanitize_id_text(s);
@@ -802,6 +769,47 @@ pub fn import_custom_theme_json(raw: &str) -> Result<CustomThemeProfile, CustomT
         warning: opt_color("warning")?,
         danger: opt_color("danger")?,
     })
+}
+
+/// Parses and validates a versioned custom theme JSON payload.
+///
+/// # Errors
+///
+/// Returns [`CustomThemeImportError`] if the payload exceeds size limits, has invalid JSON syntax,
+/// uses an unsupported schema version, or contains invalid hex colors.
+pub fn import_custom_theme_json(raw: &str) -> Result<CustomThemeProfile, CustomThemeImportError> {
+    if raw.len() > MAX_CUSTOM_THEME_JSON_BYTES {
+        return Err(CustomThemeImportError::PayloadTooLarge);
+    }
+
+    let mut parser = MiniJsonParser::new(raw);
+    let root = parser.parse_document()?;
+    let JsonValue::Object(root_entries) = root else {
+        return Err(CustomThemeImportError::InvalidJson(
+            "root value must be a JSON object".into(),
+        ));
+    };
+
+    let version_val = find_json_field(&root_entries, "schema_version")
+        .ok_or_else(|| CustomThemeImportError::InvalidJson("missing 'schema_version'".into()))?;
+    let JsonValue::Uint(version) = version_val else {
+        return Err(CustomThemeImportError::InvalidJson(
+            "'schema_version' must be a non-negative integer".into(),
+        ));
+    };
+    if *version != u64::from(CUSTOM_THEME_JSON_SCHEMA_VERSION) {
+        return Err(CustomThemeImportError::UnsupportedVersion(*version));
+    }
+
+    let theme_val = find_json_field(&root_entries, "theme")
+        .ok_or_else(|| CustomThemeImportError::InvalidJson("missing 'theme' object".into()))?;
+    let JsonValue::Object(theme_entries) = theme_val else {
+        return Err(CustomThemeImportError::InvalidJson(
+            "'theme' must be a JSON object".into(),
+        ));
+    };
+
+    parse_theme_profile_entries(theme_entries)
 }
 
 enum JsonValue {
@@ -1349,7 +1357,7 @@ mod tests {
         let legacy_preferences: UserPreferences = serde_json::from_str("{}").unwrap();
 
         assert_eq!(preferences.paper_tint, 0);
-        assert!(preferences.open_tabs.is_empty());
+        assert_eq!(preferences.open_tabs, []);
         assert!(!preferences.welcome_manifesto_seen);
         assert!(!legacy_preferences.welcome_manifesto_seen);
     }
@@ -1575,17 +1583,17 @@ mod tests {
 
     #[test]
     fn custom_theme_json_export_import_roundtrips_and_validates() {
+        #[derive(Deserialize)]
+        struct EnvelopeCheck {
+            schema_version: u32,
+            theme: CustomThemeProfile,
+        }
         let mut profile =
             CustomThemeProfile::from_preset(ThemeMode::Midnight, "nord-1", "Nord \"Blue\"\nPro");
         assert!(profile.set_slot_hex(8, "#0b111c"));
         let json = export_custom_theme_json(&profile);
 
         // Must also deserialize identically with serde_json
-        #[derive(Deserialize)]
-        struct EnvelopeCheck {
-            schema_version: u32,
-            theme: CustomThemeProfile,
-        }
         let serde_parsed: EnvelopeCheck = serde_json::from_str(&json).unwrap();
         assert_eq!(
             serde_parsed.schema_version,
@@ -1683,7 +1691,7 @@ mod tests {
         // Legacy config without custom_themes still loads cleanly
         let legacy: UserPreferences =
             serde_json::from_str(r#"{"theme":"Midnight","paper_tint":2}"#).unwrap();
-        assert!(legacy.custom_themes.is_empty());
+        assert_eq!(legacy.custom_themes, []);
         assert_eq!(legacy.active_custom_theme_id, None);
         assert_eq!(legacy.paper_tint, 2);
     }

@@ -904,7 +904,7 @@ pub fn t(lang: ResolvedLanguage, key: &str) -> &'static str {
         .unwrap_or("")
 }
 
-/// Maps a Win32 `LANGID` to the corresponding BarePDF UI [`Language`].
+/// Maps a Win32 `LANGID` to the corresponding `BarePDF` UI [`Language`].
 #[must_use]
 pub const fn detect_system_language_from_lcid(lang_id: u16) -> Language {
     let primary_lang = lang_id & 0x3FF; // LANGID primary language bits
@@ -1063,8 +1063,7 @@ mod tests {
         let lookup = |name: &str| -> Option<String> {
             match name {
                 "LC_ALL" => Some("en_US.UTF-8".to_owned()),
-                "LC_MESSAGES" => Some("tr_TR.UTF-8".to_owned()),
-                "LANG" => Some("tr_TR.UTF-8".to_owned()),
+                "LC_MESSAGES" | "LANG" => Some("tr_TR.UTF-8".to_owned()),
                 _ => None,
             }
         };

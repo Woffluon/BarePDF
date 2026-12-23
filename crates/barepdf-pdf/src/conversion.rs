@@ -183,8 +183,11 @@ impl From<ConversionError> for PdfError {
         match error {
             ConversionError::Pdf(pdf_error) => pdf_error,
             ConversionError::Cancelled => Self::Cancelled,
-            ConversionError::Io { source, .. } => Self::FileAccess {
-                source: Arc::new(source),
+            ConversionError::Io { operation, source } => Self::FileAccess {
+                source: Arc::new(io::Error::new(
+                    source.kind(),
+                    format!("{operation}: {source}"),
+                )),
             },
             ConversionError::ImageEncoding { page_index, source } => Self::RenderingFailed {
                 page_index: page_index.get(),
@@ -544,7 +547,7 @@ impl StagingDirectory {
                         output_stem: output_stem.to_owned(),
                     });
                 }
-                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
                 Err(source) => {
                     return Err(io_failure(
                         "could not create conversion staging directory",
@@ -593,7 +596,7 @@ impl StagingDirectory {
                     self.path = None;
                     return Ok(destination);
                 }
-                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
                 Err(source) => {
                     return Err(io_failure(
                         "could not publish converted output atomically",
@@ -648,7 +651,7 @@ mod tests {
     fn clearing_password_overwrites_its_utf8_buffer() {
         let mut password = JobPassword::new("sensitive".to_owned());
         password.clear();
-        assert!(password.bytes_for_test().is_empty());
+        assert_eq!(password.bytes_for_test(), &[] as &[u8]);
     }
 
     #[test]
@@ -676,6 +679,8 @@ mod tests {
         let mapped_io = PdfError::from(conv_io);
         assert!(matches!(mapped_io, PdfError::FileAccess { .. }));
         assert!(mapped_io.source().is_some());
+        assert!(mapped_io.to_string().contains("write file"));
+        assert!(mapped_io.to_string().contains("disk full"));
 
         let conv_encode = ConversionError::ImageEncoding {
             page_index: PageIndex::from_raw(3),

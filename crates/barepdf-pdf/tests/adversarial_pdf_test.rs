@@ -1,6 +1,8 @@
 #![allow(deprecated)]
 #![forbid(unsafe_code)]
 
+use std::fmt::Write as _;
+
 use barepdf_core::{
     AnnotationRecord, PageIndex, PdfError, Rotation, MAX_ANNOTATIONS_PER_PAGE,
     MAX_ANNOTATION_QUADS, MAX_FORM_FIELDS_PER_DOCUMENT, MAX_FORM_FIELD_VALUE_BYTES,
@@ -63,7 +65,7 @@ fn decode_base64(value: &str) -> Vec<u8> {
         bits += 6;
         if bits >= 8 {
             bits -= 8;
-            output.push((accumulator >> bits) as u8);
+            output.push(u8::try_from((accumulator >> bits) & 0xFF).unwrap_or(0));
             accumulator &= (1_u32 << bits) - 1;
         }
     }
@@ -451,7 +453,7 @@ fn annotations_exceeding_page_limit_are_safely_bounded() {
         if !annot_refs.is_empty() {
             annot_refs.push(' ');
         }
-        annot_refs.push_str(&format!("{obj_id} 0 R"));
+        let _ = write!(annot_refs, "{obj_id} 0 R");
         objects.push("<< /Type /Annot /Subtype /Stamp /Rect [10 10 20 20] >>".to_string());
     }
     objects[2] = format!(
@@ -527,11 +529,11 @@ fn form_fields_exceeding_document_limit_are_safely_bounded() {
         if !all_field_refs.is_empty() {
             all_field_refs.push(' ');
         }
-        all_field_refs.push_str(&format!("{obj_id} 0 R"));
+        let _ = write!(all_field_refs, "{obj_id} 0 R");
         if !p1_annots.is_empty() {
             p1_annots.push(' ');
         }
-        p1_annots.push_str(&format!("{obj_id} 0 R"));
+        let _ = write!(p1_annots, "{obj_id} 0 R");
         objects.push(format!(
             "<< /Type /Annot /Subtype /Widget /FT /Tx /T (f_{i}) /V (v) /Rect [10 10 50 30] /P 3 0 R /F 4 >>"
         ));
@@ -540,11 +542,11 @@ fn form_fields_exceeding_document_limit_are_safely_bounded() {
     for j in 0..p2_count {
         let idx = p1_count + j;
         let obj_id = 5 + idx;
-        all_field_refs.push_str(&format!(" {obj_id} 0 R"));
+        let _ = write!(all_field_refs, " {obj_id} 0 R");
         if !p2_annots.is_empty() {
             p2_annots.push(' ');
         }
-        p2_annots.push_str(&format!("{obj_id} 0 R"));
+        let _ = write!(p2_annots, "{obj_id} 0 R");
         objects.push(format!(
             "<< /Type /Annot /Subtype /Widget /FT /Tx /T (f_{idx}) /V (v) /Rect [10 10 50 30] /P 4 0 R /F 4 >>"
         ));

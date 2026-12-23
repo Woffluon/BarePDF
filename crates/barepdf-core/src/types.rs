@@ -778,13 +778,14 @@ pub struct CompressionReport {
 impl CompressionReport {
     /// Builds a [`CompressionReport`] from pre- and post-compression file sizes.
     #[must_use]
-    #[allow(clippy::cast_precision_loss)]
     pub fn from_sizes(original_bytes: u64, compressed_bytes: u64) -> Self {
         let saved_percent = if original_bytes == 0 || compressed_bytes >= original_bytes {
             0.0
         } else {
-            let saved = original_bytes - compressed_bytes;
-            ((saved as f64 / original_bytes as f64) * 100.0) as f32
+            let saved = u128::from(original_bytes - compressed_bytes);
+            let orig = u128::from(original_bytes);
+            let basis_points = (saved.saturating_mul(10_000).saturating_add(orig / 2)) / orig;
+            f32::from(u16::try_from(basis_points).unwrap_or(10_000)) / 100.0
         };
         Self {
             original_bytes,
@@ -990,11 +991,11 @@ impl AnnotationAction {
 /// Smooths a polyline using quadratic Bézier curve interpolation through midpoints.
 #[must_use]
 pub fn smooth_ink_points(points: &[(f32, f32)]) -> Vec<(f32, f32)> {
+    const SUBDIVISIONS: usize = 4;
     if points.len() < 3 {
         return points.to_vec();
     }
 
-    const SUBDIVISIONS: usize = 4;
     let n = points.len();
     let mut smoothed = Vec::with_capacity(1 + n * SUBDIVISIONS);
     let p0 = points[0];
@@ -1004,7 +1005,10 @@ pub fn smooth_ink_points(points: &[(f32, f32)]) -> Vec<(f32, f32)> {
     for i in 0..(n - 1) {
         let p_curr = points[i];
         let p_next = points[i + 1];
-        midpoints.push(((p_curr.0 + p_next.0) * 0.5, (p_curr.1 + p_next.1) * 0.5));
+        midpoints.push((
+            f32::midpoint(p_curr.0, p_next.0),
+            f32::midpoint(p_curr.1, p_next.1),
+        ));
     }
 
     let mut curr = p0;
@@ -1092,15 +1096,21 @@ fn clip_segment_against_ellipse(
     let mut surviving = Vec::with_capacity(2);
 
     if u1 > 0.0 {
-        let end_t = u1.min(1.0);
-        let end_pt = (a.0 + end_t * (b.0 - a.0), a.1 + end_t * (b.1 - a.1));
-        surviving.push((a, end_pt));
+        let prefix_ratio = u1.min(1.0);
+        let prefix_point = (
+            a.0 + prefix_ratio * (b.0 - a.0),
+            a.1 + prefix_ratio * (b.1 - a.1),
+        );
+        surviving.push((a, prefix_point));
     }
 
     if u2 < 1.0 {
-        let start_t = u2.max(0.0);
-        let start_pt = (a.0 + start_t * (b.0 - a.0), a.1 + start_t * (b.1 - a.1));
-        surviving.push((start_pt, b));
+        let suffix_ratio = u2.max(0.0);
+        let suffix_point = (
+            a.0 + suffix_ratio * (b.0 - a.0),
+            a.1 + suffix_ratio * (b.1 - a.1),
+        );
+        surviving.push((suffix_point, b));
     }
 
     (surviving, true)
@@ -1762,7 +1772,7 @@ mod tests {
     fn document_annotations_free_text_and_backward_compatibility() {
         let mut annotations = DocumentAnnotations::default();
         assert!(annotations.is_empty());
-        assert!(annotations.free_texts.is_empty());
+        assert_eq!(annotations.free_texts, []);
 
         let id = uuid::Uuid::nil();
         annotations.free_texts.push(FreeTextAnnotation {
@@ -1781,7 +1791,7 @@ mod tests {
         let legacy_deserialized: DocumentAnnotations =
             serde_json::from_str(legacy_json).expect("legacy JSON deserialization succeeds");
         assert!(legacy_deserialized.is_empty());
-        assert!(legacy_deserialized.free_texts.is_empty());
+        assert_eq!(legacy_deserialized.free_texts, []);
 
         // Full round-trip
         let serialized = serde_json::to_string(&annotations).expect("serialization succeeds");
@@ -1978,6 +1988,6 @@ mod tests {
         });
         let decoded: FormFieldRecord =
             serde_json::from_value(legacy_json).expect("deserializes legacy JSON without options");
-        assert!(decoded.options.is_empty());
+        assert_eq!(decoded.options, [] as [String; 0]);
     }
 }

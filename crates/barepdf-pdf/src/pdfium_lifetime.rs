@@ -8,7 +8,7 @@ static PDFIUM: OnceLock<Pdfium> = OnceLock::new();
 static PDFIUM_INIT: Mutex<()> = Mutex::new(());
 static PDFIUM_FFI_GATE: PriorityFfiGate = PriorityFfiGate::new();
 
-/// Priority tier for acquiring the process-wide PDFium FFI gate.
+/// Priority tier for acquiring the process-wide `PDFium` FFI gate.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FfiPriority {
     /// Interactive UI-facing operations (document open, visible render, text/geometry, outline, form/annotation reads).
@@ -17,12 +17,18 @@ pub enum FfiPriority {
     Background,
 }
 
+struct GateState {
+    held: bool,
+    interactive_waiters: usize,
+}
+
 /// Process-wide FFI gate that gives waiting [`FfiPriority::Interactive`] tasks precedence over [`FfiPriority::Background`] batch work.
 pub struct PriorityFfiGate {
-    state: Mutex<bool>,
+    state: Mutex<GateState>,
     interactive_waiters: AtomicUsize,
     poisoned: AtomicBool,
-    cvar: Condvar,
+    interactive_cvar: Condvar,
+    background_cvar: Condvar,
 }
 
 /// RAII guard releasing [`PriorityFfiGate`] when dropped.
@@ -35,10 +41,14 @@ impl PriorityFfiGate {
     #[must_use]
     pub const fn new() -> Self {
         Self {
-            state: Mutex::new(false),
+            state: Mutex::new(GateState {
+                held: false,
+                interactive_waiters: 0,
+            }),
             interactive_waiters: AtomicUsize::new(0),
             poisoned: AtomicBool::new(false),
-            cvar: Condvar::new(),
+            interactive_cvar: Condvar::new(),
+            background_cvar: Condvar::new(),
         }
     }
 
@@ -48,20 +58,24 @@ impl PriorityFfiGate {
         let start = std::time::Instant::now();
         match priority {
             FfiPriority::Interactive => {
-                self.interactive_waiters.fetch_add(1, Ordering::AcqRel);
-                let mut held = self.lock_state();
-                while *held {
-                    held = self.wait_state(held);
+                let mut state = self.lock_state();
+                state.interactive_waiters = state.interactive_waiters.saturating_add(1);
+                self.interactive_waiters
+                    .store(state.interactive_waiters, Ordering::Release);
+                while state.held {
+                    state = self.wait_state(&self.interactive_cvar, state);
                 }
-                *held = true;
-                self.interactive_waiters.fetch_sub(1, Ordering::AcqRel);
+                state.interactive_waiters = state.interactive_waiters.saturating_sub(1);
+                self.interactive_waiters
+                    .store(state.interactive_waiters, Ordering::Release);
+                state.held = true;
             }
             FfiPriority::Background => {
-                let mut held = self.lock_state();
-                while *held || self.interactive_waiters.load(Ordering::Acquire) > 0 {
-                    held = self.wait_state(held);
+                let mut state = self.lock_state();
+                while state.held || state.interactive_waiters > 0 {
+                    state = self.wait_state(&self.background_cvar, state);
                 }
-                *held = true;
+                state.held = true;
             }
         }
         let waited = start.elapsed();
@@ -69,6 +83,12 @@ impl PriorityFfiGate {
             tracing::warn!(
                 wait_ms = waited.as_millis(),
                 "Interactive FFI gate wait exceeded 20ms"
+            );
+        }
+        if priority == FfiPriority::Background && waited > std::time::Duration::from_secs(2) {
+            tracing::warn!(
+                wait_ms = waited.as_millis(),
+                "Background FFI gate wait exceeded 2s"
             );
         }
         PriorityFfiGuard { gate: self }
@@ -95,15 +115,19 @@ impl PriorityFfiGate {
         }
     }
 
-    fn lock_state(&self) -> MutexGuard<'_, bool> {
+    fn lock_state(&self) -> MutexGuard<'_, GateState> {
         self.state.lock().unwrap_or_else(|poisoned| {
             self.mark_poisoned("FFI gate state mutex poisoned on lock");
             poisoned.into_inner()
         })
     }
 
-    fn wait_state<'a>(&self, guard: MutexGuard<'a, bool>) -> MutexGuard<'a, bool> {
-        self.cvar.wait(guard).unwrap_or_else(|poisoned| {
+    fn wait_state<'a>(
+        &self,
+        cvar: &Condvar,
+        guard: MutexGuard<'a, GateState>,
+    ) -> MutexGuard<'a, GateState> {
+        cvar.wait(guard).unwrap_or_else(|poisoned| {
             self.mark_poisoned("FFI gate state mutex poisoned on wait");
             poisoned.into_inner()
         })
@@ -122,9 +146,13 @@ impl Drop for PriorityFfiGuard<'_> {
             self.gate
                 .mark_poisoned("thread panicked while holding PDFium FFI guard");
         }
-        let mut held = self.gate.lock_state();
-        *held = false;
-        self.gate.cvar.notify_all();
+        let mut state = self.gate.lock_state();
+        state.held = false;
+        if state.interactive_waiters > 0 {
+            self.gate.interactive_cvar.notify_one();
+        } else {
+            self.gate.background_cvar.notify_one();
+        }
     }
 }
 
@@ -140,19 +168,19 @@ pub fn yield_ffi_between_pages<'a>(
     }
 }
 
-/// Returns the global process-wide PDFium priority FFI gate.
+/// Returns the global process-wide `PDFium` priority FFI gate.
 #[must_use]
 pub fn pdfium_ffi_gate() -> &'static PriorityFfiGate {
     &PDFIUM_FFI_GATE
 }
 
-/// Acquires the global PDFium FFI gate with the specified priority.
+/// Acquires the global `PDFium` FFI gate with the specified priority.
 #[must_use]
 pub fn acquire_pdfium_ffi(priority: FfiPriority) -> PriorityFfiGuard<'static> {
     PDFIUM_FFI_GATE.acquire(priority)
 }
 
-/// Acquires the global process-wide lock for thread-unsafe PDFium FFI interactions at [`FfiPriority::Background`] priority.
+/// Acquires the global process-wide lock for thread-unsafe `PDFium` FFI interactions at [`FfiPriority::Background`] priority.
 ///
 /// Automatically recovers from mutex poisoning if a previous thread panicked while
 /// holding the lock.

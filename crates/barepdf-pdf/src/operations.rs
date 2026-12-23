@@ -13,7 +13,8 @@ use pdfium_render::prelude::*;
 
 use crate::jpeg_encoder::{encode_gray_jpeg, encode_rgb_jpeg};
 use crate::pdfium_lifetime::{
-    pdfium_ffi_gate, process_pdfium, yield_ffi_between_pages, FfiPriority, PriorityFfiGuard,
+    pdfium_ffi_gate, process_pdfium, yield_ffi_between_pages, FfiPriority, PriorityFfiGate,
+    PriorityFfiGuard,
 };
 use crate::{display_file_name, OperationContext, PdfOperationStage, ProgressCallback};
 
@@ -126,87 +127,19 @@ impl PdfOperations {
         let mut ffi_guard = Some(gate.acquire(FfiPriority::Background));
         let pdfium = process_pdfium()?;
         let mut new_doc = pdfium.create_new_pdf().map_err(map_pdfium_error)?;
-        let mut total_merged_pages: u32 = 0;
-
+        let mut merge_state = MergeProgressState {
+            pdfium,
+            new_doc: &mut new_doc,
+            gate,
+            ffi_guard: &mut ffi_guard,
+            ctx: &mut ctx,
+            total_files,
+            total_merged_pages: 0,
+        };
         for (file_idx, input) in inputs.iter().enumerate() {
-            ctx.check_cancelled()?;
-            let file_idx_u32 = u32::try_from(file_idx).unwrap_or(u32::MAX);
-            let file_step = file_idx_u32.saturating_add(1);
-            let file_name = display_file_name(input.path);
-            if total_files == 1 {
-                ctx.emit(
-                    PdfOperationStage::ReadingSource,
-                    0,
-                    0,
-                    format!("Reading {file_name}"),
-                );
-            } else {
-                let base_pct =
-                    u32::try_from((u64::from(file_idx_u32) * 100) / u64::from(total_files))
-                        .unwrap_or(100);
-                ctx.emit(
-                    PdfOperationStage::ReadingSource,
-                    base_pct,
-                    100,
-                    format!("Reading {file_name} (file {file_step}/{total_files})"),
-                );
-            }
-
-            let src_doc = pdfium
-                .load_pdf_from_file(input.path, input.password)
-                .map_err(|error| map_pdfium_load_error(error, input.password.is_some()))?;
-            let page_count = src_doc.pages().len();
-            let src_pages = validate_operation_page_count(
-                page_count,
-                &format!("Input file '{}' contains no pages", input.path.display()),
-            )?;
-            total_merged_pages =
-                total_merged_pages
-                    .checked_add(src_pages.get())
-                    .ok_or_else(|| {
-                        PdfError::InvalidPdfReason(
-                            "Merged PDF page count exceeds supported range".into(),
-                        )
-                    })?;
-            let merged_count = PageCount::new(total_merged_pages)
-                .ok_or_else(|| PdfError::InvalidPdfReason("Merged PDF contains no pages".into()))?;
-            barepdf_core::validate_document_page_count(merged_count)
-                .map_err(|error| PdfError::InvalidPdfReason(error.to_string()))?;
-
-            let page_total = src_pages.get();
-            for src_idx in 0..page_count {
-                ctx.check_cancelled()?;
-                let dest_idx = new_doc.pages().len();
-                new_doc
-                    .pages_mut()
-                    .copy_page_from_document(&src_doc, src_idx, dest_idx)
-                    .map_err(map_pdfium_error)?;
-                yield_ffi_between_pages(gate, &mut ffi_guard);
-                ctx.check_cancelled()?;
-                let page_step = u32::try_from(src_idx).unwrap_or(0).saturating_add(1);
-                if total_files == 1 {
-                    ctx.emit(
-                        PdfOperationStage::ProcessingPage,
-                        page_step,
-                        page_total,
-                        format!("Merged {file_name}: page {page_step}/{page_total}"),
-                    );
-                } else {
-                    let pct = (u64::from(file_idx_u32) * 100
-                        + (u64::from(page_step) * 100) / u64::from(page_total))
-                        / u64::from(total_files);
-                    ctx.emit(
-                        PdfOperationStage::ProcessingPage,
-                        u32::try_from(pct).unwrap_or(100),
-                        100,
-                        format!(
-                            "Merged {file_name}: page {page_step}/{page_total} (file {file_step}/{total_files})"
-                        ),
-                    );
-                }
-            }
-            drop(src_doc);
+            merge_state.merge_single_input(input, file_idx)?;
         }
+        let total_merged_pages = merge_state.total_merged_pages;
 
         ctx.check_cancelled()?;
         let final_total = if total_files == 1 {
@@ -331,8 +264,10 @@ impl PdfOperations {
         validate_page_selection(pages, total_pages)
             .map_err(|e| PdfError::InvalidPdfReason(e.to_string()))?;
 
-        let extracted_raw = u32::try_from(pages.len()).map_err(|_| {
-            PdfError::InvalidPdfReason("Extracted page count exceeds supported range".into())
+        let extracted_raw = u32::try_from(pages.len()).map_err(|err| {
+            PdfError::InvalidPdfReason(format!(
+                "Extracted page count exceeds supported range: {err}"
+            ))
         })?;
         let extracted_count = PageCount::new(extracted_raw).ok_or_else(|| {
             PdfError::InvalidPdfReason("No pages specified for extraction".into())
@@ -379,7 +314,7 @@ impl PdfOperations {
         Ok(())
     }
 
-    /// Splits a PDF into single-page PDF files saved in output_dir.
+    /// Splits a PDF into single-page PDF files saved in `output_dir`.
     ///
     /// # Errors
     ///
@@ -494,84 +429,18 @@ impl PdfOperations {
         let total = validated_total.get();
 
         let mut output_paths = Vec::with_capacity(total as usize);
+        let mut split_state = SplitLoopState {
+            pdfium,
+            gate,
+            ffi_guard: &mut ffi_guard,
+            src_doc: &mut src_doc,
+            ctx: &mut ctx,
+            output_dir,
+            trimmed_base,
+            output_paths: &mut output_paths,
+        };
         for i in 0..total_pages {
-            if let Err(error) = ctx.check_cancelled() {
-                if ffi_guard.is_none() {
-                    ffi_guard = Some(gate.acquire(FfiPriority::Background));
-                }
-                drop(src_doc.take());
-                drop(ffi_guard.take());
-                rollback_created_files(&output_paths);
-                return Err(error);
-            }
-            if ffi_guard.is_none() {
-                ffi_guard = Some(gate.acquire(FfiPriority::Background));
-            }
-            let file_name = format!("{trimmed_base}_page_{}.pdf", i + 1);
-            let out_path = output_dir.join(&file_name);
-
-            let staged_result = (|| -> Result<StagedTempFile, PdfError> {
-                let doc_ref = src_doc
-                    .as_ref()
-                    .ok_or_else(|| PdfError::InvalidPdfReason("Source PDF unavailable".into()))?;
-                let mut page_doc = pdfium.create_new_pdf().map_err(map_pdfium_error)?;
-                page_doc
-                    .pages_mut()
-                    .copy_page_from_document(doc_ref, i, 0)
-                    .map_err(map_pdfium_error)?;
-                ctx.check_cancelled()?;
-                let mut staged = StagedTempFile::create(&out_path)?;
-                if let Err(error) = page_doc.save_to_writer(&mut staged) {
-                    return Err(staged.map_save_error(error));
-                }
-                drop(page_doc);
-                Ok(staged)
-            })();
-
-            let staged = match staged_result {
-                Ok(staged) => staged,
-                Err(error) => {
-                    drop(src_doc.take());
-                    drop(ffi_guard.take());
-                    rollback_created_files(&output_paths);
-                    return Err(error);
-                }
-            };
-
-            if i + 1 == total_pages {
-                drop(src_doc.take());
-            }
-            drop(ffi_guard.take());
-            if gate.has_interactive_waiters() {
-                std::thread::yield_now();
-            }
-
-            if let Err(error) = ctx.check_cancelled() {
-                drop(staged);
-                if src_doc.is_some() {
-                    let _guard = gate.acquire(FfiPriority::Background);
-                    drop(src_doc.take());
-                }
-                rollback_created_files(&output_paths);
-                return Err(error);
-            }
-
-            if let Err(error) = staged.commit(&out_path) {
-                if src_doc.is_some() {
-                    let _guard = gate.acquire(FfiPriority::Background);
-                    drop(src_doc.take());
-                }
-                rollback_created_files(&output_paths);
-                return Err(error);
-            }
-            output_paths.push(out_path);
-            let step = u32::try_from(i).unwrap_or(0).saturating_add(1);
-            ctx.emit(
-                PdfOperationStage::ProcessingPage,
-                step,
-                total,
-                format!("Split page {step}/{total} -> {file_name}"),
-            );
+            split_state.write_single_page(i, total_pages, total)?;
         }
 
         ctx.emit(
@@ -664,102 +533,24 @@ impl PdfOperations {
         let mut output_paths = Vec::with_capacity(total_parts);
         let mut completed_pages: u32 = 0;
 
+        let mut split_state = SplitLoopState {
+            pdfium,
+            gate,
+            ffi_guard: &mut ffi_guard,
+            src_doc: &mut src_doc,
+            ctx: &mut ctx,
+            output_dir,
+            trimmed_base,
+            output_paths: &mut output_paths,
+        };
         for (part_idx, selection) in selections.iter().enumerate() {
-            if let Err(error) = ctx.check_cancelled() {
-                if ffi_guard.is_none() {
-                    ffi_guard = Some(gate.acquire(FfiPriority::Background));
-                }
-                drop(src_doc.take());
-                drop(ffi_guard.take());
-                rollback_created_files(&output_paths);
-                return Err(error);
-            }
-            if ffi_guard.is_none() {
-                ffi_guard = Some(gate.acquire(FfiPriority::Background));
-            }
-            let file_name = format!("{trimmed_base}_part_{:03}.pdf", part_idx + 1);
-            let out_path = output_dir.join(&file_name);
-
-            let staged_result = (|| -> Result<StagedTempFile, PdfError> {
-                let mut part_doc = pdfium.create_new_pdf().map_err(map_pdfium_error)?;
-                for &page_idx in selection {
-                    ctx.check_cancelled()?;
-                    if ffi_guard.is_none() {
-                        ffi_guard = Some(gate.acquire(FfiPriority::Background));
-                    }
-                    let doc_ref = src_doc.as_ref().ok_or_else(|| {
-                        PdfError::InvalidPdfReason("Source PDF unavailable".into())
-                    })?;
-                    let p_idx = to_pdfium_page_index(page_idx)?;
-                    let dest_idx = part_doc.pages().len();
-                    part_doc
-                        .pages_mut()
-                        .copy_page_from_document(doc_ref, p_idx, dest_idx)
-                        .map_err(map_pdfium_error)?;
-                    yield_ffi_between_pages(gate, &mut ffi_guard);
-                    completed_pages = completed_pages.saturating_add(1);
-                    ctx.emit(
-                        PdfOperationStage::ProcessingPage,
-                        completed_pages,
-                        total_pages_work,
-                        format!(
-                            "Copied page {} into {file_name} ({completed_pages}/{total_pages_work})",
-                            page_idx.get().saturating_add(1)
-                        ),
-                    );
-                }
-                ctx.check_cancelled()?;
-                if ffi_guard.is_none() {
-                    ffi_guard = Some(gate.acquire(FfiPriority::Background));
-                }
-                let mut staged = StagedTempFile::create(&out_path)?;
-                if let Err(error) = part_doc.save_to_writer(&mut staged) {
-                    return Err(staged.map_save_error(error));
-                }
-                drop(part_doc);
-                Ok(staged)
-            })();
-
-            let staged = match staged_result {
-                Ok(staged) => staged,
-                Err(error) => {
-                    if ffi_guard.is_none() {
-                        ffi_guard = Some(gate.acquire(FfiPriority::Background));
-                    }
-                    drop(src_doc.take());
-                    drop(ffi_guard.take());
-                    rollback_created_files(&output_paths);
-                    return Err(error);
-                }
-            };
-
-            if part_idx + 1 == total_parts {
-                drop(src_doc.take());
-            }
-            drop(ffi_guard.take());
-            if gate.has_interactive_waiters() {
-                std::thread::yield_now();
-            }
-
-            if let Err(error) = ctx.check_cancelled() {
-                drop(staged);
-                if src_doc.is_some() {
-                    let _guard = gate.acquire(FfiPriority::Background);
-                    drop(src_doc.take());
-                }
-                rollback_created_files(&output_paths);
-                return Err(error);
-            }
-
-            if let Err(error) = staged.commit(&out_path) {
-                if src_doc.is_some() {
-                    let _guard = gate.acquire(FfiPriority::Background);
-                    drop(src_doc.take());
-                }
-                rollback_created_files(&output_paths);
-                return Err(error);
-            }
-            output_paths.push(out_path);
+            split_state.write_range_part(
+                part_idx,
+                total_parts,
+                selection,
+                total_pages_work,
+                &mut completed_pages,
+            )?;
         }
 
         ctx.emit(
@@ -1077,12 +868,12 @@ impl PdfOperations {
         Ok(())
     }
 
-    /// Reorders pages in source PDF according to new_order and writes to output.
+    /// Reorders pages in source PDF according to `new_order` and writes to output.
     ///
     /// # Errors
     ///
-    /// Returns `PdfError` if source file is missing, new_order is empty,
-    /// new_order length does not match page count, duplicate or out-of-bounds indices are present,
+    /// Returns `PdfError` if source file is missing, `new_order` is empty,
+    /// `new_order` length does not match page count, duplicate or out-of-bounds indices are present,
     /// or output file cannot be saved.
     pub fn reorder_pages(
         source: &Path,
@@ -1177,7 +968,7 @@ impl PdfOperations {
         let total_pages_u32 =
             validate_operation_page_count(total_pages, "Source PDF contains no pages")?.get();
 
-        if new_order.len() != total_pages as usize {
+        if new_order.len() != usize::try_from(total_pages).unwrap_or(usize::MAX) {
             return Err(PdfError::InvalidPdfReason(format!(
                 "Reorder list length ({}) does not match document page count ({})",
                 new_order.len(),
@@ -1396,33 +1187,6 @@ impl PdfOperations {
         Ok(())
     }
 
-    /// Flattens annotations into the PDF and writes to output. Alias for `save_with_annotations`.
-    ///
-    /// # Errors
-    ///
-    /// Returns `PdfError` if source file is missing, cannot be loaded, or output file cannot be saved.
-    pub fn save_annotations(
-        source: &Path,
-        annotations: &barepdf_core::DocumentAnnotations,
-        output: &Path,
-    ) -> Result<(), PdfError> {
-        Self::save_with_annotations(source, annotations, output)
-    }
-
-    /// Flattens annotations into the PDF using an optional password. Alias for `save_with_annotations_with_password`.
-    ///
-    /// # Errors
-    ///
-    /// Returns `PdfError` if source file is missing, cannot be loaded with the password, or output file cannot be saved.
-    pub fn save_annotations_with_password(
-        source: &Path,
-        annotations: &barepdf_core::DocumentAnnotations,
-        output: &Path,
-        password: Option<&str>,
-    ) -> Result<(), PdfError> {
-        Self::save_with_annotations_with_password(source, annotations, output, password)
-    }
-
     /// Flattens highlights, ink strokes, signature stamps, and free text annotations into the PDF and writes to output.
     ///
     /// # Errors
@@ -1591,8 +1355,8 @@ impl PdfOperations {
                 "No input images provided for PDF creation".into(),
             ));
         }
-        let image_count_u32 = u32::try_from(image_paths.len()).map_err(|_| {
-            PdfError::InvalidPdfReason("Image count exceeds supported range".into())
+        let image_count_u32 = u32::try_from(image_paths.len()).map_err(|err| {
+            PdfError::InvalidPdfReason(format!("Image count exceeds supported range: {err}"))
         })?;
         let page_count = PageCount::new(image_count_u32).ok_or_else(|| {
             PdfError::InvalidPdfReason("No input images provided for PDF creation".into())
@@ -1627,101 +1391,19 @@ impl PdfOperations {
         let mut doc = pdfium.create_new_pdf().map_err(map_pdfium_error)?;
 
         for (idx, path) in image_paths.iter().enumerate() {
+            append_image_page(
+                &mut doc,
+                path,
+                sizing,
+                decoder,
+                &mut ctx,
+                idx,
+                image_count_u32,
+            )?;
+            yield_ffi_between_pages(gate, &mut ffi_guard);
             ctx.check_cancelled()?;
             let step = u32::try_from(idx).unwrap_or(0).saturating_add(1);
             let file_name = display_file_name(path);
-            ctx.emit(
-                PdfOperationStage::ReadingSource,
-                step.saturating_sub(1),
-                image_count_u32,
-                format!("Reading image {file_name} ({step}/{image_count_u32})"),
-            );
-
-            let jpeg_dims = if is_jpeg_file(path)? {
-                read_jpeg_dimensions(path)?
-            } else {
-                None
-            };
-
-            if let Some((img_w, img_h)) = jpeg_dims {
-                validate_image_dimensions(img_w, img_h)?;
-                let (page_w, page_h, draw_w, draw_h, offset_x, offset_y) =
-                    compute_image_page_layout(img_w, img_h, sizing);
-
-                let file = std::fs::File::open(path).map_err(|err| PdfError::FileAccess {
-                    source: Arc::new(err),
-                })?;
-                let mut page = doc
-                    .pages_mut()
-                    .create_page_at_end(PdfPagePaperSize::Custom(
-                        PdfPoints::new(page_w),
-                        PdfPoints::new(page_h),
-                    ))
-                    .map_err(map_pdfium_error)?;
-                let mut img_obj =
-                    PdfPageImageObject::new_from_jpeg_reader(&doc, BufReader::new(file))
-                        .map_err(map_pdfium_error)?;
-                img_obj.scale(draw_w, draw_h).map_err(map_pdfium_error)?;
-                img_obj
-                    .translate(PdfPoints::new(offset_x), PdfPoints::new(offset_y))
-                    .map_err(map_pdfium_error)?;
-                page.objects_mut()
-                    .add_image_object(img_obj)
-                    .map_err(map_pdfium_error)?;
-                page.regenerate_content().map_err(map_pdfium_error)?;
-                drop(page);
-            } else {
-                let Some(decoder) = decoder else {
-                    return Err(PdfError::UnsupportedCapability {
-                        capability: "image_decoder",
-                    });
-                };
-                let bitmap = decoder
-                    .decode_rgba(path)
-                    .map_err(|err| PdfError::InvalidPdfReason(err.to_string()))?;
-                let img_w = bitmap.width();
-                let img_h = bitmap.height();
-                let (w_i32, h_i32) = validate_signature_image(img_w, img_h, bitmap.pixels())?;
-                validate_image_rgba_budget(img_w, img_h)?;
-                let (page_w, page_h, draw_w, draw_h, offset_x, offset_y) =
-                    compute_image_page_layout(img_w, img_h, sizing);
-
-                let mut bgra = Vec::new();
-                bgra.try_reserve_exact(bitmap.pixels().len())
-                    .map_err(|_| PdfError::OutOfMemoryBudget(bitmap.pixels().len()))?;
-                for &[r, g, b, a] in bitmap.pixels().as_chunks::<4>().0 {
-                    bgra.extend_from_slice(&[b, g, r, a]);
-                }
-                drop(bitmap);
-
-                let pdf_bitmap =
-                    PdfBitmap::from_bytes(w_i32, h_i32, PdfBitmapFormat::BGRA, &mut bgra)
-                        .map_err(map_pdfium_error)?;
-                let mut page = doc
-                    .pages_mut()
-                    .create_page_at_end(PdfPagePaperSize::Custom(
-                        PdfPoints::new(page_w),
-                        PdfPoints::new(page_h),
-                    ))
-                    .map_err(map_pdfium_error)?;
-                let mut img_obj = PdfPageImageObject::new(&doc).map_err(map_pdfium_error)?;
-                img_obj.set_bitmap(&pdf_bitmap).map_err(map_pdfium_error)?;
-                drop(pdf_bitmap);
-                drop(bgra);
-
-                img_obj.scale(draw_w, draw_h).map_err(map_pdfium_error)?;
-                img_obj
-                    .translate(PdfPoints::new(offset_x), PdfPoints::new(offset_y))
-                    .map_err(map_pdfium_error)?;
-                page.objects_mut()
-                    .add_image_object(img_obj)
-                    .map_err(map_pdfium_error)?;
-                page.regenerate_content().map_err(map_pdfium_error)?;
-                drop(page);
-            }
-
-            yield_ffi_between_pages(gate, &mut ffi_guard);
-            ctx.check_cancelled()?;
             ctx.emit(
                 PdfOperationStage::ProcessingPage,
                 step,
@@ -2073,18 +1755,18 @@ fn prepare_compressed_jpeg(
     let quality = mode.jpeg_quality();
     let jpeg_bytes = match pixels {
         ExtractedPixels::Gray(gray) => {
-            let sampled = if (dst_w, dst_h) != (src_w, src_h) {
-                downsample_area_average(&gray, src_w, src_h, dst_w, dst_h, 1)
-            } else {
+            let sampled = if (dst_w, dst_h) == (src_w, src_h) {
                 gray
+            } else {
+                downsample_area_average(&gray, src_w, src_h, dst_w, dst_h, 1)
             };
             encode_gray_jpeg(&sampled, dst_w, dst_h, quality).ok()?
         }
         ExtractedPixels::Rgb(rgb) => {
-            let sampled = if (dst_w, dst_h) != (src_w, src_h) {
-                downsample_area_average(&rgb, src_w, src_h, dst_w, dst_h, 3)
-            } else {
+            let sampled = if (dst_w, dst_h) == (src_w, src_h) {
                 rgb
+            } else {
+                downsample_area_average(&rgb, src_w, src_h, dst_w, dst_h, 3)
             };
             encode_rgb_jpeg(&sampled, dst_w, dst_h, quality).ok()?
         }
@@ -2251,8 +1933,9 @@ fn validate_operation_page_count(
     raw_len: PdfPageIndex,
     empty_reason: &str,
 ) -> Result<PageCount, PdfError> {
-    let count = u32::try_from(raw_len)
-        .map_err(|_| PdfError::InvalidPdfReason("PDF page count exceeds supported range".into()))?;
+    let count = u32::try_from(raw_len).map_err(|err| {
+        PdfError::InvalidPdfReason(format!("PDF page count exceeds supported range: {err}"))
+    })?;
     let page_count =
         PageCount::new(count).ok_or_else(|| PdfError::InvalidPdfReason(empty_reason.into()))?;
     barepdf_core::validate_document_page_count(page_count)
@@ -2278,10 +1961,12 @@ fn validate_signature_image(width: u32, height: u32, rgba: &[u8]) -> Result<(i32
             rgba.len()
         )));
     }
-    let w_i32 = i32::try_from(width)
-        .map_err(|_| PdfError::InvalidPdfReason("signature image width out of bounds".into()))?;
-    let h_i32 = i32::try_from(height)
-        .map_err(|_| PdfError::InvalidPdfReason("signature image height out of bounds".into()))?;
+    let w_i32 = i32::try_from(width).map_err(|err| {
+        PdfError::InvalidPdfReason(format!("signature image width out of bounds: {err}"))
+    })?;
+    let h_i32 = i32::try_from(height).map_err(|err| {
+        PdfError::InvalidPdfReason(format!("signature image height out of bounds: {err}"))
+    })?;
     Ok((w_i32, h_i32))
 }
 
@@ -3157,14 +2842,382 @@ fn rollback_created_files(paths: &[PathBuf]) {
     }
 }
 
+struct MergeProgressState<'a, 'b, 'c> {
+    pdfium: &'a Pdfium,
+    new_doc: &'b mut PdfDocument<'a>,
+    gate: &'a PriorityFfiGate,
+    ffi_guard: &'b mut Option<PriorityFfiGuard<'a>>,
+    ctx: &'b mut OperationContext<'c>,
+    total_files: u32,
+    total_merged_pages: u32,
+}
+
+impl MergeProgressState<'_, '_, '_> {
+    fn merge_single_input(
+        &mut self,
+        input: &PdfOperationInput<'_>,
+        file_idx: usize,
+    ) -> Result<(), PdfError> {
+        self.ctx.check_cancelled()?;
+        let file_idx_u32 = u32::try_from(file_idx).unwrap_or(u32::MAX);
+        let file_step = file_idx_u32.saturating_add(1);
+        let file_name = display_file_name(input.path);
+        if self.total_files == 1 {
+            self.ctx.emit(
+                PdfOperationStage::ReadingSource,
+                0,
+                0,
+                format!("Reading {file_name}"),
+            );
+        } else {
+            let base_pct =
+                u32::try_from((u64::from(file_idx_u32) * 100) / u64::from(self.total_files))
+                    .unwrap_or(100);
+            self.ctx.emit(
+                PdfOperationStage::ReadingSource,
+                base_pct,
+                100,
+                format!(
+                    "Reading {file_name} (file {file_step}/{})",
+                    self.total_files
+                ),
+            );
+        }
+
+        let src_doc = self
+            .pdfium
+            .load_pdf_from_file(input.path, input.password)
+            .map_err(|error| map_pdfium_load_error(error, input.password.is_some()))?;
+        let page_count = src_doc.pages().len();
+        let src_pages = validate_operation_page_count(
+            page_count,
+            &format!("Input file '{}' contains no pages", input.path.display()),
+        )?;
+        self.total_merged_pages = self
+            .total_merged_pages
+            .checked_add(src_pages.get())
+            .ok_or_else(|| {
+                PdfError::InvalidPdfReason("Merged PDF page count exceeds supported range".into())
+            })?;
+        let merged_count = PageCount::new(self.total_merged_pages)
+            .ok_or_else(|| PdfError::InvalidPdfReason("Merged PDF contains no pages".into()))?;
+        barepdf_core::validate_document_page_count(merged_count)
+            .map_err(|error| PdfError::InvalidPdfReason(error.to_string()))?;
+
+        let page_total = src_pages.get();
+        for src_idx in 0..page_count {
+            self.ctx.check_cancelled()?;
+            let dest_idx = self.new_doc.pages().len();
+            self.new_doc
+                .pages_mut()
+                .copy_page_from_document(&src_doc, src_idx, dest_idx)
+                .map_err(map_pdfium_error)?;
+            yield_ffi_between_pages(self.gate, self.ffi_guard);
+            self.ctx.check_cancelled()?;
+            let page_step = u32::try_from(src_idx).unwrap_or(0).saturating_add(1);
+            if self.total_files == 1 {
+                self.ctx.emit(
+                    PdfOperationStage::ProcessingPage,
+                    page_step,
+                    page_total,
+                    format!("Merged {file_name}: page {page_step}/{page_total}"),
+                );
+            } else {
+                let pct = (u64::from(file_idx_u32) * 100
+                    + (u64::from(page_step) * 100) / u64::from(page_total))
+                    / u64::from(self.total_files);
+                self.ctx.emit(
+                    PdfOperationStage::ProcessingPage,
+                    u32::try_from(pct).unwrap_or(100),
+                    100,
+                    format!(
+                        "Merged {file_name}: page {page_step}/{page_total} (file {file_step}/{})",
+                        self.total_files
+                    ),
+                );
+            }
+        }
+        drop(src_doc);
+        Ok(())
+    }
+}
+
+struct SplitLoopState<'a, 'b, 'c> {
+    pdfium: &'a Pdfium,
+    gate: &'a PriorityFfiGate,
+    ffi_guard: &'b mut Option<PriorityFfiGuard<'a>>,
+    src_doc: &'b mut Option<PdfDocument<'a>>,
+    ctx: &'b mut OperationContext<'c>,
+    output_dir: &'b Path,
+    trimmed_base: &'b str,
+    output_paths: &'b mut Vec<PathBuf>,
+}
+
+impl SplitLoopState<'_, '_, '_> {
+    fn abort(&mut self, error: PdfError) -> PdfError {
+        if self.src_doc.is_some() {
+            if self.ffi_guard.is_none() {
+                *self.ffi_guard = Some(self.gate.acquire(FfiPriority::Background));
+            }
+            drop(self.src_doc.take());
+        }
+        drop(self.ffi_guard.take());
+        rollback_created_files(self.output_paths);
+        error
+    }
+
+    fn ensure_guard(&mut self) {
+        if self.ffi_guard.is_none() {
+            *self.ffi_guard = Some(self.gate.acquire(FfiPriority::Background));
+        }
+    }
+
+    fn finalize_part(
+        &mut self,
+        staged: StagedTempFile,
+        out_path: PathBuf,
+        is_last: bool,
+    ) -> Result<(), PdfError> {
+        if is_last {
+            drop(self.src_doc.take());
+        }
+        drop(self.ffi_guard.take());
+        if self.gate.has_interactive_waiters() {
+            std::thread::yield_now();
+        }
+        if let Err(error) = self.ctx.check_cancelled() {
+            drop(staged);
+            return Err(self.abort(error));
+        }
+        if let Err(error) = staged.commit(&out_path) {
+            return Err(self.abort(error));
+        }
+        self.output_paths.push(out_path);
+        Ok(())
+    }
+
+    fn write_single_page(
+        &mut self,
+        page_idx: PdfPageIndex,
+        total_pages: PdfPageIndex,
+        total: u32,
+    ) -> Result<(), PdfError> {
+        if let Err(error) = self.ctx.check_cancelled() {
+            return Err(self.abort(error));
+        }
+        self.ensure_guard();
+        let file_name = format!("{}_page_{}.pdf", self.trimmed_base, page_idx + 1);
+        let out_path = self.output_dir.join(&file_name);
+
+        let staged_result = (|| -> Result<StagedTempFile, PdfError> {
+            let doc_ref = self
+                .src_doc
+                .as_ref()
+                .ok_or_else(|| PdfError::InvalidPdfReason("Source PDF unavailable".into()))?;
+            let mut page_doc = self.pdfium.create_new_pdf().map_err(map_pdfium_error)?;
+            page_doc
+                .pages_mut()
+                .copy_page_from_document(doc_ref, page_idx, 0)
+                .map_err(map_pdfium_error)?;
+            self.ctx.check_cancelled()?;
+            let mut staged = StagedTempFile::create(&out_path)?;
+            if let Err(error) = page_doc.save_to_writer(&mut staged) {
+                return Err(staged.map_save_error(error));
+            }
+            drop(page_doc);
+            Ok(staged)
+        })();
+
+        let staged = match staged_result {
+            Ok(staged) => staged,
+            Err(error) => return Err(self.abort(error)),
+        };
+
+        self.finalize_part(staged, out_path, page_idx + 1 == total_pages)?;
+        let step = u32::try_from(page_idx).unwrap_or(0).saturating_add(1);
+        self.ctx.emit(
+            PdfOperationStage::ProcessingPage,
+            step,
+            total,
+            format!("Split page {step}/{total} -> {file_name}"),
+        );
+        Ok(())
+    }
+
+    fn write_range_part(
+        &mut self,
+        part_idx: usize,
+        total_parts: usize,
+        selection: &[PageIndex],
+        total_pages_work: u32,
+        completed_pages: &mut u32,
+    ) -> Result<(), PdfError> {
+        if let Err(error) = self.ctx.check_cancelled() {
+            return Err(self.abort(error));
+        }
+        self.ensure_guard();
+        let file_name = format!("{}_part_{:03}.pdf", self.trimmed_base, part_idx + 1);
+        let out_path = self.output_dir.join(&file_name);
+
+        let staged_result = (|| -> Result<StagedTempFile, PdfError> {
+            let mut part_doc = self.pdfium.create_new_pdf().map_err(map_pdfium_error)?;
+            for &page_idx in selection {
+                self.ctx.check_cancelled()?;
+                self.ensure_guard();
+                let doc_ref = self
+                    .src_doc
+                    .as_ref()
+                    .ok_or_else(|| PdfError::InvalidPdfReason("Source PDF unavailable".into()))?;
+                let p_idx = to_pdfium_page_index(page_idx)?;
+                let dest_idx = part_doc.pages().len();
+                part_doc
+                    .pages_mut()
+                    .copy_page_from_document(doc_ref, p_idx, dest_idx)
+                    .map_err(map_pdfium_error)?;
+                yield_ffi_between_pages(self.gate, self.ffi_guard);
+                *completed_pages = completed_pages.saturating_add(1);
+                self.ctx.emit(
+                    PdfOperationStage::ProcessingPage,
+                    *completed_pages,
+                    total_pages_work,
+                    format!(
+                        "Copied page {} into {file_name} ({completed_pages}/{total_pages_work})",
+                        page_idx.get().saturating_add(1)
+                    ),
+                );
+            }
+            self.ctx.check_cancelled()?;
+            self.ensure_guard();
+            let mut staged = StagedTempFile::create(&out_path)?;
+            if let Err(error) = part_doc.save_to_writer(&mut staged) {
+                return Err(staged.map_save_error(error));
+            }
+            drop(part_doc);
+            Ok(staged)
+        })();
+
+        let staged = match staged_result {
+            Ok(staged) => staged,
+            Err(error) => return Err(self.abort(error)),
+        };
+
+        self.finalize_part(staged, out_path, part_idx + 1 == total_parts)
+    }
+}
+
+fn append_image_page(
+    doc: &mut PdfDocument<'_>,
+    path: &Path,
+    sizing: ImagePageSizing,
+    decoder: Option<&dyn ImageDecoder>,
+    ctx: &mut OperationContext<'_>,
+    idx: usize,
+    image_count_u32: u32,
+) -> Result<(), PdfError> {
+    ctx.check_cancelled()?;
+    let step = u32::try_from(idx).unwrap_or(0).saturating_add(1);
+    let file_name = display_file_name(path);
+    ctx.emit(
+        PdfOperationStage::ReadingSource,
+        step.saturating_sub(1),
+        image_count_u32,
+        format!("Reading image {file_name} ({step}/{image_count_u32})"),
+    );
+
+    let jpeg_dims = if is_jpeg_file(path)? {
+        read_jpeg_dimensions(path)?
+    } else {
+        None
+    };
+
+    if let Some((img_w, img_h)) = jpeg_dims {
+        validate_image_dimensions(img_w, img_h)?;
+        let (page_w, page_h, draw_w, draw_h, offset_x, offset_y) =
+            compute_image_page_layout(img_w, img_h, sizing);
+
+        let file = std::fs::File::open(path).map_err(|err| PdfError::FileAccess {
+            source: Arc::new(err),
+        })?;
+        let mut page = doc
+            .pages_mut()
+            .create_page_at_end(PdfPagePaperSize::Custom(
+                PdfPoints::new(page_w),
+                PdfPoints::new(page_h),
+            ))
+            .map_err(map_pdfium_error)?;
+        let mut img_obj = PdfPageImageObject::new_from_jpeg_reader(doc, BufReader::new(file))
+            .map_err(map_pdfium_error)?;
+        img_obj.scale(draw_w, draw_h).map_err(map_pdfium_error)?;
+        img_obj
+            .translate(PdfPoints::new(offset_x), PdfPoints::new(offset_y))
+            .map_err(map_pdfium_error)?;
+        page.objects_mut()
+            .add_image_object(img_obj)
+            .map_err(map_pdfium_error)?;
+        page.regenerate_content().map_err(map_pdfium_error)?;
+        return Ok(());
+    }
+
+    let Some(decoder) = decoder else {
+        return Err(PdfError::UnsupportedCapability {
+            capability: "image_decoder",
+        });
+    };
+    let bitmap = decoder
+        .decode_rgba(path)
+        .map_err(|err| PdfError::InvalidPdfReason(err.to_string()))?;
+    let img_w = bitmap.width();
+    let img_h = bitmap.height();
+    let (w_i32, h_i32) = validate_signature_image(img_w, img_h, bitmap.pixels())?;
+    validate_image_rgba_budget(img_w, img_h)?;
+    let (page_w, page_h, draw_w, draw_h, offset_x, offset_y) =
+        compute_image_page_layout(img_w, img_h, sizing);
+
+    let mut bgra = Vec::new();
+    bgra.try_reserve_exact(bitmap.pixels().len()).map_err(|err| {
+        tracing::warn!(error = %err, bytes = bitmap.pixels().len(), "Failed to reserve BGRA buffer");
+        PdfError::OutOfMemoryBudget(bitmap.pixels().len())
+    })?;
+    for &[r, g, b, a] in bitmap.pixels().as_chunks::<4>().0 {
+        bgra.extend_from_slice(&[b, g, r, a]);
+    }
+    drop(bitmap);
+
+    let pdf_bitmap = PdfBitmap::from_bytes(w_i32, h_i32, PdfBitmapFormat::BGRA, &mut bgra)
+        .map_err(map_pdfium_error)?;
+    let mut page = doc
+        .pages_mut()
+        .create_page_at_end(PdfPagePaperSize::Custom(
+            PdfPoints::new(page_w),
+            PdfPoints::new(page_h),
+        ))
+        .map_err(map_pdfium_error)?;
+    let mut img_obj = PdfPageImageObject::new(doc).map_err(map_pdfium_error)?;
+    img_obj.set_bitmap(&pdf_bitmap).map_err(map_pdfium_error)?;
+    drop(pdf_bitmap);
+    drop(bgra);
+
+    img_obj.scale(draw_w, draw_h).map_err(map_pdfium_error)?;
+    img_obj
+        .translate(PdfPoints::new(offset_x), PdfPoints::new(offset_y))
+        .map_err(map_pdfium_error)?;
+    page.objects_mut()
+        .add_image_object(img_obj)
+        .map_err(map_pdfium_error)?;
+    page.regenerate_content().map_err(map_pdfium_error)?;
+    Ok(())
+}
+
 fn to_pdfium_raw_page_index(raw: u32) -> Result<PdfPageIndex, PdfError> {
     if raw >= barepdf_core::limits::MAX_DOCUMENT_PAGES {
         return Err(PdfError::InvalidPdfReason(
             "Page index exceeds supported document page limit".into(),
         ));
     }
-    PdfPageIndex::try_from(raw).map_err(|_| {
-        PdfError::InvalidPdfReason("Page index exceeds PDFium's supported range".into())
+    PdfPageIndex::try_from(raw).map_err(|err| {
+        PdfError::InvalidPdfReason(format!(
+            "Page index exceeds PDFium's supported range: {err}"
+        ))
     })
 }
 
@@ -3323,8 +3376,9 @@ mod tests {
         let pdfium = Pdfium::default();
         let mut doc = pdfium.create_new_pdf().expect("create new pdf");
         for i in 0..page_count {
-            let width = PdfPoints::new(100.0 * (i as f32 + 1.0));
-            let height = PdfPoints::new(200.0 * (i as f32 + 1.0));
+            let scale = f32::from(u16::try_from(i).expect("page index fits in u16")) + 1.0;
+            let width = PdfPoints::new(100.0 * scale);
+            let height = PdfPoints::new(200.0 * scale);
             doc.pages_mut()
                 .create_page_at_end(PdfPagePaperSize::Custom(width, height))
                 .expect("create page");
@@ -3336,7 +3390,7 @@ mod tests {
         events: &[crate::PdfOperationProgress],
         expected_stages: &[PdfOperationStage],
     ) {
-        assert!(!events.is_empty());
+        assert_ne!(events.len(), 0);
         for expected in expected_stages {
             assert!(
                 events.iter().any(|e| e.stage == *expected),
@@ -3429,13 +3483,24 @@ mod tests {
             vec![(1, 2), (2, 2)]
         );
 
+        // 3. Split & 4. Delete
+        assert_split_and_delete_progress(dir.path(), &pdf_a);
+
+        // 5. Rotate & 6. Reorder
+        assert_rotate_and_reorder_progress(dir.path(), &pdf_b);
+
+        // 7. Crop & 8. Compress
+        assert_crop_and_compress_progress(dir.path(), &pdf_b);
+    }
+
+    fn assert_split_and_delete_progress(base_dir: &Path, pdf_a: &Path) {
         // 3. Split
-        let split_dir = dir.path().join("split_out");
+        let split_dir = base_dir.join("split_out");
         std::fs::create_dir(&split_dir).expect("create split dir");
         let mut split_events = Vec::new();
         let mut split_cb = |p| split_events.push(p);
         let split_paths = PdfOperations::split_into_single_pages_with_password_and_progress(
-            &pdf_a,
+            pdf_a,
             &split_dir,
             "part",
             None,
@@ -3465,9 +3530,9 @@ mod tests {
         let mut delete_events = Vec::new();
         let mut delete_cb = |p| delete_events.push(p);
         PdfOperations::delete_pages_with_password_and_progress(
-            &pdf_a,
+            pdf_a,
             &[PageIndex::from_raw(1)],
-            &dir.path().join("deleted.pdf"),
+            &base_dir.join("deleted.pdf"),
             None,
             Some(&mut delete_cb),
         )
@@ -3490,14 +3555,16 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec![(1, 2), (2, 2)]
         );
+    }
 
+    fn assert_rotate_and_reorder_progress(base_dir: &Path, pdf_b: &Path) {
         // 5. Rotate
         let mut rotate_events = Vec::new();
         let mut rotate_cb = |p| rotate_events.push(p);
         PdfOperations::rotate_pages_with_password_and_progress(
-            &pdf_b,
+            pdf_b,
             &[(PageIndex::from_raw(0), Rotation::Degrees90)],
-            &dir.path().join("rotated.pdf"),
+            &base_dir.join("rotated.pdf"),
             None,
             Some(&mut rotate_cb),
         )
@@ -3525,9 +3592,9 @@ mod tests {
         let mut reorder_events = Vec::new();
         let mut reorder_cb = |p| reorder_events.push(p);
         PdfOperations::reorder_pages_with_password_and_progress(
-            &pdf_b,
+            pdf_b,
             &[PageIndex::from_raw(1), PageIndex::from_raw(0)],
-            &dir.path().join("reordered.pdf"),
+            &base_dir.join("reordered.pdf"),
             None,
             Some(&mut reorder_cb),
         )
@@ -3550,12 +3617,14 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec![(1, 2), (2, 2)]
         );
+    }
 
+    fn assert_crop_and_compress_progress(base_dir: &Path, pdf_b: &Path) {
         // 7. Crop
         let mut crop_events = Vec::new();
         let mut crop_cb = |p| crop_events.push(p);
         PdfOperations::crop_pages_with_password_and_progress(
-            &pdf_b,
+            pdf_b,
             &[PageCropRect {
                 page_index: PageIndex::zero(),
                 left: 10.0,
@@ -3563,7 +3632,7 @@ mod tests {
                 right: 90.0,
                 top: 180.0,
             }],
-            &dir.path().join("cropped.pdf"),
+            &base_dir.join("cropped.pdf"),
             None,
             Some(&mut crop_cb),
         )
@@ -3591,9 +3660,9 @@ mod tests {
         let mut compress_events = Vec::new();
         let mut compress_cb = |p| compress_events.push(p);
         PdfOperations::compress_pdf_with_password_and_progress(
-            &pdf_b,
+            pdf_b,
             CompressionMode::Balanced,
-            &dir.path().join("compressed.pdf"),
+            &base_dir.join("compressed.pdf"),
             None,
             Some(&mut compress_cb),
         )

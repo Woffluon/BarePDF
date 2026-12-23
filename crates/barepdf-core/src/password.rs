@@ -87,7 +87,7 @@ mod tests {
     fn password_clearing_zeroizes_bytes() {
         let mut password = SecretPassword::new("temporary_token".to_string());
         password.clear();
-        assert!(password.bytes_for_test().is_empty());
+        assert_eq!(password.bytes_for_test(), &[] as &[u8]);
     }
 
     #[test]
