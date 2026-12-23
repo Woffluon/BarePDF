@@ -301,6 +301,7 @@ export component AppWindow inherits Window {
     in property <string> text-settings-system: "System";
     in property <string> text-settings-english: "English";
     in property <string> text-settings-turkish: "Türkçe";
+    in property <string> text-settings-spanish: "Español";
     in property <string> text-settings-light: "Light";
     in property <string> text-settings-dark: "Dark";
     in property <string> text-settings-sepia: "Sepia";
@@ -477,7 +478,7 @@ export component AppWindow inherits Window {
     in property <string> text-tour-done: "Done";
     in property <string> text-tour-replay: "Start Onboarding Tour";
     in property <string> text-tour-step-counter: "1 / 7";
-    in property <string> text-exit-presentation: root.current-language == 2 ? "Sunumdan Çık (Esc)" : "Exit (Esc)";
+    in property <string> text-exit-presentation: "Exit (Esc)";
     in-out property <string> text-toolbar-rotate: "Rotate (Ctrl+R)";
     in-out property <string> text-toolbar-draw: "Draw";
     in-out property <string> text-toolbar-pan: "Pan";
@@ -3233,6 +3234,7 @@ export component AppWindow inherits Window {
                                         TextButton { text: root.text-settings-system; active: root.current-language == 0; clicked => { root.request-change-language(0); } }
                                         TextButton { text: root.text-settings-english; active: root.current-language == 1; clicked => { root.request-change-language(1); } }
                                         TextButton { text: root.text-settings-turkish; active: root.current-language == 2; clicked => { root.request-change-language(2); } }
+                                        TextButton { text: root.text-settings-spanish; active: root.current-language == 3; clicked => { root.request-change-language(3); } }
                                     }
                                     Rectangle { height: 1px; background: ThemeTokens.divider; }
 

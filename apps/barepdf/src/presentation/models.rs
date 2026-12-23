@@ -1221,6 +1221,10 @@ mod tests {
             thumbnail_page_label(ResolvedLanguage::Turkish, 1).as_str(),
             "Sayfa 2"
         );
+        assert_eq!(
+            thumbnail_page_label(ResolvedLanguage::Spanish, 1).as_str(),
+            "Página 2"
+        );
     }
 
     #[test]

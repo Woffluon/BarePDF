@@ -218,6 +218,7 @@ fn downloading_update_ui(
     const BYTES_PER_MIB: f64 = 1024.0 * 1024.0;
     let title = match language {
         ResolvedLanguage::Turkish => "Güncelleme",
+        ResolvedLanguage::Spanish => "Actualización",
         ResolvedLanguage::English => "Update",
     };
     let Some((update, progress)) = app.update.downloading_progress() else {
@@ -228,6 +229,7 @@ fn downloading_update_ui(
     if progress.verifying {
         let msg = match language {
             ResolvedLanguage::Turkish => "Bütünlük doğrulanıyor...",
+            ResolvedLanguage::Spanish => "Verificando integridad...",
             ResolvedLanguage::English => "Verifying integrity...",
         };
         return (msg.to_string(), 1.0, version_diff, title);
@@ -250,6 +252,9 @@ fn downloading_update_ui(
             ResolvedLanguage::Turkish => {
                 format!("İndiriliyor... {downloaded_mb:.1} / {total_mb:.1} MB ({pct}%)")
             }
+            ResolvedLanguage::Spanish => {
+                format!("Descargando... {downloaded_mb:.1} / {total_mb:.1} MB ({pct}%)")
+            }
             ResolvedLanguage::English => {
                 format!("Downloading... {downloaded_mb:.1} / {total_mb:.1} MB ({pct}%)")
             }
@@ -258,6 +263,7 @@ fn downloading_update_ui(
     }
     let msg = match language {
         ResolvedLanguage::Turkish => "İndiriliyor...",
+        ResolvedLanguage::Spanish => "Descargando...",
         ResolvedLanguage::English => "Downloading...",
     };
     (msg.to_string(), 0.0, version_diff, title)

@@ -138,6 +138,7 @@ pub(super) fn wire_callbacks(ctx: CallbackWiringContext<'_>) {
         let language = match index {
             1 => Language::English,
             2 => Language::Turkish,
+            3 => Language::Spanish,
             _ => Language::System,
         };
         let mut app = state_language.borrow_mut();
@@ -348,6 +349,7 @@ pub(super) fn window_language(window: &AppWindow) -> ResolvedLanguage {
     match window.get_current_language() {
         1 => Language::English.resolve(),
         2 => Language::Turkish.resolve(),
+        3 => Language::Spanish.resolve(),
         _ => Language::System.resolve(),
     }
 }

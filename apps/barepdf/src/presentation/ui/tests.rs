@@ -82,6 +82,10 @@ fn opened_document_status_uses_the_selected_language_template() {
         opened_document_status(ResolvedLanguage::Turkish, "örnek.pdf", 2),
         "örnek.pdf (2 sayfa)"
     );
+    assert_eq!(
+        opened_document_status(ResolvedLanguage::Spanish, "ejemplo.pdf", 2),
+        "ejemplo.pdf (2 páginas)"
+    );
 }
 
 #[test]
@@ -184,6 +188,20 @@ fn bookmark_sync_and_theme_i18n_strings_update_window_properties() {
         assert_eq!(
             window.get_text_bookmark_title_placeholder().as_str(),
             "Yer imi notu (isteğe bağlı)…"
+        );
+
+        update_ui_strings(&window, ResolvedLanguage::Spanish);
+        assert_eq!(window.get_text_theme_quick().as_str(), "Tema");
+        assert_eq!(window.get_text_settings_sepia().as_str(), "Sepia");
+        assert_eq!(window.get_text_settings_midnight().as_str(), "Medianoche");
+        assert_eq!(window.get_text_bookmark_add().as_str(), "Añadir marcador");
+        assert_eq!(
+            window.get_text_bookmark_remove().as_str(),
+            "Quitar marcador"
+        );
+        assert_eq!(
+            window.get_text_bookmark_title_placeholder().as_str(),
+            "Nota del marcador (opcional)…"
         );
 
         let mut app = AppState::new(UserPreferences::default());
