@@ -285,14 +285,14 @@ pub fn execute_hud_action(
     window: &AppWindow,
 ) {
     match action {
-        HudAction::None => {}
+        HudAction::None | HudAction::RequestPrint => {}
         HudAction::NavigateToPage(target_index) => {
             super::ui::navigate_to_page_inner(target_index, app, scheduler, window);
         }
         HudAction::ToggleFullscreen => {
             let new_mode = app.request_toggle_fullscreen();
             let enabled = new_mode == barepdf_core::WindowMode::FullScreen;
-            window.set_window_mode(if enabled { 1 } else { 0 });
+            window.set_window_mode(i32::from(enabled));
             super::window_chrome::apply_fullscreen_state(window, app, enabled);
         }
         HudAction::ToggleInvertColors => {
@@ -315,7 +315,6 @@ pub fn execute_hud_action(
             window.set_paper_tint(i32::from(clamped));
             invalidate_layout_and_render(app, scheduler, window, false);
         }
-        HudAction::RequestPrint => {}
         HudAction::SetZoomMode(mode) => {
             app.zoom_mode = mode;
             app.preferences.zoom_mode = mode;

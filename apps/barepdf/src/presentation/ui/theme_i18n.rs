@@ -79,9 +79,18 @@ pub(crate) fn parse_drop_paths(text: &str) -> Option<Result<PathBuf, &'static st
             let decoded = line
                 .strip_prefix("file:///")
                 .unwrap_or(line)
-                .replace("%20", " ")
-                .replace('/', "\\");
-            PathBuf::from(decoded)
+                .replace("%20", " ");
+            let normalized = if cfg!(windows) {
+                decoded.replace('/', "\\")
+            } else if line
+                .get(..8)
+                .is_some_and(|prefix| prefix.eq_ignore_ascii_case("file:///"))
+            {
+                format!("/{decoded}")
+            } else {
+                decoded
+            };
+            PathBuf::from(normalized)
         })
         .collect::<Vec<_>>();
     if paths.is_empty() {
@@ -112,13 +121,8 @@ pub(crate) fn validated_page_input(input: &str, page_count: u32) -> Option<u32> 
         .map(|page| page - 1)
 }
 
-pub(crate) fn normalize_viewing_mode(mode: ViewingMode) -> ViewingMode {
-    match mode {
-        ViewingMode::SinglePage => ViewingMode::SinglePage,
-        ViewingMode::TwoPageSpread => ViewingMode::TwoPageSpread,
-        ViewingMode::BookMode => ViewingMode::BookMode,
-        _ => ViewingMode::ContinuousVertical,
-    }
+pub(crate) const fn normalize_viewing_mode(mode: ViewingMode) -> ViewingMode {
+    mode
 }
 
 pub(crate) fn theme_from_index(index: i32) -> ThemeMode {
@@ -154,7 +158,7 @@ pub(crate) const fn view_mode_index(mode: ViewingMode) -> i32 {
         ViewingMode::SinglePage => 1,
         ViewingMode::TwoPageSpread => 2,
         ViewingMode::BookMode => 3,
-        _ => 0,
+        ViewingMode::ContinuousVertical => 0,
     }
 }
 
@@ -165,7 +169,7 @@ pub(crate) fn view_mode_label(mode: ViewingMode, language: ResolvedLanguage) -> 
             ViewingMode::SinglePage => "view.mode.single",
             ViewingMode::TwoPageSpread => "view.mode.two_page",
             ViewingMode::BookMode => "view.mode.book",
-            _ => "view.mode.continuous",
+            ViewingMode::ContinuousVertical => "view.mode.continuous",
         },
     )
 }

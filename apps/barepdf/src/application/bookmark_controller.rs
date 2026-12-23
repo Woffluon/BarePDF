@@ -85,7 +85,7 @@ mod tests {
         let added = toggle_bookmark(&mut bookmarks, page, None);
 
         assert!(!added);
-        assert!(bookmarks.is_empty());
+        assert_eq!(bookmarks, []);
     }
 
     #[test]

@@ -52,8 +52,7 @@ pub(crate) fn snapshot_sessions(app: &AppState) -> (Vec<DocumentSession>, usize)
                 .open_tabs
                 .iter()
                 .find(|s| &s.path == path)
-                .map(|s| s.bookmarks.clone())
-                .unwrap_or_default();
+                .map_or_else(Vec::new, |s| s.bookmarks.clone());
             sessions.push(DocumentSession {
                 path: path.clone(),
                 page_index: tab.view.current_page,

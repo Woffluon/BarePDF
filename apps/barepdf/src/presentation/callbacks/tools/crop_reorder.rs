@@ -45,25 +45,27 @@ pub(super) fn format_margin_value(pts: f32, is_px: bool) -> String {
         0.0
     };
     if (val - val.round()).abs() < 0.05 {
-        format!("{}", val.round() as i32)
+        format!("{val:.0}")
     } else {
         format!("{val:.1}")
     }
 }
 
 pub(super) fn format_byte_size(bytes: u64) -> String {
-    const KB: f64 = 1024.0;
-    const MB: f64 = 1024.0 * 1024.0;
-    const GB: f64 = 1024.0 * 1024.0 * 1024.0;
-    let b = bytes as f64;
-    if bytes < 1024 {
+    const KB: u64 = 1024;
+    const MB: u64 = 1024 * 1024;
+    const GB: u64 = 1024 * 1024 * 1024;
+    if bytes < KB {
         format!("{bytes} B")
-    } else if bytes < 1024 * 1024 {
-        format!("{:.1} KB", b / KB)
-    } else if bytes < 1024 * 1024 * 1024 {
-        format!("{:.2} MB", b / MB)
+    } else if bytes < MB {
+        let tenths = (u128::from(bytes) * 10 + u128::from(KB) / 2) / u128::from(KB);
+        format!("{}.{} KB", tenths / 10, tenths % 10)
+    } else if bytes < GB {
+        let hundredths = (u128::from(bytes) * 100 + u128::from(MB) / 2) / u128::from(MB);
+        format!("{}.{:02} MB", hundredths / 100, hundredths % 100)
     } else {
-        format!("{:.2} GB", b / GB)
+        let hundredths = (u128::from(bytes) * 100 + u128::from(GB) / 2) / u128::from(GB);
+        format!("{}.{:02} GB", hundredths / 100, hundredths % 100)
     }
 }
 
@@ -207,8 +209,7 @@ pub(super) fn reset_reorder_model(window: &AppWindow, app: &mut AppState) {
 pub(super) fn refresh_compress_source_size(window: &AppWindow, app: &AppState) {
     let size_text = current_tool_source(app)
         .and_then(|path| std::fs::metadata(path).ok())
-        .map(|meta| format_byte_size(meta.len()))
-        .unwrap_or_default();
+        .map_or_else(String::new, |meta| format_byte_size(meta.len()));
     window.set_compress_source_size(SharedString::from(size_text));
 }
 
@@ -243,7 +244,7 @@ pub(super) fn initialize_tool_panel(
                 String::new()
             };
             window.set_tools_page_range(SharedString::from(range.clone()));
-            app.tools.last_tools_page_range = range.clone();
+            app.tools.last_tools_page_range.clone_from(&range);
             app.tools.last_tool_thumbnail_scroll_y = 0.0;
             app.tools.last_tool_thumbnail_visible = Some((0, 12));
             window.set_tools_split_mode(0);
@@ -262,7 +263,7 @@ pub(super) fn initialize_tool_panel(
             };
             window.set_tools_convert_scope(0);
             window.set_tools_page_range(SharedString::from(range.clone()));
-            app.tools.last_tools_page_range = range.clone();
+            app.tools.last_tools_page_range.clone_from(&range);
             app.tools.last_tool_thumbnail_scroll_y = 0.0;
             app.tools.last_tool_thumbnail_visible = Some((0, 12));
             refresh_tool_thumbnails(window, app, &range);

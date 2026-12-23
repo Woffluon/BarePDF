@@ -125,7 +125,7 @@ pub(crate) fn process_view_changes(
             let new_scroll =
                 (current_scroll + app.kinetic_scroll.velocity_y).clamp(max_scroll, 0.0);
             window.set_current_scroll_y(new_scroll);
-            if new_scroll == 0.0 || new_scroll == max_scroll {
+            if !new_scroll.is_finite() || new_scroll >= -0.01 || new_scroll <= max_scroll + 0.01 {
                 app.kinetic_scroll.cancel();
             }
         }
@@ -207,7 +207,7 @@ pub(crate) fn process_view_changes(
         let current_tool = window.get_current_tool();
         let current_range = window.get_tools_page_range().to_string();
         if current_range != app.tools.last_tools_page_range {
-            app.tools.last_tools_page_range = current_range.clone();
+            app.tools.last_tools_page_range.clone_from(&current_range);
             if (1..=5).contains(&current_tool) {
                 refresh_tool_thumbnails(window, &mut app, &current_range);
             }

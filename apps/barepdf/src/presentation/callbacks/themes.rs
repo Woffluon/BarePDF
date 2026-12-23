@@ -104,7 +104,7 @@ fn read_bounded_json_file(path: &Path) -> Option<String> {
     String::from_utf8(buf).ok()
 }
 
-fn insert_and_activate_imported_theme(
+pub(super) fn insert_and_activate_imported_theme(
     app: &mut AppState,
     window: &AppWindow,
     preferences_path: &Path,
@@ -238,7 +238,9 @@ pub(super) fn connect_theme_callbacks(
         let Some(idx) = resolve_profile_index(&app.preferences, id.as_str()) else {
             return;
         };
-        let mut copy = app.preferences.custom_themes[idx].clone();
+        let Some(mut copy) = app.preferences.custom_themes.get(idx).cloned() else {
+            return;
+        };
         copy.id = make_unique_custom_theme_id(&app.preferences.custom_themes, &copy.id);
         copy.name = t(lang, "theme.studio.copy_suffix").replace("{name}", &copy.name);
         copy.sanitize();
@@ -267,8 +269,11 @@ pub(super) fn connect_theme_callbacks(
         let Some(idx) = resolve_profile_index(&app.preferences, id.as_str()) else {
             return;
         };
-        app.preferences.custom_themes[idx].name = trimmed.to_string();
-        app.preferences.custom_themes[idx].sanitize();
+        let Some(theme) = app.preferences.custom_themes.get_mut(idx) else {
+            return;
+        };
+        theme.name = trimmed.to_string();
+        theme.sanitize();
         refresh_custom_theme_models(&app, &window, false);
         persist_preferences(&app.preferences, &prefs_rename, Some(&window));
     });
@@ -284,7 +289,10 @@ pub(super) fn connect_theme_callbacks(
         let Some(idx) = resolve_profile_index(&app.preferences, id.as_str()) else {
             return;
         };
-        app.preferences.custom_themes[idx].is_dark = is_dark;
+        let Some(theme) = app.preferences.custom_themes.get_mut(idx) else {
+            return;
+        };
+        theme.is_dark = is_dark;
         apply_active_theme(&window, &app.preferences);
         refresh_custom_theme_models(&app, &window, false);
         persist_preferences(&app.preferences, &prefs_dark, Some(&window));
@@ -324,7 +332,10 @@ pub(super) fn connect_theme_callbacks(
         let Some(idx) = resolve_profile_index(&app.preferences, id.as_str()) else {
             return;
         };
-        app.preferences.custom_themes[idx].reset_to_preset();
+        let Some(theme) = app.preferences.custom_themes.get_mut(idx) else {
+            return;
+        };
+        theme.reset_to_preset();
         let lang = app.preferences.language.resolve();
         window.set_studio_status_message(SharedString::from(t(lang, "theme.studio.status.reset")));
         apply_active_theme(&window, &app.preferences);
@@ -452,7 +463,9 @@ pub(super) fn connect_theme_callbacks(
             let Some(idx) = resolve_profile_index(&app.preferences, id.as_str()) else {
                 return;
             };
-            let profile = &app.preferences.custom_themes[idx];
+            let Some(profile) = app.preferences.custom_themes.get(idx) else {
+                return;
+            };
             (
                 lang,
                 sanitize_export_filename(&profile.name),
@@ -460,11 +473,28 @@ pub(super) fn connect_theme_callbacks(
             )
         };
         if let Some(path) = dialogs_export.save_json_file(&default_name) {
-            let msg_key = match std::fs::write(&path, json.as_bytes()) {
-                Ok(()) => "theme.studio.status.exported",
-                Err(_) => "theme.studio.status.export_error",
-            };
-            window.set_studio_status_message(SharedString::from(t(lang, msg_key)));
+            let queued = state_export.borrow_mut().spawn_background_io(move || {
+                let result = (|| -> std::io::Result<()> {
+                    let parent = path
+                        .parent()
+                        .filter(|p| !p.as_os_str().is_empty())
+                        .unwrap_or_else(|| Path::new("."));
+                    let mut tmp = tempfile::NamedTempFile::new_in(parent)?;
+                    std::io::Write::write_all(&mut tmp, json.as_bytes())?;
+                    tmp.persist(&path).map_err(|e| e.error)?;
+                    Ok(())
+                })();
+                crate::presentation::state::BackgroundUiEvent::ThemeExported {
+                    lang,
+                    ok: result.is_ok(),
+                }
+            });
+            if !queued {
+                window.set_studio_status_message(SharedString::from(t(
+                    lang,
+                    "theme.studio.status.export_error",
+                )));
+            }
         }
     });
 
@@ -493,30 +523,21 @@ pub(super) fn connect_theme_callbacks(
         let Some(path) = dialogs_import.pick_json_file() else {
             return;
         };
-        let Some(raw) = read_bounded_json_file(&path) else {
+        let prefs_path = prefs_import.clone();
+        let queued = state_import.borrow_mut().spawn_background_io(move || {
+            let raw = read_bounded_json_file(&path);
+            crate::presentation::state::BackgroundUiEvent::ThemeFileRead {
+                lang,
+                raw,
+                preferences_path: prefs_path,
+            }
+        });
+        if !queued {
             window.set_studio_status_message(SharedString::from(t(
                 lang,
                 "theme.studio.status.import_error",
             )));
-            return;
-        };
-        let Ok(profile) = import_custom_theme_json(&raw) else {
-            window.set_studio_status_message(SharedString::from(t(
-                lang,
-                "theme.studio.status.import_error",
-            )));
-            return;
-        };
-        let mut app = state_import.borrow_mut();
-        if app.preferences.custom_themes.len() >= MAX_CUSTOM_THEMES {
-            window.set_studio_status_message(SharedString::from(t(
-                lang,
-                "theme.studio.status.limit",
-            )));
-            return;
         }
-        let msg = t(lang, "theme.studio.status.imported").replace("{name}", &profile.name);
-        insert_and_activate_imported_theme(&mut app, &window, &prefs_import, profile, msg);
     });
 
     let weak = window.as_weak();
@@ -532,10 +553,10 @@ pub(super) fn connect_theme_callbacks(
             let Some(idx) = resolve_profile_index(&app.preferences, id.as_str()) else {
                 return;
             };
-            (
-                lang,
-                export_custom_theme_json(&app.preferences.custom_themes[idx]),
-            )
+            let Some(profile) = app.preferences.custom_themes.get(idx) else {
+                return;
+            };
+            (lang, export_custom_theme_json(profile))
         };
         let msg_key = match clipboard_copy.set_text(&json) {
             Ok(()) => "theme.studio.status.copied",

@@ -83,6 +83,18 @@ pub(super) fn connect_niche_feature_callbacks(
     scheduler: &Rc<RenderScheduler>,
     preferences_path: &Path,
 ) {
+    connect_sidebar_and_outline_callbacks(window, state, scheduler);
+    connect_bookmark_callbacks(window, state, scheduler, preferences_path);
+    connect_search_callbacks(window, state, scheduler);
+    connect_hud_and_display_callbacks(window, state, scheduler, preferences_path);
+    connect_onboarding_callbacks(window, state, preferences_path);
+}
+
+fn connect_sidebar_and_outline_callbacks(
+    window: &AppWindow,
+    state: &Rc<RefCell<AppState>>,
+    scheduler: &Rc<RenderScheduler>,
+) {
     let weak = window.as_weak();
     let state_tab = state.clone();
     let scheduler_tab = scheduler.clone();
@@ -90,13 +102,14 @@ pub(super) fn connect_niche_feature_callbacks(
         if let Some(window) = weak.upgrade() {
             let mut app = state_tab.borrow_mut();
             match barepdf_core::SidebarTab::from_slint_index(tab) {
-                Some(barepdf_core::SidebarTab::Outline) if !app.in_flight.outline_requested => {
+                Some(barepdf_core::SidebarTab::Outline) if !app.in_flight.outline_requested() => {
                     if let Some(document_id) = app.active_document() {
-                        app.in_flight.outline_requested = send_render_command(
+                        let sent = send_render_command(
                             &mut app,
                             &scheduler_tab,
                             RenderCommand::FetchOutline { document_id },
                         );
+                        app.in_flight.set_outline_requested(sent);
                     }
                 }
                 Some(barepdf_core::SidebarTab::Thumbnails) => {
@@ -111,10 +124,13 @@ pub(super) fn connect_niche_feature_callbacks(
     let state_outline = state.clone();
     let scheduler_outline = scheduler.clone();
     window.on_request_toggle_outline(move |index| {
+        let Ok(index) = usize::try_from(index) else {
+            return;
+        };
         let mut target = None;
         {
             let mut app = state_outline.borrow_mut();
-            if let Some(entry) = app.flat_outline.get(index as usize).cloned() {
+            if let Some(entry) = app.flat_outline.get(index).cloned() {
                 if entry.has_children {
                     if !app.expanded_outline.remove(&entry.path) {
                         app.expanded_outline.insert(entry.path.clone());
@@ -130,11 +146,31 @@ pub(super) fn connect_niche_feature_callbacks(
             navigate_to_page(page, &state_outline, &scheduler_outline, &window);
         }
     });
+}
 
+fn connect_bookmark_callbacks(
+    window: &AppWindow,
+    state: &Rc<RefCell<AppState>>,
+    scheduler: &Rc<RenderScheduler>,
+    preferences_path: &Path,
+) {
+    connect_bookmark_selection_and_toggle(window, state, scheduler, preferences_path);
+    connect_bookmark_add_and_remove(window, state, preferences_path);
+}
+
+fn connect_bookmark_selection_and_toggle(
+    window: &AppWindow,
+    state: &Rc<RefCell<AppState>>,
+    scheduler: &Rc<RenderScheduler>,
+    preferences_path: &Path,
+) {
     let weak = window.as_weak();
     let state_bookmark = state.clone();
     let scheduler_bookmark = scheduler.clone();
     window.on_bookmark_selected(move |index| {
+        let Ok(index) = usize::try_from(index) else {
+            return;
+        };
         let page = {
             let app = state_bookmark.borrow();
             let mut target_page = None;
@@ -143,7 +179,7 @@ pub(super) fn connect_niche_feature_callbacks(
                     if let Some(session) =
                         app.preferences.open_tabs.iter().find(|s| &s.path == path)
                     {
-                        if let Some(bookmark) = session.bookmarks.get(index as usize) {
+                        if let Some(bookmark) = session.bookmarks.get(index) {
                             target_page = Some(bookmark.page_index.get());
                         }
                     }
@@ -169,21 +205,17 @@ pub(super) fn connect_niche_feature_callbacks(
         let Some(path) = active_path else {
             return;
         };
-
         let Some(bookmark_page) = barepdf_core::types::PageIndex::checked_new(current_page) else {
             return;
         };
         let session = ensure_active_session_mut(&mut app, &path, bookmark_page);
-
         let added = crate::application::bookmark_controller::toggle_bookmark(
             &mut session.bookmarks,
             bookmark_page,
             None,
         );
-
         refresh_bookmark_model(&app, &window);
         persist_preferences(&app.preferences, &preferences_path_bm, Some(&window));
-
         let msg = if added {
             barepdf_i18n::t(app.preferences.language.resolve(), "bookmark.added")
         } else {
@@ -191,7 +223,13 @@ pub(super) fn connect_niche_feature_callbacks(
         };
         show_banner(&window, msg, false);
     });
+}
 
+fn connect_bookmark_add_and_remove(
+    window: &AppWindow,
+    state: &Rc<RefCell<AppState>>,
+    preferences_path: &Path,
+) {
     let weak = window.as_weak();
     let state_add_bm = state.clone();
     let preferences_path_add_bm = preferences_path.to_path_buf();
@@ -272,7 +310,44 @@ pub(super) fn connect_niche_feature_callbacks(
             show_banner(&window, msg, false);
         }
     });
+}
 
+fn step_search_match(
+    window: &AppWindow,
+    state: &Rc<RefCell<AppState>>,
+    scheduler: &Rc<RenderScheduler>,
+    forward: bool,
+) {
+    let target_page = {
+        let mut app = state.borrow_mut();
+        let total = app.search.search_matches.len();
+        if total == 0 {
+            return;
+        }
+        app.search.active_search_match = if forward {
+            crate::application::search_controller::next_match(app.search.active_search_match, total)
+        } else {
+            crate::application::search_controller::prev_match(app.search.active_search_match, total)
+        };
+        let current = app.search.active_search_match;
+        window.set_search_match_counter(SharedString::from(
+            crate::application::search_controller::match_summary(current, total),
+        ));
+        app.search
+            .search_matches
+            .get(current)
+            .map(|m| m.page_index.get())
+    };
+    if let Some(target_page) = target_page {
+        navigate_to_page(target_page, state, scheduler, window);
+    }
+}
+
+fn connect_search_callbacks(
+    window: &AppWindow,
+    state: &Rc<RefCell<AppState>>,
+    scheduler: &Rc<RenderScheduler>,
+) {
     let weak = window.as_weak();
     let state_search = state.clone();
     let scheduler_search = scheduler.clone();
@@ -282,21 +357,15 @@ pub(super) fn connect_niche_feature_callbacks(
         };
         let mut app = state_search.borrow_mut();
         let query_text = query_str.as_str().trim();
-        if query_text.is_empty() {
-            app.search.clear();
-            window.set_search_has_matches(false);
-            window.set_search_match_counter(SharedString::from("0 / 0"));
-            refresh_page_model(&mut app, &window);
-            return;
-        }
-
-        let case_sensitive = window.get_search_case_sensitive();
-        let whole_word = window.get_search_whole_word();
-        let query = barepdf_core::search::SearchQuery::new(
-            query_text.to_string(),
-            case_sensitive,
-            whole_word,
-        );
+        let query = (!query_text.is_empty())
+            .then(|| {
+                barepdf_core::search::SearchQuery::new(
+                    query_text.to_string(),
+                    window.get_search_case_sensitive(),
+                    window.get_search_whole_word(),
+                )
+            })
+            .flatten();
         let Some(query) = query else {
             app.search.clear();
             window.set_search_has_matches(false);
@@ -305,13 +374,10 @@ pub(super) fn connect_niche_feature_callbacks(
             return;
         };
 
-        let matches = if let Some(doc) = app.active_document() {
+        let matches = app.active_document().map_or_else(Vec::new, |doc| {
             let geoms = app.text_geometries.in_page_order(doc);
             crate::application::search_controller::execute_search_in_geometries(&query, &geoms)
-        } else {
-            Vec::new()
-        };
-
+        });
         let total = matches.len();
         let has_matches = total > 0;
         app.search.search_query = Some(query);
@@ -324,12 +390,14 @@ pub(super) fn connect_niche_feature_callbacks(
         ));
         refresh_page_model(&mut app, &window);
 
-        if has_matches {
-            if let Some(target_match) = app.search.search_matches.first() {
-                let target_page = target_match.page_index.get();
-                drop(app);
-                navigate_to_page(target_page, &state_search, &scheduler_search, &window);
-            }
+        if let Some(target_page) = app
+            .search
+            .search_matches
+            .first()
+            .map(|m| m.page_index.get())
+        {
+            drop(app);
+            navigate_to_page(target_page, &state_search, &scheduler_search, &window);
         }
     });
 
@@ -337,35 +405,8 @@ pub(super) fn connect_niche_feature_callbacks(
     let state_search_next = state.clone();
     let scheduler_search_next = scheduler.clone();
     window.on_request_search_next(move || {
-        let Some(window) = weak.upgrade() else {
-            return;
-        };
-        let mut app = state_search_next.borrow_mut();
-        let total = app.search.search_matches.len();
-        if total == 0 {
-            return;
-        }
-        app.search.active_search_match = crate::application::search_controller::next_match(
-            app.search.active_search_match,
-            total,
-        );
-        let current = app.search.active_search_match;
-        window.set_search_match_counter(SharedString::from(
-            crate::application::search_controller::match_summary(current, total),
-        ));
-        let target_page = app
-            .search
-            .search_matches
-            .get(current)
-            .map(|m| m.page_index.get());
-        if let Some(target_page) = target_page {
-            drop(app);
-            navigate_to_page(
-                target_page,
-                &state_search_next,
-                &scheduler_search_next,
-                &window,
-            );
+        if let Some(window) = weak.upgrade() {
+            step_search_match(&window, &state_search_next, &scheduler_search_next, true);
         }
     });
 
@@ -373,38 +414,18 @@ pub(super) fn connect_niche_feature_callbacks(
     let state_search_prev = state.clone();
     let scheduler_search_prev = scheduler.clone();
     window.on_request_search_prev(move || {
-        let Some(window) = weak.upgrade() else {
-            return;
-        };
-        let mut app = state_search_prev.borrow_mut();
-        let total = app.search.search_matches.len();
-        if total == 0 {
-            return;
-        }
-        app.search.active_search_match = crate::application::search_controller::prev_match(
-            app.search.active_search_match,
-            total,
-        );
-        let current = app.search.active_search_match;
-        window.set_search_match_counter(SharedString::from(
-            crate::application::search_controller::match_summary(current, total),
-        ));
-        let target_page = app
-            .search
-            .search_matches
-            .get(current)
-            .map(|m| m.page_index.get());
-        if let Some(target_page) = target_page {
-            drop(app);
-            navigate_to_page(
-                target_page,
-                &state_search_prev,
-                &scheduler_search_prev,
-                &window,
-            );
+        if let Some(window) = weak.upgrade() {
+            step_search_match(&window, &state_search_prev, &scheduler_search_prev, false);
         }
     });
+}
 
+fn connect_hud_and_display_callbacks(
+    window: &AppWindow,
+    state: &Rc<RefCell<AppState>>,
+    scheduler: &Rc<RenderScheduler>,
+    preferences_path: &Path,
+) {
     let weak = window.as_weak();
     window.on_request_toggle_command_palette(move || {
         let Some(window) = weak.upgrade() else {
@@ -445,12 +466,16 @@ pub(super) fn connect_niche_feature_callbacks(
         let Some(window) = weak.upgrade() else {
             return;
         };
+        let Ok(idx) = usize::try_from(idx) else {
+            window.set_command_palette_open(false);
+            return;
+        };
         let lang = state_sel.borrow().preferences.language.resolve();
         let matching = super::super::hud_commands::filter_hud_commands(
             lang,
             window.get_command_palette_query().as_str(),
         );
-        let action = if let Some(item) = matching.get(idx as usize) {
+        let action = if let Some(item) = matching.get(idx) {
             let mut app = state_sel.borrow_mut();
             super::super::hud_commands::execute_hud_command(
                 &mut app,
@@ -496,7 +521,13 @@ pub(super) fn connect_niche_feature_callbacks(
         window.set_invert_page_colors(app.preferences.invert_colors);
         invalidate_layout_and_render(&mut app, &scheduler_invert, &window, true);
     });
+}
 
+fn connect_onboarding_callbacks(
+    window: &AppWindow,
+    state: &Rc<RefCell<AppState>>,
+    preferences_path: &Path,
+) {
     {
         let app = state.borrow();
         let lang = app.preferences.language.resolve();

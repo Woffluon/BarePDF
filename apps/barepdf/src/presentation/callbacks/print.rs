@@ -75,15 +75,27 @@ pub(super) fn print_preview_dimensions(dimensions: (f32, f32), rotation: Rotatio
     if !width.is_finite() || !height.is_finite() || width <= 0.0 || height <= 0.0 {
         return (PRINT_PREVIEW_MAX_EDGE, PRINT_PREVIEW_MAX_EDGE);
     }
-    let scale = PRINT_PREVIEW_MAX_EDGE as f32 / width.max(height);
-    (
-        (width * scale)
-            .round()
-            .clamp(1.0, PRINT_PREVIEW_MAX_EDGE as f32) as u32,
-        (height * scale)
-            .round()
-            .clamp(1.0, PRINT_PREVIEW_MAX_EDGE as f32) as u32,
-    )
+    let scale_minor = |major: f32, minor: f32| -> u32 {
+        let ratio = (minor / major).clamp(0.0, 1.0);
+        // Scale through integer tenths-of-percent steps to stay exact and panic-free.
+        let mut lo = 0_u32;
+        let mut hi = PRINT_PREVIEW_MAX_EDGE;
+        let target = ratio * f32::from(u16::try_from(PRINT_PREVIEW_MAX_EDGE).unwrap_or(960));
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2;
+            if f32::from(u16::try_from(mid).unwrap_or(960)) + 0.5 < target {
+                lo = mid + 1;
+            } else {
+                hi = mid;
+            }
+        }
+        lo.max(1)
+    };
+    if width >= height {
+        (PRINT_PREVIEW_MAX_EDGE, scale_minor(width, height))
+    } else {
+        (scale_minor(height, width), PRINT_PREVIEW_MAX_EDGE)
+    }
 }
 
 pub(super) fn request_print_preview_render(
@@ -201,7 +213,7 @@ pub(super) fn populate_print_preview_printers(window: &AppWindow, installed: &[I
         names.push(SharedString::from("Microsoft Print to PDF"));
     }
     window.set_print_preview_printers(ModelRc::new(VecModel::from(names)));
-    window.set_print_preview_selected_printer(default_idx as i32);
+    window.set_print_preview_selected_printer(i32::try_from(default_idx).unwrap_or(0));
 }
 
 pub(super) struct DeferredPrinterSink<F> {
@@ -268,16 +280,26 @@ pub(super) fn connect_print_callbacks(
     scheduler: &Rc<RenderScheduler>,
     controller: Option<Rc<RefCell<PrintController>>>,
 ) {
+    connect_open_print_preview_callback(window, state, scheduler, controller.clone());
+    connect_print_preview_option_callbacks(window, state, scheduler);
+    connect_print_execution_callbacks(window, state, controller);
+}
+
+fn connect_open_print_preview_callback(
+    window: &AppWindow,
+    state: &Rc<RefCell<AppState>>,
+    scheduler: &Rc<RenderScheduler>,
+    controller: Option<Rc<RefCell<PrintController>>>,
+) {
     let weak = window.as_weak();
     let state_print = state.clone();
-    let controller_request = controller.clone();
     let scheduler_print = scheduler.clone();
     window.on_request_print(move || {
         let Some(window) = weak.upgrade() else {
             return;
         };
         let language = window_language(&window);
-        let Some(_controller) = controller_request.as_ref() else {
+        let Some(_controller) = controller.as_ref() else {
             show_banner(
                 &window,
                 barepdf_i18n::t(language, "print.unavailable"),
@@ -312,12 +334,12 @@ pub(super) fn connect_print_callbacks(
         window.set_print_preview_open(true);
 
         populate_print_preview_printers(&window, &app.print.cached_printers);
-        if !app.in_flight.printer_enum {
-            app.in_flight.printer_enum = true;
+        if !app.in_flight.printer_enum() {
+            app.in_flight.set_printer_enum(true);
             if !app.spawn_background_io(|| {
                 BackgroundUiEvent::PrintersEnumerated(enumerate_installed_printers())
             }) {
-                app.in_flight.printer_enum = false;
+                app.in_flight.set_printer_enum(false);
             }
         }
         window.set_print_preview_copies(1);
@@ -327,7 +349,13 @@ pub(super) fn connect_print_callbacks(
 
         request_print_preview_render(&mut app, &scheduler_print, &window);
     });
+}
 
+fn connect_print_preview_option_callbacks(
+    window: &AppWindow,
+    state: &Rc<RefCell<AppState>>,
+    scheduler: &Rc<RenderScheduler>,
+) {
     let weak = window.as_weak();
     let state_page = state.clone();
     let scheduler_page = scheduler.clone();
@@ -338,13 +366,12 @@ pub(super) fn connect_print_callbacks(
         let page = {
             let mut app = state_page.borrow_mut();
             if app.print.print_preview.open {
-                let current_page = app.print.print_preview.page_index.get() as i32;
-                if target_page > current_page {
-                    app.print.print_preview.step_next_page()
-                } else if target_page < current_page {
-                    app.print.print_preview.step_previous_page()
-                } else {
-                    Some(app.print.print_preview.page_index)
+                let current_page =
+                    i32::try_from(app.print.print_preview.page_index.get()).unwrap_or(i32::MAX);
+                match target_page.cmp(&current_page) {
+                    std::cmp::Ordering::Greater => app.print.print_preview.step_next_page(),
+                    std::cmp::Ordering::Less => app.print.print_preview.step_previous_page(),
+                    std::cmp::Ordering::Equal => Some(app.print.print_preview.page_index),
                 }
             } else {
                 None
@@ -423,7 +450,194 @@ pub(super) fn connect_print_callbacks(
             close_print_preview(&mut state_close.borrow_mut(), &window);
         }
     });
+}
 
+fn resolve_print_range(
+    window: &AppWindow,
+    state: &Rc<RefCell<AppState>>,
+    range_input: &str,
+    page_count: PageCount,
+    language: barepdf_i18n::ResolvedLanguage,
+) -> Option<PrintRange> {
+    match window.get_print_preview_range_mode() {
+        1 => {
+            let cur = {
+                let app = state.borrow();
+                PageIndex::clamped_from_raw(
+                    app.current_page.min(page_count.get().saturating_sub(1)),
+                )
+            };
+            Some(
+                PrintRange::new(cur, cur, page_count)
+                    .unwrap_or_else(|_| PrintRange::all(page_count)),
+            )
+        }
+        2 => {
+            let Ok(pages) = parse_print_preview_pages(range_input, page_count) else {
+                show_banner(
+                    window,
+                    barepdf_i18n::t(language, "print.start_failed"),
+                    false,
+                );
+                return None;
+            };
+            let Ok(range) = PrintRange::from_pages(pages, page_count) else {
+                show_banner(
+                    window,
+                    barepdf_i18n::t(language, "print.start_failed"),
+                    false,
+                );
+                return None;
+            };
+            Some(range)
+        }
+        _ => Some(PrintRange::all(page_count)),
+    }
+}
+
+fn resolve_print_target(
+    window: &AppWindow,
+    state: &Rc<RefCell<AppState>>,
+    language: barepdf_i18n::ResolvedLanguage,
+) -> Option<(
+    std::path::PathBuf,
+    String,
+    barepdf_core::DocumentId,
+    u64,
+    PageCount,
+    String,
+)> {
+    let preview_target = {
+        let app = state.borrow();
+        app.print
+            .print_preview
+            .open
+            .then_some(())
+            .and(app.print.print_preview.document_id)
+            .map(|document_id| {
+                (
+                    document_id,
+                    app.print.print_preview.generation,
+                    app.print.print_preview.page_count,
+                    app.print.print_preview.range.clone(),
+                )
+            })
+    }?;
+    let (document_id, generation, page_count, range_input) = preview_target;
+    let target = {
+        let app = state.borrow();
+        app.application
+            .ready_document()
+            .filter(|document| document.id() == document_id && app.generation == generation)
+            .map(|document| {
+                let path = document.path().to_path_buf();
+                let title = path
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .unwrap_or(barepdf_i18n::t(language, "print.default_document"))
+                    .to_string();
+                (path, title)
+            })
+    };
+    let Some((path, title)) = target else {
+        close_print_preview(&mut state.borrow_mut(), window);
+        return None;
+    };
+    Some((
+        path,
+        title,
+        document_id,
+        generation,
+        page_count,
+        range_input,
+    ))
+}
+
+fn submit_print_job(
+    window: &AppWindow,
+    state: &Rc<RefCell<AppState>>,
+    controller: &Rc<RefCell<PrintController>>,
+) {
+    if !window.get_print_preview_range_valid() {
+        return;
+    }
+    let language = window_language(window);
+    let Some((path, title, _, _, page_count, range_input)) =
+        resolve_print_target(window, state, language)
+    else {
+        return;
+    };
+    let selected_printer_idx =
+        usize::try_from(window.get_print_preview_selected_printer().max(0)).unwrap_or(0);
+    let printer_name = window
+        .get_print_preview_printers()
+        .row_data(selected_printer_idx)
+        .map_or_else(|| "Microsoft Print to PDF".to_string(), |s| s.to_string());
+    let Some(range) = resolve_print_range(window, state, &range_input, page_count, language) else {
+        return;
+    };
+    let copies_num = u16::try_from(window.get_print_preview_copies().clamp(1, 99)).unwrap_or(1);
+    let copies = Copies::new(copies_num).unwrap_or_default();
+    let orientation = PrintOrientation::from_index(window.get_print_preview_orientation());
+    let duplex = PrintDuplex::from_index(window.get_print_preview_duplex());
+    let job_id = match controller.borrow_mut().reserve_job() {
+        Ok(job_id) => job_id,
+        Err(PrintControllerError::Busy) => {
+            show_banner(window, barepdf_i18n::t(language, "print.busy"), false);
+            return;
+        }
+        Err(_) => {
+            show_banner(
+                window,
+                barepdf_i18n::t(language, "print.start_failed"),
+                false,
+            );
+            return;
+        }
+    };
+    let target_dpi = 300;
+    let sink = DeferredPrinterSink::new(job_id, target_dpi, move || {
+        let sink = PlatformPrinterSink::direct(
+            job_id,
+            target_dpi,
+            &printer_name,
+            orientation,
+            duplex,
+            copies_num,
+        )?;
+        Ok(Box::new(sink))
+    });
+    close_print_preview(&mut state.borrow_mut(), window);
+    match controller
+        .borrow_mut()
+        .submit(job_id, path, title, range, copies, Box::new(sink))
+    {
+        Ok(()) => {
+            window.set_print_active(true);
+            window.set_print_progress(0.0);
+            window.set_print_status(SharedString::from(barepdf_i18n::t(
+                language,
+                "print.status.preparing",
+            )));
+            state.borrow_mut().wake_pump();
+        }
+        Err(error) => {
+            tracing::warn!(job_id = job_id.get(), %error, "Failed to submit print job");
+            controller.borrow_mut().release_reservation(job_id);
+            show_banner(
+                window,
+                barepdf_i18n::t(language, "print.queue_failed"),
+                false,
+            );
+        }
+    }
+}
+
+fn connect_print_execution_callbacks(
+    window: &AppWindow,
+    state: &Rc<RefCell<AppState>>,
+    controller: Option<Rc<RefCell<PrintController>>>,
+) {
     let weak = window.as_weak();
     let state_confirm = state.clone();
     let controller_confirm = controller.clone();
@@ -431,154 +645,15 @@ pub(super) fn connect_print_callbacks(
         let Some(window) = weak.upgrade() else {
             return;
         };
-        if !window.get_print_preview_range_valid() {
-            return;
-        }
-        let language = window_language(&window);
         let Some(controller) = controller_confirm.as_ref() else {
             show_banner(
                 &window,
-                barepdf_i18n::t(language, "print.unavailable"),
+                barepdf_i18n::t(window_language(&window), "print.unavailable"),
                 false,
             );
             return;
         };
-        let preview_target = {
-            let app = state_confirm.borrow();
-            if app.print.print_preview.open {
-                app.print.print_preview.document_id.map(|document_id| {
-                    (
-                        document_id,
-                        app.print.print_preview.generation,
-                        app.print.print_preview.page_count,
-                        app.print.print_preview.orientation,
-                        app.print.print_preview.range.clone(),
-                    )
-                })
-            } else {
-                None
-            }
-        };
-        let Some((document_id, generation, page_count, _orientation, range_input)) = preview_target
-        else {
-            return;
-        };
-        let target = {
-            let app = state_confirm.borrow();
-            app.application
-                .ready_document()
-                .filter(|document| document.id() == document_id && app.generation == generation)
-                .map(|document| {
-                    let path = document.path().to_path_buf();
-                    let title = path
-                        .file_name()
-                        .and_then(|name| name.to_str())
-                        .unwrap_or(barepdf_i18n::t(language, "print.default_document"))
-                        .to_string();
-                    (path, title)
-                })
-        };
-        let Some((path, title)) = target else {
-            close_print_preview(&mut state_confirm.borrow_mut(), &window);
-            return;
-        };
-        let selected_printer_idx = window.get_print_preview_selected_printer().max(0) as usize;
-        let printer_model = window.get_print_preview_printers();
-        let printer_name = printer_model
-            .row_data(selected_printer_idx)
-            .map(|s| s.to_string())
-            .unwrap_or_else(|| "Microsoft Print to PDF".to_string());
-
-        let range_mode = window.get_print_preview_range_mode();
-        let range = match range_mode {
-            1 => {
-                let cur = {
-                    let app = state_confirm.borrow();
-                    PageIndex::clamped_from_raw(
-                        app.current_page.min(page_count.get().saturating_sub(1)),
-                    )
-                };
-                PrintRange::new(cur, cur, page_count)
-                    .unwrap_or_else(|_| PrintRange::all(page_count))
-            }
-            2 => {
-                let Ok(pages) = parse_print_preview_pages(&range_input, page_count) else {
-                    show_banner(
-                        &window,
-                        barepdf_i18n::t(language, "print.start_failed"),
-                        false,
-                    );
-                    return;
-                };
-                let Ok(range) = PrintRange::from_pages(pages, page_count) else {
-                    show_banner(
-                        &window,
-                        barepdf_i18n::t(language, "print.start_failed"),
-                        false,
-                    );
-                    return;
-                };
-                range
-            }
-            _ => PrintRange::all(page_count),
-        };
-
-        let copies_num = (window.get_print_preview_copies() as u16).clamp(1, 99);
-        let copies = Copies::new(copies_num).unwrap_or_default();
-        let orientation = PrintOrientation::from_index(window.get_print_preview_orientation());
-        let duplex = PrintDuplex::from_index(window.get_print_preview_duplex());
-
-        let job_id = match controller.borrow_mut().reserve_job() {
-            Ok(job_id) => job_id,
-            Err(PrintControllerError::Busy) => {
-                show_banner(&window, barepdf_i18n::t(language, "print.busy"), false);
-                return;
-            }
-            Err(_) => {
-                show_banner(
-                    &window,
-                    barepdf_i18n::t(language, "print.start_failed"),
-                    false,
-                );
-                return;
-            }
-        };
-
-        let target_dpi = 300;
-        let sink = DeferredPrinterSink::new(job_id, target_dpi, move || {
-            let sink = PlatformPrinterSink::direct(
-                job_id,
-                target_dpi,
-                &printer_name,
-                orientation,
-                duplex,
-                copies_num,
-            )?;
-            Ok(Box::new(sink))
-        });
-        close_print_preview(&mut state_confirm.borrow_mut(), &window);
-        match controller
-            .borrow_mut()
-            .submit(job_id, path, title, range, copies, Box::new(sink))
-        {
-            Ok(()) => {
-                window.set_print_active(true);
-                window.set_print_progress(0.0);
-                window.set_print_status(SharedString::from(barepdf_i18n::t(
-                    language,
-                    "print.status.preparing",
-                )));
-                state_confirm.borrow_mut().wake_pump();
-            }
-            Err(_) => {
-                controller.borrow_mut().release_reservation(job_id);
-                show_banner(
-                    &window,
-                    barepdf_i18n::t(language, "print.queue_failed"),
-                    false,
-                );
-            }
-        }
+        submit_print_job(&window, &state_confirm, controller);
     });
 
     let weak = window.as_weak();
@@ -625,7 +700,8 @@ pub(crate) fn handle_print_event(event: PrintEvent, window: &AppWindow) {
             let progress = if total == 0 {
                 0.0
             } else {
-                completed as f32 / total as f32
+                let bp = ((u128::from(completed) * 10_000) / u128::from(total)).min(10_000);
+                f32::from(u16::try_from(bp).unwrap_or(10_000)) / 10_000.0
             };
             window.set_print_progress(progress);
             window.set_print_status(SharedString::from(format!(

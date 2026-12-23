@@ -9,7 +9,8 @@ pub(crate) use caches::{
 };
 pub(crate) use sessions::{
     next_crop_preview_request_id, next_print_preview_request_id, DrawingSession, DrawingTool,
-    PrintSession, SearchSession, ToolsSession, CROP_PREVIEW_MAX_EDGE, PRINT_PREVIEW_MAX_EDGE,
+    NormalizedPoint, PrintSession, SearchSession, ToolsSession, CROP_PREVIEW_MAX_EDGE,
+    PRINT_PREVIEW_MAX_EDGE,
 };
 #[cfg(test)]
 pub(crate) use sessions::{
@@ -70,11 +71,61 @@ impl KineticScrollState {
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct InFlightFlags {
-    pub(crate) dimensions_request: bool,
-    pub(crate) outline_requested: bool,
-    pub(crate) printer_enum: bool,
-    pub(crate) annotation_save: bool,
+pub(crate) struct InFlightFlags(u8);
+
+impl InFlightFlags {
+    const DIMENSIONS_REQUEST: u8 = 1 << 0;
+    const OUTLINE_REQUESTED: u8 = 1 << 1;
+    const PRINTER_ENUM: u8 = 1 << 2;
+    const ANNOTATION_SAVE: u8 = 1 << 3;
+
+    const fn get(self, mask: u8) -> bool {
+        (self.0 & mask) != 0
+    }
+
+    fn set(&mut self, mask: u8, value: bool) {
+        if value {
+            self.0 |= mask;
+        } else {
+            self.0 &= !mask;
+        }
+    }
+
+    #[must_use]
+    pub(crate) const fn dimensions_request(self) -> bool {
+        self.get(Self::DIMENSIONS_REQUEST)
+    }
+
+    pub(crate) fn set_dimensions_request(&mut self, value: bool) {
+        self.set(Self::DIMENSIONS_REQUEST, value);
+    }
+
+    #[must_use]
+    pub(crate) const fn outline_requested(self) -> bool {
+        self.get(Self::OUTLINE_REQUESTED)
+    }
+
+    pub(crate) fn set_outline_requested(&mut self, value: bool) {
+        self.set(Self::OUTLINE_REQUESTED, value);
+    }
+
+    #[must_use]
+    pub(crate) const fn printer_enum(self) -> bool {
+        self.get(Self::PRINTER_ENUM)
+    }
+
+    pub(crate) fn set_printer_enum(&mut self, value: bool) {
+        self.set(Self::PRINTER_ENUM, value);
+    }
+
+    #[must_use]
+    pub(crate) const fn annotation_save(self) -> bool {
+        self.get(Self::ANNOTATION_SAVE)
+    }
+
+    pub(crate) fn set_annotation_save(&mut self, value: bool) {
+        self.set(Self::ANNOTATION_SAVE, value);
+    }
 }
 
 #[derive(Clone, PartialEq)]
@@ -147,13 +198,13 @@ pub(crate) struct AppState {
     pub(crate) pending_close_tab_id: Option<barepdf_core::DocumentId>,
     pending_document_passwords: HashMap<DocumentId, SecretPassword>,
     document_passwords: HashMap<DocumentId, SecretPassword>,
-    background_io_sender: std::sync::mpsc::Sender<BackgroundUiEvent>,
+    background_io_sender: std::sync::mpsc::SyncSender<BackgroundUiEvent>,
     background_io_receiver: std::sync::mpsc::Receiver<BackgroundUiEvent>,
     background_io_in_flight: std::sync::Arc<std::sync::atomic::AtomicUsize>,
     background_io_pool: Option<BackgroundIoPool>,
     pub(crate) kinetic_scroll: KineticScrollState,
     pub(crate) file_watcher: Option<PlatformFileWatcher>,
-    file_change_sender: std::sync::mpsc::Sender<PathBuf>,
+    file_change_sender: std::sync::mpsc::SyncSender<PathBuf>,
     file_change_receiver: std::sync::mpsc::Receiver<PathBuf>,
     pump_timer: Option<Rc<Timer>>,
     pump_active_until: Option<Instant>,
@@ -166,8 +217,8 @@ impl AppState {
             ZoomMode::Custom(factor) => factor,
             _ => ZoomFactor::default(),
         };
-        let (background_io_sender, background_io_receiver) = std::sync::mpsc::channel();
-        let (file_change_sender, file_change_receiver) = std::sync::mpsc::channel();
+        let (background_io_sender, background_io_receiver) = std::sync::mpsc::sync_channel(64);
+        let (file_change_sender, file_change_receiver) = std::sync::mpsc::sync_channel(16);
         Self {
             application: Application::default(),
             current_page: 0,
@@ -245,7 +296,9 @@ impl AppState {
 
     #[cfg(test)]
     pub(crate) fn notify_file_changed(&mut self, path: PathBuf) {
-        let _ = self.file_change_sender.send(path);
+        if let Err(err) = self.file_change_sender.try_send(path) {
+            tracing::debug!(error = %err, "dropped test file change notification");
+        }
         self.wake_pump();
     }
 
@@ -256,7 +309,9 @@ impl AppState {
                 path,
                 std::time::Duration::from_millis(150),
                 move |event| {
-                    let _ = tx.send(event.path().to_path_buf());
+                    if let Err(err) = tx.try_send(event.path().clone()) {
+                        tracing::debug!(error = %err, "dropped file watcher event");
+                    }
                 },
             ) {
                 self.file_watcher = Some(watcher);
@@ -275,10 +330,8 @@ impl AppState {
         F: FnOnce() -> BackgroundUiEvent + Send + 'static,
     {
         if self.background_io_pool.is_none() {
-            self.background_io_pool = BackgroundIoPool::spawn(
-                self.background_io_sender.clone(),
-                self.background_io_in_flight.clone(),
-            );
+            self.background_io_pool =
+                BackgroundIoPool::spawn(&self.background_io_sender, &self.background_io_in_flight);
         }
         let Some(pool) = self.background_io_pool.as_ref() else {
             tracing::warn!("background I/O pool unavailable; task dropped");
@@ -372,12 +425,12 @@ impl AppState {
             .tabs()
             .iter()
             .any(|tab| match &tab.document {
-                Some(crate::application::DocumentState::Ready(doc)) => doc.id == document_id,
+                Some(crate::application::DocumentState::Ready(doc)) => doc.id() == document_id,
                 Some(
                     crate::application::DocumentState::Opening { active, .. }
                     | crate::application::DocumentState::PasswordRequired { active, .. }
                     | crate::application::DocumentState::Failed { active, .. },
-                ) => active.as_ref().is_some_and(|doc| doc.id == document_id),
+                ) => active.as_ref().is_some_and(|doc| doc.id() == document_id),
                 None => false,
             })
     }
@@ -441,7 +494,7 @@ impl AppState {
                 .background_io_in_flight
                 .load(std::sync::atomic::Ordering::Acquire)
                 > 0
-            || self.in_flight.dimensions_request
+            || self.in_flight.dimensions_request()
             || self.resize_changed_at.is_some()
             || self.active_document().is_some_and(|document| {
                 self.visible_page_indices.iter().any(|page| {
@@ -463,20 +516,20 @@ impl AppState {
     }
 
     pub(crate) fn request_presentation_mode(&mut self) -> bool {
-        if self.window_mode != WindowMode::Presentation {
+        if self.window_mode == WindowMode::Presentation {
+            false
+        } else {
             self.window_mode = WindowMode::Presentation;
             true
-        } else {
-            false
         }
     }
 
     pub(crate) fn request_exit_special_mode(&mut self) -> bool {
-        if self.window_mode != WindowMode::Normal {
+        if self.window_mode == WindowMode::Normal {
+            false
+        } else {
             self.window_mode = WindowMode::Normal;
             true
-        } else {
-            false
         }
     }
 
@@ -510,7 +563,8 @@ impl AppState {
         self.dimensions_revision = tab.layout.dimensions_revision;
         self.next_dimensions_start = tab.layout.next_dimensions_start;
         self.outline = Arc::clone(&tab.layout.outline);
-        self.in_flight.outline_requested = !self.outline.is_empty();
+        self.in_flight
+            .set_outline_requested(!self.outline.is_empty());
         self.expanded_outline.clear();
         for index in 0..self.outline.len() {
             if !self.outline[index].children.is_empty() {
@@ -573,8 +627,8 @@ struct BackgroundIoPool {
 
 impl BackgroundIoPool {
     fn spawn(
-        event_sender: std::sync::mpsc::Sender<BackgroundUiEvent>,
-        in_flight: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+        event_sender: &std::sync::mpsc::SyncSender<BackgroundUiEvent>,
+        in_flight: &std::sync::Arc<std::sync::atomic::AtomicUsize>,
     ) -> Option<Self> {
         let (job_sender, job_receiver) =
             crossbeam_channel::bounded::<BackgroundIoJob>(BACKGROUND_IO_QUEUE_CAPACITY);
@@ -588,7 +642,9 @@ impl BackgroundIoPool {
                 .spawn(move || {
                     while let Ok(task) = rx.recv() {
                         let _guard = BackgroundIoGuard(counter.clone());
-                        let _ = tx.send(task());
+                        if let Err(err) = tx.try_send(task()) {
+                            tracing::warn!(error = %err, "dropped background I/O result event");
+                        }
                     }
                 }) {
                 Ok(handle) => handles.push(handle),
@@ -632,6 +688,15 @@ pub(crate) enum BackgroundUiEvent {
     },
     SignatureImageDecoded {
         result: Result<(u32, u32, Vec<u8>), String>,
+    },
+    ThemeExported {
+        lang: barepdf_i18n::ResolvedLanguage,
+        ok: bool,
+    },
+    ThemeFileRead {
+        lang: barepdf_i18n::ResolvedLanguage,
+        raw: Option<String>,
+        preferences_path: PathBuf,
     },
 }
 

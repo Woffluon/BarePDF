@@ -24,73 +24,93 @@ use super::super::ui::{
     validated_page_input, view_mode_index, view_mode_label, zoom_mode_index, zoom_percentage,
 };
 
+fn navigation_target_page(app: &AppState, target: NavigationTarget) -> u32 {
+    match target {
+        NavigationTarget::Previous => {
+            if app.viewing_mode == ViewingMode::TwoPageSpread {
+                app.current_page.saturating_sub(2)
+            } else if app.viewing_mode == ViewingMode::BookMode {
+                if app.current_page <= 2 {
+                    0
+                } else {
+                    app.current_page.saturating_sub(2)
+                }
+            } else {
+                app.current_page.saturating_sub(1)
+            }
+        }
+        NavigationTarget::Next => {
+            if app.viewing_mode == ViewingMode::TwoPageSpread {
+                (app.current_page + 2).min(app.page_count().saturating_sub(1))
+            } else if app.viewing_mode == ViewingMode::BookMode {
+                if app.current_page == 0 {
+                    1.min(app.page_count().saturating_sub(1))
+                } else {
+                    (app.current_page + 2).min(app.page_count().saturating_sub(1))
+                }
+            } else {
+                (app.current_page + 1).min(app.page_count().saturating_sub(1))
+            }
+        }
+        NavigationTarget::First => 0,
+        NavigationTarget::Last => app.page_count().saturating_sub(1),
+    }
+}
+
+fn navigation_handler(
+    window: &AppWindow,
+    state: &Rc<RefCell<AppState>>,
+    scheduler: &Rc<RenderScheduler>,
+    target: NavigationTarget,
+) -> impl Fn() + 'static {
+    let weak = window.as_weak();
+    let state = state.clone();
+    let scheduler = scheduler.clone();
+    move || {
+        if let Some(window) = weak.upgrade() {
+            let page = navigation_target_page(&state.borrow(), target);
+            navigate_to_page(page, &state, &scheduler, &window);
+        }
+    }
+}
+
 pub(super) fn connect_navigation_callbacks(
     window: &AppWindow,
     state: &Rc<RefCell<AppState>>,
     scheduler: &Rc<RenderScheduler>,
 ) {
-    let connect = |register: fn(&AppWindow, Box<dyn Fn()>), target: NavigationTarget| {
-        let weak = window.as_weak();
-        let state = state.clone();
-        let scheduler = scheduler.clone();
-        register(
-            window,
-            Box::new(move || {
-                if let Some(window) = weak.upgrade() {
-                    let page = {
-                        let app = state.borrow();
-                        match target {
-                            NavigationTarget::Previous => {
-                                if app.viewing_mode == ViewingMode::TwoPageSpread {
-                                    app.current_page.saturating_sub(2)
-                                } else if app.viewing_mode == ViewingMode::BookMode {
-                                    if app.current_page <= 2 {
-                                        0
-                                    } else {
-                                        app.current_page.saturating_sub(2)
-                                    }
-                                } else {
-                                    app.current_page.saturating_sub(1)
-                                }
-                            }
-                            NavigationTarget::Next => {
-                                if app.viewing_mode == ViewingMode::TwoPageSpread {
-                                    (app.current_page + 2).min(app.page_count().saturating_sub(1))
-                                } else if app.viewing_mode == ViewingMode::BookMode {
-                                    if app.current_page == 0 {
-                                        1.min(app.page_count().saturating_sub(1))
-                                    } else {
-                                        (app.current_page + 2)
-                                            .min(app.page_count().saturating_sub(1))
-                                    }
-                                } else {
-                                    (app.current_page + 1).min(app.page_count().saturating_sub(1))
-                                }
-                            }
-                            NavigationTarget::First => 0,
-                            NavigationTarget::Last => app.page_count().saturating_sub(1),
-                        }
-                    };
-                    navigate_to_page(page, &state, &scheduler, &window);
-                }
-            }),
-        );
-    };
-    connect(
-        |w, cb| w.on_request_prev_page(cb),
+    window.on_request_prev_page(navigation_handler(
+        window,
+        state,
+        scheduler,
         NavigationTarget::Previous,
-    );
-    connect(|w, cb| w.on_request_next_page(cb), NavigationTarget::Next);
-    connect(|w, cb| w.on_request_first_page(cb), NavigationTarget::First);
-    connect(|w, cb| w.on_request_last_page(cb), NavigationTarget::Last);
+    ));
+    window.on_request_next_page(navigation_handler(
+        window,
+        state,
+        scheduler,
+        NavigationTarget::Next,
+    ));
+    window.on_request_first_page(navigation_handler(
+        window,
+        state,
+        scheduler,
+        NavigationTarget::First,
+    ));
+    window.on_request_last_page(navigation_handler(
+        window,
+        state,
+        scheduler,
+        NavigationTarget::Last,
+    ));
 
     let weak = window.as_weak();
     let state_select = state.clone();
     let scheduler_select = scheduler.clone();
     window.on_request_select_page(move |page| {
-        if page >= 0 {
+        if let Ok(page) = u32::try_from(page) {
             if let Some(window) = weak.upgrade() {
-                navigate_to_page(page as u32, &state_select, &scheduler_select, &window);
+                navigate_to_page(page, &state_select, &scheduler_select, &window);
             }
         }
     });
@@ -115,16 +135,9 @@ pub(super) fn connect_navigation_callbacks(
     let scheduler_numpad = scheduler.clone();
     window.on_submit_numpad_page(move |page_str| {
         let page_count = state_numpad.borrow().page_count();
-        if let Ok(target) = page_str.trim().parse::<usize>() {
-            if (1..=page_count as usize).contains(&target) {
-                if let Some(window) = weak.upgrade() {
-                    navigate_to_page(
-                        (target - 1) as u32,
-                        &state_numpad,
-                        &scheduler_numpad,
-                        &window,
-                    );
-                }
+        if let Some(page) = validated_page_input(page_str.as_str(), page_count) {
+            if let Some(window) = weak.upgrade() {
+                navigate_to_page(page, &state_numpad, &scheduler_numpad, &window);
             }
         }
     });
@@ -190,7 +203,8 @@ pub(super) fn connect_zoom_callbacks(
         let Some(percent) = parse_zoom_percent(input.as_str()) else {
             return SharedString::from(current);
         };
-        let new_zoom = ZoomFactor::new(percent as f32 / 100.0);
+        let percent_u16 = u16::try_from(percent).unwrap_or(100);
+        let new_zoom = ZoomFactor::new(f32::from(percent_u16) / 100.0);
         app.zoom_factor = new_zoom;
         app.zoom_mode = ZoomMode::Custom(new_zoom);
         app.update_cache_budget_for_zoom(new_zoom);
@@ -200,41 +214,44 @@ pub(super) fn connect_zoom_callbacks(
         SharedString::from(zoom_percentage(app.zoom_factor))
     });
 
-    connect_zoom_mode(window, state, scheduler, ZoomMode::FitWidth, |w, cb| {
-        w.on_request_fit_width(cb)
-    });
-    connect_zoom_mode(window, state, scheduler, ZoomMode::FitPage, |w, cb| {
-        w.on_request_fit_page(cb)
-    });
-    connect_zoom_mode(window, state, scheduler, ZoomMode::ActualSize, |w, cb| {
-        w.on_request_actual_size(cb)
-    });
+    window.on_request_fit_width(zoom_mode_handler(
+        window,
+        state,
+        scheduler,
+        ZoomMode::FitWidth,
+    ));
+    window.on_request_fit_page(zoom_mode_handler(
+        window,
+        state,
+        scheduler,
+        ZoomMode::FitPage,
+    ));
+    window.on_request_actual_size(zoom_mode_handler(
+        window,
+        state,
+        scheduler,
+        ZoomMode::ActualSize,
+    ));
 }
 
-fn connect_zoom_mode<F>(
+fn zoom_mode_handler(
     window: &AppWindow,
     state: &Rc<RefCell<AppState>>,
     scheduler: &Rc<RenderScheduler>,
     mode: ZoomMode,
-    register: F,
-) where
-    F: FnOnce(&AppWindow, Box<dyn Fn()>),
-{
+) -> impl Fn() + 'static {
     let weak = window.as_weak();
     let state = state.clone();
     let scheduler = scheduler.clone();
-    register(
-        window,
-        Box::new(move || {
-            if let Some(window) = weak.upgrade() {
-                let mut app = state.borrow_mut();
-                app.zoom_mode = mode;
-                save_zoom_preference(&mut app);
-                invalidate_layout_and_render(&mut app, &scheduler, &window, false);
-                window.set_zoom_mode(zoom_mode_index(app.zoom_mode));
-            }
-        }),
-    );
+    move || {
+        if let Some(window) = weak.upgrade() {
+            let mut app = state.borrow_mut();
+            app.zoom_mode = mode;
+            save_zoom_preference(&mut app);
+            invalidate_layout_and_render(&mut app, &scheduler, &window, false);
+            window.set_zoom_mode(zoom_mode_index(app.zoom_mode));
+        }
+    }
 }
 
 pub(super) fn parse_zoom_percent(input: &str) -> Option<i32> {
@@ -277,24 +294,24 @@ pub(super) fn connect_view_callbacks(
     });
 
     let weak = window.as_weak();
-    let state_rot_cw = state.clone();
-    let scheduler_rot_cw = scheduler.clone();
+    let state_clockwise = state.clone();
+    let scheduler_clockwise = scheduler.clone();
     window.on_rotate_view_cw(move || {
         if let Some(window) = weak.upgrade() {
-            let mut app = state_rot_cw.borrow_mut();
+            let mut app = state_clockwise.borrow_mut();
             app.rotation = app.rotation.rotate_cw();
-            invalidate_layout_and_render(&mut app, &scheduler_rot_cw, &window, true);
+            invalidate_layout_and_render(&mut app, &scheduler_clockwise, &window, true);
         }
     });
 
     let weak = window.as_weak();
-    let state_rot_ccw = state.clone();
-    let scheduler_rot_ccw = scheduler.clone();
+    let state_counter_cw = state.clone();
+    let scheduler_counter_cw = scheduler.clone();
     window.on_rotate_view_ccw(move || {
         if let Some(window) = weak.upgrade() {
-            let mut app = state_rot_ccw.borrow_mut();
+            let mut app = state_counter_cw.borrow_mut();
             app.rotation = app.rotation.rotate_ccw();
-            invalidate_layout_and_render(&mut app, &scheduler_rot_ccw, &window, true);
+            invalidate_layout_and_render(&mut app, &scheduler_counter_cw, &window, true);
         }
     });
 
@@ -321,7 +338,7 @@ pub(super) fn connect_view_callbacks(
             let mut app = state_fullscreen.borrow_mut();
             let new_mode = app.request_toggle_fullscreen();
             let enabled = new_mode == WindowMode::FullScreen;
-            window.set_window_mode(if enabled { 1 } else { 0 });
+            window.set_window_mode(i32::from(enabled));
             super::super::window_chrome::apply_fullscreen_state(&window, &mut app, enabled);
             window.invoke_focus_main();
         }
@@ -358,6 +375,16 @@ pub(super) fn connect_view_callbacks(
 }
 
 pub(super) fn connect_selection_callbacks(
+    window: &AppWindow,
+    state: &Rc<RefCell<AppState>>,
+    scheduler: &Rc<RenderScheduler>,
+    clipboard: Arc<PlatformClipboard>,
+) {
+    connect_clipboard_and_select_all_callbacks(window, state, scheduler, clipboard);
+    connect_selection_pointer_callbacks(window, state, scheduler);
+}
+
+fn connect_clipboard_and_select_all_callbacks(
     window: &AppWindow,
     state: &Rc<RefCell<AppState>>,
     scheduler: &Rc<RenderScheduler>,
@@ -426,8 +453,9 @@ pub(super) fn connect_selection_callbacks(
         let last_character = app
             .text_geometries
             .get(document, last_page)
-            .map(|geometry| geometry.glyphs.len() as u32)
-            .unwrap_or(u32::MAX);
+            .map_or(u32::MAX, |geometry| {
+                u32::try_from(geometry.glyphs.len()).unwrap_or(u32::MAX)
+            });
         let Some(last_page_idx) = PageIndex::checked_new(last_page) else {
             return;
         };
@@ -440,19 +468,33 @@ pub(super) fn connect_selection_callbacks(
             refresh_page_model(&mut app, &window);
         }
     });
+}
 
+fn connect_selection_pointer_callbacks(
+    window: &AppWindow,
+    state: &Rc<RefCell<AppState>>,
+    scheduler: &Rc<RenderScheduler>,
+) {
+    connect_selection_pointer_down_and_move(window, state, scheduler);
+    connect_selection_pointer_up(window, state, scheduler);
+}
+
+fn connect_selection_pointer_down_and_move(
+    window: &AppWindow,
+    state: &Rc<RefCell<AppState>>,
+    scheduler: &Rc<RenderScheduler>,
+) {
     let weak = window.as_weak();
     let state_down = state.clone();
     let scheduler_down = scheduler.clone();
     window.on_pointer_down(move |page, x, y, _| {
-        if page < 0 {
+        let Ok(page) = u32::try_from(page) else {
             return;
-        }
+        };
         if weak.upgrade().is_some_and(|w| w.get_drawing_mode_active()) {
             return;
         }
         let mut app = state_down.borrow_mut();
-        let page = page as u32;
         let Some(page_index) = DocumentController::page_index(&app.application, page) else {
             return;
         };
@@ -505,9 +547,9 @@ pub(super) fn connect_selection_callbacks(
     let weak = window.as_weak();
     let state_move = state.clone();
     window.on_pointer_move(move |page, x, y| {
-        if page < 0 {
+        let Ok(page) = u32::try_from(page) else {
             return;
-        }
+        };
         if weak.upgrade().is_some_and(|w| w.get_drawing_mode_active()) {
             return;
         }
@@ -515,7 +557,6 @@ pub(super) fn connect_selection_callbacks(
         if !app.is_selecting {
             return;
         }
-        let page = page as u32;
         let Some(page_index) = DocumentController::page_index(&app.application, page) else {
             return;
         };
@@ -526,8 +567,9 @@ pub(super) fn connect_selection_callbacks(
         let character = app
             .text_geometries
             .get(document, page)
-            .map(|geometry| SelectionEngine::hit_test(&geometry, pdf_x, pdf_y))
-            .unwrap_or(0);
+            .map_or(0, |geometry| {
+                SelectionEngine::hit_test(&geometry, pdf_x, pdf_y)
+            });
         if let Some(selection) = app.selection.as_mut() {
             selection.focus = TextPosition::new(page_index, character);
         }
@@ -536,7 +578,13 @@ pub(super) fn connect_selection_callbacks(
             refresh_page_model(&mut app, &window);
         }
     });
+}
 
+fn connect_selection_pointer_up(
+    window: &AppWindow,
+    state: &Rc<RefCell<AppState>>,
+    scheduler: &Rc<RenderScheduler>,
+) {
     let weak = window.as_weak();
     let state_up = state.clone();
     let scheduler_up = scheduler.clone();
@@ -551,19 +599,30 @@ pub(super) fn connect_selection_callbacks(
             window.set_has_selection(has_non_empty_selection);
         }
 
-        if !has_non_empty_selection && page >= 0 && app.click_count <= 1 {
-            let page_u32 = page as u32;
+        if !has_non_empty_selection && app.click_count <= 1 {
+            let Ok(page_u32) = u32::try_from(page) else {
+                return;
+            };
             let (page_width, page_height) = app
                 .page_dimensions
                 .get(page_u32 as usize)
                 .copied()
                 .unwrap_or(app.first_page_dimensions);
-            let (display_width, display_height) = app
-                .layout
-                .pages
-                .get(page_u32 as usize)
-                .map(|p| (p.width as f32, p.height as f32))
-                .unwrap_or((page_width, page_height));
+            let (display_width, display_height) =
+                app.layout
+                    .pages
+                    .get(page_u32 as usize)
+                    .map_or((page_width, page_height), |p| {
+                        (
+                            f32::from(
+                                u16::try_from(p.width.min(u32::from(u16::MAX))).unwrap_or(u16::MAX),
+                            ),
+                            f32::from(
+                                u16::try_from(p.height.min(u32::from(u16::MAX)))
+                                    .unwrap_or(u16::MAX),
+                            ),
+                        )
+                    });
             let norm_x = (x / display_width.max(1.0)).clamp(0.0, 1.0);
             let norm_y = (y / display_height.max(1.0)).clamp(0.0, 1.0);
             let link_target = app
@@ -584,7 +643,9 @@ pub(super) fn connect_selection_callbacks(
                     }
                     barepdf_core::LinkTarget::Url(url) => {
                         if is_safe_external_link_url(&url) {
-                            let _ = open_url(&url);
+                            if let Err(error) = open_url(&url) {
+                                tracing::warn!(error = %error, "Failed to open external link URL");
+                            }
                         }
                     }
                 }
@@ -668,7 +729,7 @@ pub(super) fn classify_clipboard_paste(
     raw: &str,
     has_ready_document: bool,
 ) -> ClipboardPasteAction {
-    classify_clipboard_paste_with_exists(raw, has_ready_document, |path| path.is_file())
+    classify_clipboard_paste_with_exists(raw, has_ready_document, std::path::Path::is_file)
 }
 
 pub(super) fn classify_clipboard_paste_with_exists<F>(

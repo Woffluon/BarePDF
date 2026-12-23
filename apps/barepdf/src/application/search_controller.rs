@@ -37,9 +37,9 @@ pub fn execute_search_in_geometries<G: std::borrow::Borrow<PageTextGeometry>>(
 }
 
 #[must_use]
-pub fn execute_search(
+pub fn execute_search<S: std::hash::BuildHasher>(
     query: &SearchQuery,
-    geometries: &HashMap<u32, PageTextGeometry>,
+    geometries: &HashMap<u32, PageTextGeometry, S>,
     page_count: u32,
 ) -> Vec<SearchMatch> {
     let geoms: Vec<&PageTextGeometry> =
@@ -86,8 +86,7 @@ pub fn get_scroll_target_for_match(
             .pages
             .iter()
             .find(|p| p.page_index == match_item.page_index)
-            .map(|p| p.y_offset)
-            .unwrap_or(0.0);
+            .map_or(0.0, |p| p.y_offset);
 
         Some(page_offset + first_glyph.y)
     } else {
@@ -166,7 +165,7 @@ mod tests {
         let geometries = HashMap::new();
         let query = SearchQuery::new("app".to_string(), false, false).unwrap();
         let matches = execute_search(&query, &geometries, 1);
-        assert!(matches.is_empty());
+        assert_eq!(matches, []);
     }
 
     #[test]

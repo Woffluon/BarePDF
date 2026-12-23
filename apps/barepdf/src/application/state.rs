@@ -5,13 +5,28 @@ use std::time::Instant;
 
 #[derive(Debug, Clone)]
 pub(crate) struct ReadyDocument {
-    pub(crate) id: DocumentId,
-    pub(crate) path: PathBuf,
-    pub(crate) page_count: PageCount,
-    pub(crate) started_at: Instant,
+    id: DocumentId,
+    path: PathBuf,
+    page_count: PageCount,
+    started_at: Instant,
 }
 
 impl ReadyDocument {
+    #[must_use]
+    pub(crate) fn new(
+        id: DocumentId,
+        path: PathBuf,
+        page_count: PageCount,
+        started_at: Instant,
+    ) -> Self {
+        Self {
+            id,
+            path,
+            page_count,
+            started_at,
+        }
+    }
+
     #[must_use]
     pub(crate) const fn id(&self) -> DocumentId {
         self.id
@@ -69,7 +84,7 @@ impl Application {
                 | DocumentState::PasswordRequired { active, .. }
                 | DocumentState::Failed { active, .. },
             ) => active.as_ref(),
-            _ => None,
+            None => None,
         }
     }
 }

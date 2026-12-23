@@ -26,7 +26,7 @@ use crate::presentation::update_ui::{
 use barepdf_i18n::LanguageExt as _;
 use barepdf_render::{RenderScheduler, SystemHardwareProfile};
 use barepdf_ui::AppWindow;
-use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+use raw_window_handle::HasWindowHandle;
 use slint::{ComponentHandle, LogicalSize, SharedString, Timer};
 use std::cell::RefCell;
 use std::env;
@@ -134,62 +134,7 @@ impl RuntimeHandles {
     }
 }
 
-pub(crate) fn run() -> Result<(), AppError> {
-    let mut runtime = RuntimeHandles::initialize()?;
-    let update_sender = runtime.update_worker.command_sender();
-    let update_check_canceller = runtime.update_worker.check_canceller();
-
-    initialize_window(&runtime.window, &runtime.state.borrow());
-    update_smartboard_scale(&runtime.window, None);
-    apply_active_theme(&runtime.window, &runtime.state.borrow().preferences);
-    update_ui_strings(
-        &runtime.window,
-        runtime.state.borrow().preferences.language.resolve(),
-    );
-    crate::presentation::models::refresh_custom_theme_models(
-        &runtime.state.borrow(),
-        &runtime.window,
-        true,
-    );
-    refresh_recent_files(&mut runtime.state.borrow_mut(), &runtime.window);
-
-    crate::presentation::callbacks::wire_callbacks(CallbackWiringContext {
-        window: &runtime.window,
-        state: &runtime.state,
-        scheduler: &runtime.scheduler,
-        dialogs: runtime.dialogs,
-        clipboard: runtime.clipboard,
-        preferences_path: &runtime.preferences_path,
-        update_sender: update_sender.clone(),
-        update_check_canceller: update_check_canceller.clone(),
-        print_controller: runtime.print_controller.clone(),
-    });
-    crate::presentation::window_chrome::apply_initial_window_state(
-        &runtime.window,
-        &runtime.state.borrow().preferences,
-    );
-
-    {
-        let weak = runtime.window.as_weak();
-        let state_close = runtime.state.clone();
-        let preferences_path_close = runtime.preferences_path.clone();
-        runtime.window.window().on_close_requested(move || {
-            if let Some(window) = weak.upgrade() {
-                persist_window_state_before_close(&window, &state_close, &preferences_path_close);
-            }
-            slint::CloseRequestResponse::HideWindow
-        });
-    }
-
-    if startup_update_check_should_run(&runtime.state.borrow()) {
-        queue_update_check(
-            &update_sender,
-            &update_check_canceller,
-            &runtime.state,
-            &runtime.window,
-        );
-    }
-
+fn restore_initial_documents(runtime: &RuntimeHandles) {
     let argument = env::args_os().nth(1);
     let has_saved_tabs = !runtime.state.borrow().preferences.open_tabs.is_empty();
     let welcome_seen = runtime.state.borrow().preferences.welcome_manifesto_seen;
@@ -240,6 +185,83 @@ pub(crate) fn run() -> Result<(), AppError> {
             );
         }
     }
+}
+
+fn shutdown_runtime(
+    print_controller: Option<Rc<RefCell<PrintController>>>,
+    scheduler: &RenderScheduler,
+    update_worker: &mut crate::infrastructure::UpdateWorker,
+) {
+    if let Some(controller) = print_controller {
+        if let Err(error) = controller.borrow_mut().shutdown() {
+            diagnostics::warn_redacted(DiagnosticEvent::PrintShutdown, &error);
+        }
+    }
+    if let Err(error) = scheduler.shutdown() {
+        diagnostics::warn_redacted(DiagnosticEvent::RenderShutdown, &error);
+    }
+    if let Err(error) = update_worker.shutdown() {
+        diagnostics::warn_redacted(DiagnosticEvent::UpdaterShutdown, &error);
+    }
+}
+
+pub(crate) fn run() -> Result<(), AppError> {
+    let mut runtime = RuntimeHandles::initialize()?;
+    let update_sender = runtime.update_worker.command_sender();
+    let update_check_canceller = runtime.update_worker.check_canceller();
+
+    initialize_window(&runtime.window, &runtime.state.borrow());
+    update_smartboard_scale(&runtime.window, None);
+    apply_active_theme(&runtime.window, &runtime.state.borrow().preferences);
+    update_ui_strings(
+        &runtime.window,
+        runtime.state.borrow().preferences.language.resolve(),
+    );
+    crate::presentation::models::refresh_custom_theme_models(
+        &runtime.state.borrow(),
+        &runtime.window,
+        true,
+    );
+    refresh_recent_files(&mut runtime.state.borrow_mut(), &runtime.window);
+
+    crate::presentation::callbacks::wire_callbacks(CallbackWiringContext {
+        window: &runtime.window,
+        state: &runtime.state,
+        scheduler: &runtime.scheduler,
+        dialogs: runtime.dialogs.clone(),
+        clipboard: runtime.clipboard.clone(),
+        preferences_path: &runtime.preferences_path,
+        update_sender: update_sender.clone(),
+        update_check_canceller: update_check_canceller.clone(),
+        print_controller: runtime.print_controller.clone(),
+    });
+    crate::presentation::window_chrome::apply_initial_window_state(
+        &runtime.window,
+        &runtime.state.borrow().preferences,
+    );
+
+    {
+        let weak = runtime.window.as_weak();
+        let state_close = runtime.state.clone();
+        let preferences_path_close = runtime.preferences_path.clone();
+        runtime.window.window().on_close_requested(move || {
+            if let Some(window) = weak.upgrade() {
+                persist_window_state_before_close(&window, &state_close, &preferences_path_close);
+            }
+            slint::CloseRequestResponse::HideWindow
+        });
+    }
+
+    if startup_update_check_should_run(&runtime.state.borrow()) {
+        queue_update_check(
+            &update_sender,
+            &update_check_canceller,
+            &runtime.state,
+            &runtime.window,
+        );
+    }
+
+    restore_initial_documents(&runtime);
 
     let timer = Rc::new(Timer::default());
     runtime.state.borrow_mut().attach_pump_timer(timer.clone());
@@ -256,17 +278,11 @@ pub(crate) fn run() -> Result<(), AppError> {
         },
     );
     let run_result = runtime.window.run();
-    if let Some(controller) = runtime.print_controller {
-        if let Err(error) = controller.borrow_mut().shutdown() {
-            diagnostics::warn_redacted(DiagnosticEvent::PrintShutdown, &error);
-        }
-    }
-    if let Err(error) = runtime.scheduler.shutdown() {
-        diagnostics::warn_redacted(DiagnosticEvent::RenderShutdown, &error);
-    }
-    if let Err(error) = runtime.update_worker.shutdown() {
-        diagnostics::warn_redacted(DiagnosticEvent::UpdaterShutdown, &error);
-    }
+    shutdown_runtime(
+        runtime.print_controller,
+        &runtime.scheduler,
+        &mut runtime.update_worker,
+    );
     run_result?;
 
     let mut app = runtime.state.borrow_mut();
@@ -315,14 +331,4 @@ pub(crate) fn install_native_file_drop(
 ) -> Option<std::sync::mpsc::Receiver<Vec<PathBuf>>> {
     let window_handle = window.window().window_handle();
     install_file_drop(window_handle.window_handle().ok()?)
-}
-
-#[allow(dead_code)]
-pub(crate) fn native_window_handle(window: &AppWindow) -> Option<isize> {
-    let window_handle = window.window().window_handle();
-    let handle = window_handle.window_handle().ok()?;
-    match handle.as_raw() {
-        RawWindowHandle::Win32(handle) => Some(handle.hwnd.get()),
-        _ => None,
-    }
 }

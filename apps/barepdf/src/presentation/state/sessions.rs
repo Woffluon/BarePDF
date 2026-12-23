@@ -261,12 +261,34 @@ impl CropPreviewState {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub enum DrawingTool {
+    #[default]
     Pan,
     Pen,
     Eraser,
     Typewriter,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct NormalizedPoint {
+    pub(crate) x: f32,
+    pub(crate) y: f32,
+}
+
+impl NormalizedPoint {
+    #[must_use]
+    pub(crate) const fn clamped(x: f32, y: f32) -> Self {
+        Self {
+            x: x.clamp(0.0, 1.0),
+            y: y.clamp(0.0, 1.0),
+        }
+    }
+
+    #[must_use]
+    pub(crate) const fn as_tuple(self) -> (f32, f32) {
+        (self.x, self.y)
+    }
 }
 
 #[derive(Default)]
@@ -335,14 +357,12 @@ pub(crate) struct DrawingSession {
     pub(crate) active_stroke: Option<barepdf_core::InkStroke>,
     pub(crate) drawing_color: barepdf_core::InkColor,
     pub(crate) drawing_width_pts: f32,
-    pub(crate) drawing_eraser: bool,
-    pub(crate) drawing_typewriter: bool,
-    pub(crate) pan_mode: bool,
+    pub(crate) active_tool: DrawingTool,
     pub(crate) drawing_eraser_size_index: usize,
     pub(crate) drawing_toolbar_at_bottom: bool,
-    pub(crate) last_eraser_point: Option<(barepdf_core::PageIndex, f32, f32)>,
+    pub(crate) last_eraser_point: Option<(barepdf_core::PageIndex, NormalizedPoint)>,
     pub(crate) stroke_start_time: Option<std::time::Instant>,
-    pub(crate) stroke_start_point: Option<(f32, f32)>,
+    pub(crate) stroke_start_point: Option<NormalizedPoint>,
     pub(crate) annotation_history: HashMap<DocumentId, barepdf_core::AnnotationHistory>,
     pub(crate) committed_overlay_cache: Option<CommittedOverlayCache>,
     pub(crate) page_overlay_cache: PageOverlayCache,
@@ -359,9 +379,7 @@ impl Default for DrawingSession {
             active_stroke: None,
             drawing_color: barepdf_core::InkColor::Black,
             drawing_width_pts: 4.0,
-            drawing_eraser: false,
-            drawing_typewriter: false,
-            pan_mode: true,
+            active_tool: DrawingTool::Pan,
             drawing_eraser_size_index: 1,
             drawing_toolbar_at_bottom: false,
             last_eraser_point: None,
@@ -380,27 +398,21 @@ impl Default for DrawingSession {
 
 impl DrawingSession {
     pub(crate) fn activate_drawing_tool(&mut self, tool: DrawingTool) {
-        match tool {
-            DrawingTool::Pan => {
-                self.pan_mode = true;
-                self.drawing_eraser = false;
-                self.drawing_typewriter = false;
-            }
-            DrawingTool::Pen => {
-                self.pan_mode = false;
-                self.drawing_eraser = false;
-                self.drawing_typewriter = false;
-            }
-            DrawingTool::Eraser => {
-                self.pan_mode = false;
-                self.drawing_eraser = true;
-                self.drawing_typewriter = false;
-            }
-            DrawingTool::Typewriter => {
-                self.pan_mode = false;
-                self.drawing_eraser = false;
-                self.drawing_typewriter = true;
-            }
-        }
+        self.active_tool = tool;
+    }
+
+    #[must_use]
+    pub(crate) fn is_pan(&self) -> bool {
+        self.active_tool == DrawingTool::Pan
+    }
+
+    #[must_use]
+    pub(crate) fn is_eraser(&self) -> bool {
+        self.active_tool == DrawingTool::Eraser
+    }
+
+    #[must_use]
+    pub(crate) fn is_typewriter(&self) -> bool {
+        self.active_tool == DrawingTool::Typewriter
     }
 }

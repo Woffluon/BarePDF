@@ -37,11 +37,11 @@ where
         Err(payload) => {
             if let Some(msg) = payload.downcast_ref::<&str>() {
                 panic!("UI test thread panicked: {msg}");
-            } else if let Some(msg) = payload.downcast_ref::<String>() {
-                panic!("UI test thread panicked: {msg}");
-            } else {
-                std::panic::resume_unwind(payload);
             }
+            if let Some(msg) = payload.downcast_ref::<String>() {
+                panic!("UI test thread panicked: {msg}");
+            }
+            std::panic::resume_unwind(payload);
         }
     }
 }

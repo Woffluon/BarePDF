@@ -641,7 +641,7 @@ fn adaptive_image_cache_eviction_and_oversized_rejection() {
 fn wave2_task4_state_fields_and_constants_defaults() {
     assert_eq!(ERASER_RADII, [0.015, 0.028, 0.048, 0.075]);
     let app = AppState::new(UserPreferences::default());
-    assert!(app.drawing.pan_mode);
+    assert!(app.drawing.is_pan());
     assert_eq!(app.drawing.drawing_eraser_size_index, 1);
     assert!(!app.drawing.drawing_toolbar_at_bottom);
     assert_eq!(app.drawing.sign_pen_thickness, 2.0);
@@ -653,23 +653,23 @@ fn wave2_task4_state_fields_and_constants_defaults() {
 #[test]
 fn modular_sessions_defaults() {
     let mut app = AppState::new(UserPreferences::default());
-    assert!(app.search.search_matches.is_empty());
+    assert_eq!(app.search.search_matches, []);
     assert!(app.search.search_query.is_none());
     assert_eq!(app.search.active_search_match, 0);
 
-    assert!(app.print.cached_printers.is_empty());
+    assert_eq!(app.print.cached_printers, []);
     assert!(!app.print.print_preview.open);
 
-    assert!(app.tools.tools_merge_files.is_empty());
+    assert_eq!(app.tools.tools_merge_files, Vec::<PathBuf>::new());
     assert_eq!(app.tools.next_tool_job_id, 1);
     assert_eq!(app.tools.tool_source_token, 1);
     assert!(app.tools.active_tool_job.is_none());
 
-    assert!(app.drawing.pan_mode);
+    assert!(app.drawing.is_pan());
     assert_eq!(app.drawing.drawing_width_pts, 4.0);
     app.activate_drawing_tool(DrawingTool::Eraser);
-    assert!(app.drawing.drawing_eraser);
-    assert!(!app.drawing.pan_mode);
+    assert!(app.drawing.is_eraser());
+    assert!(!app.drawing.is_pan());
 }
 
 #[test]

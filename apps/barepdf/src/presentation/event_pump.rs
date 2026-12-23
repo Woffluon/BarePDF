@@ -107,6 +107,139 @@ impl PumpMode {
     }
 }
 
+fn process_native_drops(
+    receiver: &std::sync::mpsc::Receiver<Vec<PathBuf>>,
+    window: &AppWindow,
+    state: &Rc<RefCell<AppState>>,
+    scheduler: &Rc<RenderScheduler>,
+) -> bool {
+    let mut had_activity = false;
+    for _ in 0..EVENTS_PER_TICK {
+        let Ok(paths) = receiver.try_recv() else {
+            break;
+        };
+        had_activity = true;
+        let tools_open = window.get_tools_open();
+        let current_tool = window.get_current_tool();
+        match route_dropped_paths(&paths, tools_open, current_tool) {
+            DropRoutingOutcome::OpenDocument(path) => {
+                begin_open(path, None, state, scheduler, window);
+            }
+            DropRoutingOutcome::Banner(message) => {
+                show_banner(window, message, false);
+            }
+            DropRoutingOutcome::ToolsMerge(files) => {
+                let mut app = state.borrow_mut();
+                app.tools.tools_merge_files.extend(files);
+                refresh_merge_files(window, &mut app);
+                window.set_tools_error(SharedString::default());
+            }
+            DropRoutingOutcome::ToolsSingleSource(path) => {
+                let mut app = state.borrow_mut();
+                set_tool_source(&mut app, path);
+                super::ui::sync_crop_preview_after_source_change(&mut app, scheduler, window);
+                window.set_tools_error(SharedString::default());
+            }
+            DropRoutingOutcome::ToolsError(error_key) => {
+                let lang = state.borrow().preferences.language.resolve();
+                window.set_tools_error(SharedString::from(barepdf_i18n::t(lang, error_key)));
+            }
+        }
+    }
+    had_activity
+}
+
+fn process_worker_events(
+    window: &AppWindow,
+    state: &Rc<RefCell<AppState>>,
+    scheduler: &Rc<RenderScheduler>,
+    preferences_path: &Path,
+    update_receiver: &crossbeam_channel::Receiver<crate::infrastructure::UpdateEvent>,
+    print_controller: Option<&Rc<RefCell<crate::application::PrintController>>>,
+) -> bool {
+    let mut had_activity = false;
+    for _ in 0..EVENTS_PER_TICK {
+        let Ok(event) = update_receiver.try_recv() else {
+            break;
+        };
+        had_activity = true;
+        handle_update_event(event, window, state, preferences_path);
+    }
+    if let Some(controller) = print_controller {
+        for _ in 0..EVENTS_PER_TICK {
+            let Some(event) = controller.borrow_mut().try_recv_event() else {
+                break;
+            };
+            had_activity = true;
+            handle_print_event(event, window);
+        }
+    }
+    for _ in 0..EVENTS_PER_TICK {
+        let event = state
+            .borrow()
+            .tools
+            .tool_worker
+            .as_ref()
+            .and_then(ToolWorker::try_recv_event);
+        let Some(event) = event else {
+            break;
+        };
+        had_activity = true;
+        handle_tool_event(event, window, state, scheduler);
+    }
+    for _ in 0..EVENTS_PER_TICK {
+        let Some(event) = state.borrow().try_recv_background_io() else {
+            break;
+        };
+        had_activity = true;
+        handle_background_ui_event(event, window, state, scheduler);
+    }
+    had_activity
+}
+
+fn process_file_and_render_events(
+    window: &AppWindow,
+    state: &Rc<RefCell<AppState>>,
+    scheduler: &Rc<RenderScheduler>,
+    preferences_path: &Path,
+    worker_terminated: &mut bool,
+) -> bool {
+    let (mut had_activity, reload_target) = {
+        let app = state.borrow();
+        let active_path = app
+            .application
+            .ready_document()
+            .map(crate::application::ReadyDocument::path);
+        drain_file_changes_for_tick(|| app.try_recv_file_change(), active_path)
+    };
+    if let Some(changed_path) = reload_target {
+        snapshot_active_view(&mut state.borrow_mut(), window);
+        begin_open(changed_path, None, state, scheduler, window);
+        let lang = state.borrow().preferences.language.resolve();
+        let status_msg = barepdf_i18n::t(lang, "status.reloaded");
+        window.set_status_text(SharedString::from(status_msg));
+        show_banner(window, status_msg, false);
+    }
+    process_view_changes(window, state, scheduler);
+    if !*worker_terminated {
+        for _ in 0..RENDER_EVENTS_PER_TICK {
+            match scheduler.try_recv_event() {
+                Ok(Some(event)) => {
+                    had_activity = true;
+                    handle_render_event(event, window, state, scheduler, preferences_path);
+                }
+                Ok(None) => break,
+                Err(_) => {
+                    *worker_terminated = true;
+                    show_banner(window, "PDF worker stopped unexpectedly.", true);
+                    break;
+                }
+            }
+        }
+    }
+    had_activity
+}
+
 pub(super) fn start(
     timer: &Rc<Timer>,
     window: &AppWindow,
@@ -135,114 +268,27 @@ pub(super) fn start(
         let Some(window) = weak.upgrade() else {
             return;
         };
-        let mut had_activity = false;
         if should_attempt_drop_install(native_drop_receiver.is_some(), &mut drop_install_attempts) {
             native_drop_receiver = install_native_file_drop(&window);
         }
-        if let Some(receiver) = native_drop_receiver.as_ref() {
-            for _ in 0..EVENTS_PER_TICK {
-                let Ok(paths) = receiver.try_recv() else {
-                    break;
-                };
-                had_activity = true;
-                let tools_open = window.get_tools_open();
-                let current_tool = window.get_current_tool();
-                match route_dropped_paths(&paths, tools_open, current_tool) {
-                    DropRoutingOutcome::OpenDocument(path) => {
-                        begin_open(path, None, &state, &scheduler, &window);
-                    }
-                    DropRoutingOutcome::Banner(message) => {
-                        show_banner(&window, message, false);
-                    }
-                    DropRoutingOutcome::ToolsMerge(files) => {
-                        let mut app = state.borrow_mut();
-                        app.tools.tools_merge_files.extend(files);
-                        refresh_merge_files(&window, &mut app);
-                        window.set_tools_error(SharedString::default());
-                    }
-                    DropRoutingOutcome::ToolsSingleSource(path) => {
-                        let mut app = state.borrow_mut();
-                        set_tool_source(&mut app, path);
-                        super::ui::sync_crop_preview_after_source_change(
-                            &mut app, &scheduler, &window,
-                        );
-                        window.set_tools_error(SharedString::default());
-                    }
-                    DropRoutingOutcome::ToolsError(error_key) => {
-                        let lang = state.borrow().preferences.language.resolve();
-                        window
-                            .set_tools_error(SharedString::from(barepdf_i18n::t(lang, error_key)));
-                    }
-                }
-            }
-        }
-        for _ in 0..EVENTS_PER_TICK {
-            let Ok(event) = update_receiver.try_recv() else {
-                break;
-            };
-            had_activity = true;
-            handle_update_event(event, &window, &state, &preferences_path);
-        }
-        if let Some(controller) = print_controller.as_ref() {
-            for _ in 0..EVENTS_PER_TICK {
-                let Some(event) = controller.borrow_mut().try_recv_event() else {
-                    break;
-                };
-                had_activity = true;
-                handle_print_event(event, &window);
-            }
-        }
-        for _ in 0..EVENTS_PER_TICK {
-            let event = state
-                .borrow()
-                .tools
-                .tool_worker
-                .as_ref()
-                .and_then(ToolWorker::try_recv_event);
-            let Some(event) = event else {
-                break;
-            };
-            had_activity = true;
-            handle_tool_event(event, &window, &state, &scheduler);
-        }
-        for _ in 0..EVENTS_PER_TICK {
-            let Some(event) = state.borrow().try_recv_background_io() else {
-                break;
-            };
-            had_activity = true;
-            handle_background_ui_event(event, &window, &state, &scheduler);
-        }
-        let (file_activity, reload_target) = {
-            let app = state.borrow();
-            let active_path = app.application.ready_document().map(|doc| doc.path());
-            drain_file_changes_for_tick(|| app.try_recv_file_change(), active_path)
-        };
-        had_activity |= file_activity;
-        if let Some(changed_path) = reload_target {
-            snapshot_active_view(&mut state.borrow_mut(), &window);
-            begin_open(changed_path, None, &state, &scheduler, &window);
-            let lang = state.borrow().preferences.language.resolve();
-            let status_msg = barepdf_i18n::t(lang, "status.reloaded");
-            window.set_status_text(SharedString::from(status_msg));
-            show_banner(&window, status_msg, false);
-        }
-        process_view_changes(&window, &state, &scheduler);
-        if !worker_terminated {
-            for _ in 0..RENDER_EVENTS_PER_TICK {
-                match scheduler.try_recv_event() {
-                    Ok(Some(event)) => {
-                        had_activity = true;
-                        handle_render_event(event, &window, &state, &scheduler, &preferences_path);
-                    }
-                    Ok(None) => break,
-                    Err(_) => {
-                        worker_terminated = true;
-                        show_banner(&window, "PDF worker stopped unexpectedly.", true);
-                        break;
-                    }
-                }
-            }
-        }
+        let mut had_activity = native_drop_receiver
+            .as_ref()
+            .is_some_and(|rx| process_native_drops(rx, &window, &state, &scheduler));
+        had_activity |= process_worker_events(
+            &window,
+            &state,
+            &scheduler,
+            &preferences_path,
+            &update_receiver,
+            print_controller.as_ref(),
+        );
+        had_activity |= process_file_and_render_events(
+            &window,
+            &state,
+            &scheduler,
+            &preferences_path,
+            &mut worker_terminated,
+        );
         let print_active = print_controller
             .as_ref()
             .is_some_and(|controller| controller.borrow().is_active());

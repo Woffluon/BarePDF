@@ -48,20 +48,22 @@ impl DocumentController {
         let Some(tab) = Self::find_tab_by_id_mut(application, id) else {
             return OpenTransition::Stale;
         };
-        let (path, started_at, active) = match tab.document.take() {
-            Some(DocumentState::Opening {
+        let Some(
+            DocumentState::Opening {
                 path,
                 started_at,
                 active,
                 ..
-            })
-            | Some(DocumentState::PasswordRequired {
+            }
+            | DocumentState::PasswordRequired {
                 path,
                 started_at,
                 active,
                 ..
-            }) => (path, started_at, active),
-            _ => return OpenTransition::Stale,
+            },
+        ) = tab.document.take()
+        else {
+            return OpenTransition::Stale;
         };
         let Some(page_count) =
             PageCount::new(raw_page_count).filter(|page_count| page_count.get() <= max_page_count)
@@ -69,12 +71,7 @@ impl DocumentController {
             tab.document = Some(DocumentState::Failed { path, active });
             return OpenTransition::InvalidPageCount;
         };
-        let ready = ReadyDocument {
-            id,
-            path,
-            page_count,
-            started_at,
-        };
+        let ready = ReadyDocument::new(id, path, page_count, started_at);
         tab.document = Some(DocumentState::Ready(ready.clone()));
         OpenTransition::Ready(ready)
     }
@@ -84,20 +81,22 @@ impl DocumentController {
         let Some(tab) = Self::find_tab_by_id_mut(application, id) else {
             return false;
         };
-        let (path, started_at, active) = match tab.document.take() {
-            Some(DocumentState::Opening {
+        let Some(
+            DocumentState::Opening {
                 path,
                 started_at,
                 active,
                 ..
-            })
-            | Some(DocumentState::PasswordRequired {
+            }
+            | DocumentState::PasswordRequired {
                 path,
                 started_at,
                 active,
                 ..
-            }) => (path, started_at, active),
-            _ => return false,
+            },
+        ) = tab.document.take()
+        else {
+            return false;
         };
         tab.document = Some(DocumentState::PasswordRequired {
             id,
@@ -111,10 +110,12 @@ impl DocumentController {
     #[must_use]
     pub(crate) fn fail(application: &mut Application, id: DocumentId) -> Option<PathBuf> {
         let tab = Self::find_tab_by_id_mut(application, id)?;
-        let (path, active) = match tab.document.take() {
-            Some(DocumentState::Opening { path, active, .. })
-            | Some(DocumentState::PasswordRequired { path, active, .. }) => (path, active),
-            _ => return None,
+        let Some(
+            DocumentState::Opening { path, active, .. }
+            | DocumentState::PasswordRequired { path, active, .. },
+        ) = tab.document.take()
+        else {
+            return None;
         };
         tab.document = Some(DocumentState::Failed {
             path: path.clone(),
@@ -156,7 +157,15 @@ impl DocumentController {
 
     #[must_use]
     pub(crate) fn is_pending(application: &Application, id: DocumentId) -> bool {
-        Self::pending(application, id).is_some()
+        application.tabs.tabs().iter().any(|tab| {
+            matches!(
+                tab.document.as_ref(),
+                Some(
+                    DocumentState::Opening { id: pending_id, .. }
+                    | DocumentState::PasswordRequired { id: pending_id, .. }
+                ) if *pending_id == id
+            )
+        })
     }
 
     #[must_use]
@@ -185,30 +194,6 @@ impl DocumentController {
                 ) if *pending_id == id
             )
         })
-    }
-
-    fn pending(application: &Application, id: DocumentId) -> Option<(PathBuf, Instant)> {
-        application
-            .tabs
-            .tabs()
-            .iter()
-            .find_map(|tab| match tab.document.as_ref() {
-                Some(
-                    DocumentState::Opening {
-                        id: pending_id,
-                        path,
-                        started_at,
-                        ..
-                    }
-                    | DocumentState::PasswordRequired {
-                        id: pending_id,
-                        path,
-                        started_at,
-                        ..
-                    },
-                ) if *pending_id == id => Some((path.clone(), *started_at)),
-                _ => None,
-            })
     }
 
     fn take_active_for_tab(tab: &mut super::tabs::TabState) -> Option<ReadyDocument> {

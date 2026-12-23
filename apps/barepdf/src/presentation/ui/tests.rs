@@ -263,11 +263,11 @@ fn outline_flattening_has_a_fixed_item_limit() {
 fn active_scroll_does_not_allow_anchor_restore() {
     let now = Instant::now();
     assert!(user_is_scrolling(
-        Some(now - Duration::from_millis(50)),
+        Some(now.checked_sub(Duration::from_millis(50)).unwrap()),
         now
     ));
     assert!(!user_is_scrolling(
-        Some(now - Duration::from_millis(250)),
+        Some(now.checked_sub(Duration::from_millis(250)).unwrap()),
         now
     ));
     assert!(!user_is_scrolling(None, now));
@@ -278,7 +278,9 @@ fn presentation_render_is_bounded_and_keeps_aspect_ratio() {
     let (width, height) = presentation_render_size((612.0, 792.0), (3840, 2160), 2.0);
     assert!(width <= PRESENTATION_MAX_RENDER_EDGE);
     assert!(height <= PRESENTATION_MAX_RENDER_EDGE);
-    assert!((width as f32 / height as f32 - 612.0 / 792.0).abs() < 0.01);
+    let w = f32::from(u16::try_from(width).unwrap_or(u16::MAX));
+    let h = f32::from(u16::try_from(height).unwrap_or(u16::MAX));
+    assert!((w / h - 612.0 / 792.0).abs() < 0.01);
 }
 
 #[test]
@@ -326,10 +328,10 @@ fn invert_rgba_pixels_handles_arbitrary_pixel_counts() {
         let mut pixels = Vec::with_capacity(count * 4);
         let mut expected = Vec::with_capacity(count * 4);
         for i in 0..count {
-            let r = (i * 7) as u8;
-            let g = (i * 13) as u8;
-            let b = (i * 17) as u8;
-            let a = (i * 23) as u8;
+            let r = u8::try_from((i * 7) % 256).unwrap_or(0);
+            let g = u8::try_from((i * 13) % 256).unwrap_or(0);
+            let b = u8::try_from((i * 17) % 256).unwrap_or(0);
+            let a = u8::try_from((i * 23) % 256).unwrap_or(0);
             pixels.extend_from_slice(&[r, g, b, a]);
             expected.extend_from_slice(&[255 - r, 255 - g, 255 - b, a]);
         }
@@ -347,7 +349,7 @@ fn snapshot_sessions_preserves_bookmarks_for_open_tabs() {
     let bookmark = BookmarkEntry {
         page_index: PageIndex::from_raw(3),
         title: "Important Section".into(),
-        created_unix: 12345678,
+        created_unix: 12_345_678,
     };
     app.preferences.open_tabs = vec![DocumentSession {
         path: path.clone(),
@@ -488,7 +490,10 @@ fn kinetic_scroll_physics_decay_cutoff_and_boundary_clamping() {
         let max_scroll = (viewport_height - total_height).min(0.0);
         {
             let mut app = state.borrow_mut();
-            app.viewport_height = viewport_height as u32;
+            let vh = (240..=4096_u16)
+                .find(|&n| f32::from(n) >= viewport_height)
+                .map_or(240, u32::from);
+            app.viewport_height = vh;
             app.layout.total_height = total_height;
             window.set_current_scroll_y(-500.0);
         }
@@ -625,84 +630,191 @@ fn trim_caches_to_window_evicts_distant_pages_and_coalesces_worker_commands() {
     let _ = scheduler.shutdown();
 }
 
+struct StubUiDoc {
+    pages: u32,
+    dimensions: (f32, f32),
+}
+
+impl PdfDocument for StubUiDoc {
+    fn page_count(&self) -> Result<PageCount, PdfError> {
+        Ok(PageCount::new(self.pages).expect("valid stub pages"))
+    }
+    fn page_dimensions(&self, _page_index: PageIndex) -> Result<(f32, f32), PdfError> {
+        Ok(self.dimensions)
+    }
+    fn render_page(
+        &self,
+        _page_index: PageIndex,
+        _target_width: u32,
+        _target_height: u32,
+        _rotation: Rotation,
+    ) -> Result<RawBitmap, PdfError> {
+        RawBitmap::new(1, 1, vec![0, 0, 0, 255])
+            .map_err(|e| PdfError::InvalidPdfReason(e.to_string()))
+    }
+    fn extract_text(&self, _page_index: PageIndex) -> Result<String, PdfError> {
+        Ok(String::new())
+    }
+    fn extract_text_spans(&self, _page_index: PageIndex) -> Result<Vec<TextSpan>, PdfError> {
+        Ok(Vec::new())
+    }
+    fn get_page_text_geometry(&self, page_index: PageIndex) -> Result<PageTextGeometry, PdfError> {
+        Ok(PageTextGeometry {
+            page_index,
+            glyphs: Vec::new(),
+            links: Vec::new(),
+        })
+    }
+    fn get_outline(&self) -> Result<Vec<OutlineNode>, PdfError> {
+        Ok(Vec::new())
+    }
+}
+
+struct StubUiBackend {
+    pages: u32,
+    dimensions: (f32, f32),
+}
+
+impl StubUiBackend {
+    fn new(pages: u32, dimensions: (f32, f32)) -> Self {
+        Self { pages, dimensions }
+    }
+}
+
+impl PdfBackend for StubUiBackend {
+    fn open_path(
+        &self,
+        _path: &std::path::Path,
+        _password: Option<&str>,
+    ) -> Result<Box<dyn PdfDocument>, PdfError> {
+        Ok(Box::new(StubUiDoc {
+            pages: self.pages,
+            dimensions: self.dimensions,
+        }))
+    }
+    fn open_bytes(
+        &self,
+        _bytes: Vec<u8>,
+        _password: Option<&str>,
+    ) -> Result<Box<dyn PdfDocument>, PdfError> {
+        Ok(Box::new(StubUiDoc {
+            pages: self.pages,
+            dimensions: self.dimensions,
+        }))
+    }
+}
+
+fn active_doc_id(state: &Rc<RefCell<AppState>>) -> DocumentId {
+    DocumentId::new(
+        state
+            .borrow()
+            .application
+            .tabs
+            .active_id()
+            .expect("active tab")
+            .get(),
+    )
+}
+
+fn assert_no_doc_passwords(state: &Rc<RefCell<AppState>>, doc_id: DocumentId) {
+    assert!(state.borrow().pending_document_password(doc_id).is_none());
+    assert!(state.borrow().document_password(doc_id).is_none());
+}
+
+fn assert_failed_opens_clear_passwords(
+    window: &AppWindow,
+    state: &Rc<RefCell<AppState>>,
+    scheduler: &RenderScheduler,
+    prefs_path: &std::path::Path,
+    doc1: DocumentId,
+    temp_dir: &std::path::Path,
+) {
+    let corrupt_path = temp_dir.join("corrupt.pdf");
+    let invalid_pages_path = temp_dir.join("invalid_pages.pdf");
+    let queue_down_path = temp_dir.join("queue_down.pdf");
+    for path in [&corrupt_path, &invalid_pages_path, &queue_down_path] {
+        std::fs::write(path, b"%PDF-1.4\n").expect("stub pdf");
+    }
+
+    // 3. Generic open failure clears second document's pending/active password without harming doc1.
+    begin_open(
+        corrupt_path,
+        Some(SecretPassword::new("corrupt-secret".into())),
+        state,
+        scheduler,
+        window,
+    );
+    let doc2 = active_doc_id(state);
+    assert_ne!(doc1, doc2);
+    handle_render_event(
+        RenderEvent::Error {
+            request_id: None,
+            document_id: doc2,
+            generation: None,
+            error: RenderError::Pdf(PdfError::InvalidPdfReason("corrupt".into())),
+        },
+        window,
+        state,
+        scheduler,
+        prefs_path,
+    );
+    assert_no_doc_passwords(state, doc2);
+    assert_eq!(
+        state
+            .borrow()
+            .document_password(doc1)
+            .map(SecretPassword::expose),
+        Some("right-password")
+    );
+
+    // 4. InvalidPageCount clears pending password.
+    begin_open(
+        invalid_pages_path,
+        Some(SecretPassword::new("too-many-pages".into())),
+        state,
+        scheduler,
+        window,
+    );
+    let doc3 = active_doc_id(state);
+    handle_render_event(
+        RenderEvent::DocumentOpened {
+            document_id: doc3,
+            page_count: MAX_DOCUMENT_PAGES + 1,
+            first_page_dimensions: (600.0, 800.0),
+        },
+        window,
+        state,
+        scheduler,
+        prefs_path,
+    );
+    assert_no_doc_passwords(state, doc3);
+
+    // 5. Queue send failure cancels open and clears pending password.
+    let _ = scheduler.shutdown();
+    begin_open(
+        queue_down_path,
+        Some(SecretPassword::new("unsent-secret".into())),
+        state,
+        scheduler,
+        window,
+    );
+    assert_no_doc_passwords(state, active_doc_id(state));
+}
+
 #[test]
 fn begin_open_and_render_events_manage_secret_password_lifecycle() {
-    struct MockDoc;
-    impl PdfDocument for MockDoc {
-        fn page_count(&self) -> Result<PageCount, PdfError> {
-            Ok(PageCount::ONE)
-        }
-        fn page_dimensions(&self, _page_index: PageIndex) -> Result<(f32, f32), PdfError> {
-            Ok((600.0, 800.0))
-        }
-        fn render_page(
-            &self,
-            _page_index: PageIndex,
-            _target_width: u32,
-            _target_height: u32,
-            _rotation: Rotation,
-        ) -> Result<RawBitmap, PdfError> {
-            RawBitmap::new(1, 1, vec![0, 0, 0, 255])
-                .map_err(|e| PdfError::InvalidPdfReason(e.to_string()))
-        }
-        fn extract_text(&self, _page_index: PageIndex) -> Result<String, PdfError> {
-            Ok(String::new())
-        }
-        fn extract_text_spans(&self, _page_index: PageIndex) -> Result<Vec<TextSpan>, PdfError> {
-            Ok(Vec::new())
-        }
-        fn get_page_text_geometry(
-            &self,
-            page_index: PageIndex,
-        ) -> Result<PageTextGeometry, PdfError> {
-            Ok(PageTextGeometry {
-                page_index,
-                glyphs: Vec::new(),
-                links: Vec::new(),
-            })
-        }
-        fn get_outline(&self) -> Result<Vec<OutlineNode>, PdfError> {
-            Ok(Vec::new())
-        }
-    }
-
-    struct MockBackend;
-    impl PdfBackend for MockBackend {
-        fn open_path(
-            &self,
-            _path: &std::path::Path,
-            _password: Option<&str>,
-        ) -> Result<Box<dyn PdfDocument>, PdfError> {
-            Ok(Box::new(MockDoc))
-        }
-        fn open_bytes(
-            &self,
-            _bytes: Vec<u8>,
-            _password: Option<&str>,
-        ) -> Result<Box<dyn PdfDocument>, PdfError> {
-            Ok(Box::new(MockDoc))
-        }
-    }
-
     crate::presentation::test_support::run_on_ui_thread(|| {
         let temp_dir = tempfile::tempdir().expect("tempdir");
         let enc_path = temp_dir.path().join("encrypted.pdf");
-        let corrupt_path = temp_dir.path().join("corrupt.pdf");
-        let invalid_pages_path = temp_dir.path().join("invalid_pages.pdf");
-        let queue_down_path = temp_dir.path().join("queue_down.pdf");
-        for path in [
-            &enc_path,
-            &corrupt_path,
-            &invalid_pages_path,
-            &queue_down_path,
-        ] {
-            std::fs::write(path, b"%PDF-1.4\n").expect("stub pdf");
-        }
+        std::fs::write(&enc_path, b"%PDF-1.4\n").expect("stub pdf");
         let prefs_path = temp_dir.path().join("prefs.json");
 
         let window = AppWindow::new().expect("window");
         let state = Rc::new(RefCell::new(AppState::new(UserPreferences::default())));
-        let scheduler = RenderScheduler::spawn(MockBackend, barepdf_core::MemoryBudget::default());
+        let scheduler = RenderScheduler::spawn(
+            StubUiBackend::new(1, (600.0, 800.0)),
+            barepdf_core::MemoryBudget::default(),
+        );
 
         // 1. Incorrect password immediately clears pending password.
         begin_open(
@@ -712,15 +824,7 @@ fn begin_open_and_render_events_manage_secret_password_lifecycle() {
             &scheduler,
             &window,
         );
-        let doc1 = DocumentId::new(
-            state
-                .borrow()
-                .application
-                .tabs
-                .active_id()
-                .expect("tab1")
-                .get(),
-        );
+        let doc1 = active_doc_id(&state);
         assert_eq!(
             state
                 .borrow()
@@ -742,8 +846,7 @@ fn begin_open_and_render_events_manage_secret_password_lifecycle() {
             &scheduler,
             &prefs_path,
         );
-        assert!(state.borrow().pending_document_password(doc1).is_none());
-        assert!(state.borrow().document_password(doc1).is_none());
+        assert_no_doc_passwords(&state, doc1);
 
         // 2. Correct password promotes pending -> active on DocumentOpened.
         begin_open(
@@ -773,97 +876,14 @@ fn begin_open_and_render_events_manage_secret_password_lifecycle() {
             Some("right-password")
         );
 
-        // 3. Generic open failure clears second document's pending/active password without harming doc1.
-        begin_open(
-            corrupt_path,
-            Some(SecretPassword::new("corrupt-secret".into())),
-            &state,
-            &scheduler,
-            &window,
-        );
-        let doc2 = DocumentId::new(
-            state
-                .borrow()
-                .application
-                .tabs
-                .active_id()
-                .expect("tab2")
-                .get(),
-        );
-        assert_ne!(doc1, doc2);
-        handle_render_event(
-            RenderEvent::Error {
-                request_id: None,
-                document_id: doc2,
-                generation: None,
-                error: RenderError::Pdf(PdfError::InvalidPdfReason("corrupt".into())),
-            },
+        assert_failed_opens_clear_passwords(
             &window,
             &state,
             &scheduler,
             &prefs_path,
+            doc1,
+            temp_dir.path(),
         );
-        assert!(state.borrow().pending_document_password(doc2).is_none());
-        assert!(state.borrow().document_password(doc2).is_none());
-        assert_eq!(
-            state
-                .borrow()
-                .document_password(doc1)
-                .map(SecretPassword::expose),
-            Some("right-password")
-        );
-
-        // 4. InvalidPageCount clears pending password.
-        begin_open(
-            invalid_pages_path,
-            Some(SecretPassword::new("too-many-pages".into())),
-            &state,
-            &scheduler,
-            &window,
-        );
-        let doc3 = DocumentId::new(
-            state
-                .borrow()
-                .application
-                .tabs
-                .active_id()
-                .expect("tab3")
-                .get(),
-        );
-        handle_render_event(
-            RenderEvent::DocumentOpened {
-                document_id: doc3,
-                page_count: MAX_DOCUMENT_PAGES + 1,
-                first_page_dimensions: (600.0, 800.0),
-            },
-            &window,
-            &state,
-            &scheduler,
-            &prefs_path,
-        );
-        assert!(state.borrow().pending_document_password(doc3).is_none());
-        assert!(state.borrow().document_password(doc3).is_none());
-
-        // 5. Queue send failure cancels open and clears pending password.
-        let _ = scheduler.shutdown();
-        begin_open(
-            queue_down_path,
-            Some(SecretPassword::new("unsent-secret".into())),
-            &state,
-            &scheduler,
-            &window,
-        );
-        let doc4 = DocumentId::new(
-            state
-                .borrow()
-                .application
-                .tabs
-                .active_id()
-                .expect("tab4")
-                .get(),
-        );
-        assert!(state.borrow().pending_document_password(doc4).is_none());
-        assert!(state.borrow().document_password(doc4).is_none());
     });
 }
 
@@ -928,63 +948,6 @@ fn viewport_sample_skips_minimized_and_zero_sized_frames() {
 
 #[test]
 fn delayed_resize_invalidate_layout_uses_prior_layout_viewport_height_for_anchor() {
-    struct MockDoc;
-    impl PdfDocument for MockDoc {
-        fn page_count(&self) -> Result<PageCount, PdfError> {
-            Ok(PageCount::new(10).expect("10 pages"))
-        }
-        fn page_dimensions(&self, _page_index: PageIndex) -> Result<(f32, f32), PdfError> {
-            Ok((612.0, 792.0))
-        }
-        fn render_page(
-            &self,
-            _page_index: PageIndex,
-            _target_width: u32,
-            _target_height: u32,
-            _rotation: Rotation,
-        ) -> Result<RawBitmap, PdfError> {
-            RawBitmap::new(1, 1, vec![0, 0, 0, 255])
-                .map_err(|e| PdfError::InvalidPdfReason(e.to_string()))
-        }
-        fn extract_text(&self, _page_index: PageIndex) -> Result<String, PdfError> {
-            Ok(String::new())
-        }
-        fn extract_text_spans(&self, _page_index: PageIndex) -> Result<Vec<TextSpan>, PdfError> {
-            Ok(Vec::new())
-        }
-        fn get_page_text_geometry(
-            &self,
-            page_index: PageIndex,
-        ) -> Result<PageTextGeometry, PdfError> {
-            Ok(PageTextGeometry {
-                page_index,
-                glyphs: Vec::new(),
-                links: Vec::new(),
-            })
-        }
-        fn get_outline(&self) -> Result<Vec<OutlineNode>, PdfError> {
-            Ok(Vec::new())
-        }
-    }
-
-    struct MockBackend;
-    impl PdfBackend for MockBackend {
-        fn open_path(
-            &self,
-            _path: &std::path::Path,
-            _password: Option<&str>,
-        ) -> Result<Box<dyn PdfDocument>, PdfError> {
-            Ok(Box::new(MockDoc))
-        }
-        fn open_bytes(
-            &self,
-            _bytes: Vec<u8>,
-            _password: Option<&str>,
-        ) -> Result<Box<dyn PdfDocument>, PdfError> {
-            Ok(Box::new(MockDoc))
-        }
-    }
-
     crate::presentation::test_support::run_on_ui_thread(|| {
         let mut app = AppState::new(UserPreferences::default());
         let doc_id = DocumentId::new(91);
@@ -1005,7 +968,10 @@ fn delayed_resize_invalidate_layout_uses_prior_layout_viewport_height_for_anchor
         assert_eq!(app.layout_viewport_height, 240);
 
         let window = AppWindow::new().expect("window");
-        let scheduler = RenderScheduler::spawn(MockBackend, barepdf_core::MemoryBudget::default());
+        let scheduler = RenderScheduler::spawn(
+            StubUiBackend::new(10, (612.0, 792.0)),
+            barepdf_core::MemoryBudget::default(),
+        );
 
         // Delayed resize: viewport changes 100ms before invalidate_layout_and_render runs.
         // `app.layout` still corresponds to `layout_viewport_height == 240`.
@@ -1027,7 +993,8 @@ fn delayed_resize_invalidate_layout_uses_prior_layout_viewport_height_for_anchor
         );
 
         // Mid-document page 4 also stays anchored when shrinking back and restoring.
-        let page4_mid = app.layout.pages[4].y_offset + app.layout.pages[4].height as f32 * 0.4;
+        let page4_height = f32::from(u16::try_from(app.layout.pages[4].height).unwrap_or(u16::MAX));
+        let page4_mid = app.layout.pages[4].y_offset + page4_height * 0.4;
         window.set_current_scroll_y(-page4_mid);
         app.viewport_width = 240;
         app.viewport_height = 240;
@@ -1242,63 +1209,6 @@ fn apply_fetched_page_dimensions_keeps_cache_on_subpixel_diff_and_row_bitmap_on_
 
 #[test]
 fn process_view_changes_tracks_tool_scroll_and_crop_preview_avoids_page_cache() {
-    struct MockDoc;
-    impl PdfDocument for MockDoc {
-        fn page_count(&self) -> Result<PageCount, PdfError> {
-            Ok(PageCount::new(20).expect("20 pages"))
-        }
-        fn page_dimensions(&self, _page_index: PageIndex) -> Result<(f32, f32), PdfError> {
-            Ok((600.0, 800.0))
-        }
-        fn render_page(
-            &self,
-            _page_index: PageIndex,
-            _target_width: u32,
-            _target_height: u32,
-            _rotation: Rotation,
-        ) -> Result<RawBitmap, PdfError> {
-            RawBitmap::new(1, 1, vec![0, 0, 0, 255])
-                .map_err(|e| PdfError::InvalidPdfReason(e.to_string()))
-        }
-        fn extract_text(&self, _page_index: PageIndex) -> Result<String, PdfError> {
-            Ok(String::new())
-        }
-        fn extract_text_spans(&self, _page_index: PageIndex) -> Result<Vec<TextSpan>, PdfError> {
-            Ok(Vec::new())
-        }
-        fn get_page_text_geometry(
-            &self,
-            page_index: PageIndex,
-        ) -> Result<PageTextGeometry, PdfError> {
-            Ok(PageTextGeometry {
-                page_index,
-                glyphs: Vec::new(),
-                links: Vec::new(),
-            })
-        }
-        fn get_outline(&self) -> Result<Vec<OutlineNode>, PdfError> {
-            Ok(Vec::new())
-        }
-    }
-
-    struct MockBackend;
-    impl PdfBackend for MockBackend {
-        fn open_path(
-            &self,
-            _path: &std::path::Path,
-            _password: Option<&str>,
-        ) -> Result<Box<dyn PdfDocument>, PdfError> {
-            Ok(Box::new(MockDoc))
-        }
-        fn open_bytes(
-            &self,
-            _bytes: Vec<u8>,
-            _password: Option<&str>,
-        ) -> Result<Box<dyn PdfDocument>, PdfError> {
-            Ok(Box::new(MockDoc))
-        }
-    }
-
     crate::presentation::test_support::run_on_ui_thread(|| {
         let temp_dir = tempfile::tempdir().expect("tempdir");
         let prefs_path = temp_dir.path().join("prefs.json");
@@ -1321,7 +1231,10 @@ fn process_view_changes_tracks_tool_scroll_and_crop_preview_avoids_page_cache() 
         window.set_tool_thumbnail_visible_count(6);
         window.set_tool_thumbnail_scroll_y(420.0);
 
-        let scheduler = RenderScheduler::spawn(MockBackend, barepdf_core::MemoryBudget::default());
+        let scheduler = RenderScheduler::spawn(
+            StubUiBackend::new(20, (600.0, 800.0)),
+            barepdf_core::MemoryBudget::default(),
+        );
         let state = Rc::new(RefCell::new(app));
 
         process_view_changes(&window, &state, &scheduler);

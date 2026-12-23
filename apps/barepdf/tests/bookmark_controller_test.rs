@@ -28,7 +28,7 @@ fn toggle_removes_bookmark_when_present() {
     let added = bookmark_controller::toggle_bookmark(&mut bookmarks, page, None);
 
     assert!(!added);
-    assert!(bookmarks.is_empty());
+    assert_eq!(bookmarks, []);
 }
 
 #[test]

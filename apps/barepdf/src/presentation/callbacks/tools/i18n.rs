@@ -3,127 +3,129 @@ use barepdf_ui::AppWindow;
 use slint::SharedString;
 
 pub(crate) fn sync_tools_i18n(window: &AppWindow, language: ResolvedLanguage) {
-    window.set_text_tools_split_extract_short(SharedString::from(t(
-        language,
-        "tools.split_mode.extract_short",
-    )));
-    window.set_text_tools_split_separate_short(SharedString::from(t(
-        language,
-        "tools.split_mode.separate_short",
-    )));
-    window.set_text_tools_rotation_90_short(SharedString::from(t(
-        language,
-        "tools.rotation.90_short",
-    )));
-    window.set_text_tools_rotation_180_short(SharedString::from(t(
-        language,
-        "tools.rotation.180_short",
-    )));
-    window.set_text_tools_rotation_270_short(SharedString::from(t(
-        language,
-        "tools.rotation.270_short",
-    )));
-    window.set_text_tools_drop_crop(SharedString::from(t(language, "tools.drop.crop")));
-    window.set_text_tools_drop_reorder(SharedString::from(t(language, "tools.drop.reorder")));
-    window.set_text_tools_drop_compress(SharedString::from(t(language, "tools.drop.compress")));
-    window
-        .set_text_tools_crop_placeholder(SharedString::from(t(language, "tools.crop.placeholder")));
-    window.set_text_tools_crop_preset(SharedString::from(t(language, "tools.crop.preset")));
-    window.set_text_tools_crop_preset_narrow(SharedString::from(t(
-        language,
-        "tools.crop.preset.narrow",
-    )));
-    window.set_text_tools_crop_preset_normal(SharedString::from(t(
-        language,
-        "tools.crop.preset.normal",
-    )));
-    window
-        .set_text_tools_crop_preset_wide(SharedString::from(t(language, "tools.crop.preset.wide")));
-    window.set_text_tools_crop_preset_custom(SharedString::from(t(
-        language,
-        "tools.crop.preset.custom",
-    )));
-    window.set_text_tools_crop_preview(SharedString::from(t(language, "tools.crop.preview")));
-    window.set_text_tools_crop_left(SharedString::from(t(language, "tools.crop.left")));
-    window.set_text_tools_crop_right(SharedString::from(t(language, "tools.crop.right")));
-    window.set_text_tools_crop_top(SharedString::from(t(language, "tools.crop.top")));
-    window.set_text_tools_crop_bottom(SharedString::from(t(language, "tools.crop.bottom")));
-    window.set_text_tools_reorder_hint(SharedString::from(t(language, "tools.reorder.hint")));
-    window.set_text_tools_reorder_move_earlier(SharedString::from(t(
-        language,
-        "tools.reorder.move_earlier",
-    )));
-    window.set_text_tools_reorder_move_later(SharedString::from(t(
-        language,
-        "tools.reorder.move_later",
-    )));
-    window.set_text_tools_reorder_reset(SharedString::from(t(language, "tools.reorder.reset")));
-    window.set_text_tools_reorder_sequence_label(SharedString::from(t(
-        language,
-        "tools.reorder.sequence_label",
-    )));
-    window.set_text_tools_compress(SharedString::from(t(language, "tools.compress")));
-    window.set_text_tools_compress_desc(SharedString::from(t(language, "tools.compress.desc")));
-    window.set_text_tools_compress_mode(SharedString::from(t(language, "tools.compress.mode")));
-    window.set_text_tools_compress_light(SharedString::from(t(
-        language,
-        "tools.compress.mode.light",
-    )));
-    window.set_text_tools_compress_balanced(SharedString::from(t(
-        language,
-        "tools.compress.mode.balanced",
-    )));
-    window.set_text_tools_compress_maximum(SharedString::from(t(
-        language,
-        "tools.compress.mode.maximum",
-    )));
-    window.set_text_tools_compress_light_detail(SharedString::from(t(
-        language,
-        "tools.compress.mode.light_detail",
-    )));
-    window.set_text_tools_compress_balanced_detail(SharedString::from(t(
-        language,
-        "tools.compress.mode.balanced_detail",
-    )));
-    window.set_text_tools_compress_maximum_detail(SharedString::from(t(
-        language,
-        "tools.compress.mode.maximum_detail",
-    )));
-    window.set_text_tools_compress_vector_note(SharedString::from(t(
-        language,
-        "tools.compress.vector_note",
-    )));
-    window
-        .set_text_tools_compress_btn_run(SharedString::from(t(language, "tools.compress.btn_run")));
-    window.set_text_tools_compress_result_title(SharedString::from(t(
-        language,
-        "tools.compress.result_title",
-    )));
-    window.set_text_tools_compress_result_unchanged(SharedString::from(t(
-        language,
-        "tools.compress.result_unchanged",
-    )));
-    window.set_text_tools_compress_before(SharedString::from(t(language, "tools.compress.before")));
-    window.set_text_tools_compress_after(SharedString::from(t(language, "tools.compress.after")));
-    window.set_text_tools_compress_saved(SharedString::from(t(language, "tools.compress.saved")));
-    window.set_text_tools_compress_open_output(SharedString::from(t(
-        language,
-        "tools.compress.open_output",
-    )));
-    window.set_text_tools_hide_background(SharedString::from(t(language, "tools.log.background")));
-    window.set_text_tools_log_title(SharedString::from(t(language, "tools.log.title")));
-    window.set_text_tools_log_clear(SharedString::from(t(language, "tools.log.clear")));
-    window.set_text_tools_log_empty(SharedString::from(t(language, "tools.log.empty")));
-    window.set_text_tools_crop_unit_pt(SharedString::from(t(language, "tools.crop.unit_pt")));
-    window.set_text_tools_crop_unit_px(SharedString::from(t(language, "tools.crop.unit_px")));
-    window
-        .set_text_tools_crop_canvas_hint(SharedString::from(t(language, "tools.crop.canvas_hint")));
-    window.set_text_tools_crop_preview_prev(SharedString::from(t(
-        language,
-        "tools.crop.preview_prev",
-    )));
-    window.set_text_tools_crop_preview_next(SharedString::from(t(
-        language,
-        "tools.crop.preview_next",
-    )));
+    sync_tools_crop_and_reorder_i18n(window, language);
+    sync_tools_compress_and_log_i18n(window, language);
+}
+
+fn sync_tools_crop_and_reorder_i18n(window: &AppWindow, language: ResolvedLanguage) {
+    macro_rules! set_text {
+        ($setter:ident, $key:literal) => {
+            window.$setter(SharedString::from(t(language, $key)))
+        };
+    }
+    set_text!(
+        set_text_tools_split_extract_short,
+        "tools.split_mode.extract_short"
+    );
+    set_text!(
+        set_text_tools_split_separate_short,
+        "tools.split_mode.separate_short"
+    );
+    set_text!(set_text_tools_rotation_90_short, "tools.rotation.90_short");
+    set_text!(
+        set_text_tools_rotation_180_short,
+        "tools.rotation.180_short"
+    );
+    set_text!(
+        set_text_tools_rotation_270_short,
+        "tools.rotation.270_short"
+    );
+    set_text!(set_text_tools_drop_crop, "tools.drop.crop");
+    set_text!(set_text_tools_drop_reorder, "tools.drop.reorder");
+    set_text!(set_text_tools_drop_compress, "tools.drop.compress");
+    set_text!(set_text_tools_crop_placeholder, "tools.crop.placeholder");
+    set_text!(set_text_tools_crop_preset, "tools.crop.preset");
+    set_text!(
+        set_text_tools_crop_preset_narrow,
+        "tools.crop.preset.narrow"
+    );
+    set_text!(
+        set_text_tools_crop_preset_normal,
+        "tools.crop.preset.normal"
+    );
+    set_text!(set_text_tools_crop_preset_wide, "tools.crop.preset.wide");
+    set_text!(
+        set_text_tools_crop_preset_custom,
+        "tools.crop.preset.custom"
+    );
+    set_text!(set_text_tools_crop_preview, "tools.crop.preview");
+    set_text!(set_text_tools_crop_left, "tools.crop.left");
+    set_text!(set_text_tools_crop_right, "tools.crop.right");
+    set_text!(set_text_tools_crop_top, "tools.crop.top");
+    set_text!(set_text_tools_crop_bottom, "tools.crop.bottom");
+    set_text!(set_text_tools_reorder_hint, "tools.reorder.hint");
+    set_text!(
+        set_text_tools_reorder_move_earlier,
+        "tools.reorder.move_earlier"
+    );
+    set_text!(
+        set_text_tools_reorder_move_later,
+        "tools.reorder.move_later"
+    );
+    set_text!(set_text_tools_reorder_reset, "tools.reorder.reset");
+    set_text!(
+        set_text_tools_reorder_sequence_label,
+        "tools.reorder.sequence_label"
+    );
+    set_text!(set_text_tools_crop_unit_pt, "tools.crop.unit_pt");
+    set_text!(set_text_tools_crop_unit_px, "tools.crop.unit_px");
+    set_text!(set_text_tools_crop_canvas_hint, "tools.crop.canvas_hint");
+    set_text!(set_text_tools_crop_preview_prev, "tools.crop.preview_prev");
+    set_text!(set_text_tools_crop_preview_next, "tools.crop.preview_next");
+}
+
+fn sync_tools_compress_and_log_i18n(window: &AppWindow, language: ResolvedLanguage) {
+    macro_rules! set_text {
+        ($setter:ident, $key:literal) => {
+            window.$setter(SharedString::from(t(language, $key)))
+        };
+    }
+    set_text!(set_text_tools_compress, "tools.compress");
+    set_text!(set_text_tools_compress_desc, "tools.compress.desc");
+    set_text!(set_text_tools_compress_mode, "tools.compress.mode");
+    set_text!(set_text_tools_compress_light, "tools.compress.mode.light");
+    set_text!(
+        set_text_tools_compress_balanced,
+        "tools.compress.mode.balanced"
+    );
+    set_text!(
+        set_text_tools_compress_maximum,
+        "tools.compress.mode.maximum"
+    );
+    set_text!(
+        set_text_tools_compress_light_detail,
+        "tools.compress.mode.light_detail"
+    );
+    set_text!(
+        set_text_tools_compress_balanced_detail,
+        "tools.compress.mode.balanced_detail"
+    );
+    set_text!(
+        set_text_tools_compress_maximum_detail,
+        "tools.compress.mode.maximum_detail"
+    );
+    set_text!(
+        set_text_tools_compress_vector_note,
+        "tools.compress.vector_note"
+    );
+    set_text!(set_text_tools_compress_btn_run, "tools.compress.btn_run");
+    set_text!(
+        set_text_tools_compress_result_title,
+        "tools.compress.result_title"
+    );
+    set_text!(
+        set_text_tools_compress_result_unchanged,
+        "tools.compress.result_unchanged"
+    );
+    set_text!(set_text_tools_compress_before, "tools.compress.before");
+    set_text!(set_text_tools_compress_after, "tools.compress.after");
+    set_text!(set_text_tools_compress_saved, "tools.compress.saved");
+    set_text!(
+        set_text_tools_compress_open_output,
+        "tools.compress.open_output"
+    );
+    set_text!(set_text_tools_hide_background, "tools.log.background");
+    set_text!(set_text_tools_log_title, "tools.log.title");
+    set_text!(set_text_tools_log_clear, "tools.log.clear");
+    set_text!(set_text_tools_log_empty, "tools.log.empty");
 }

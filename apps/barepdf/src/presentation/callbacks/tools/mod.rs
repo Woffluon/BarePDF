@@ -42,11 +42,10 @@ pub(crate) fn refresh_merge_files(window: &AppWindow, app: &mut AppState) {
         .tools_merge_files
         .iter()
         .map(|path| {
-            SharedString::from(
-                path.file_name()
-                    .map(|name| name.to_string_lossy().to_string())
-                    .unwrap_or_else(|| path.display().to_string()),
-            )
+            SharedString::from(path.file_name().map_or_else(
+                || path.display().to_string(),
+                |name| name.to_string_lossy().to_string(),
+            ))
         })
         .collect::<Vec<_>>();
     let active = app
@@ -107,9 +106,10 @@ pub(crate) fn selected_tool_pages(input: &str, total: u32) -> Vec<u32> {
     let Some(page_count) = PageCount::new(total) else {
         return Vec::new();
     };
-    PageRangeSelection::parse(input, page_count)
-        .map(|pages| pages.into_iter().map(|page| page.get() + 1).collect())
-        .unwrap_or_default()
+    PageRangeSelection::parse(input, page_count).map_or_else(
+        |_| Vec::new(),
+        |pages| pages.into_iter().map(|page| page.get() + 1).collect(),
+    )
 }
 
 pub(super) fn toggle_tool_page_selection(
@@ -205,17 +205,49 @@ fn cancel_active_tool(state: &Rc<RefCell<AppState>>, window: &AppWindow) {
     app.wake_pump();
 }
 
+fn file_stem_or_default(path: &std::path::Path) -> String {
+    path.file_stem().map_or_else(
+        || "document".to_string(),
+        |s| s.to_string_lossy().to_string(),
+    )
+}
+
 pub(super) fn connect_tools_callbacks(
     window: &AppWindow,
     state: &Rc<RefCell<AppState>>,
     scheduler: &Rc<RenderScheduler>,
-    dialogs: Arc<PlatformFileDialogs>,
+    dialogs: &Arc<PlatformFileDialogs>,
 ) {
     sync_tools_i18n(window, window_language(window));
+    connect_tool_shell_callbacks(window, state, scheduler);
+    connect_merge_callbacks(window, state, dialogs);
+    connect_split_delete_rotate_callbacks(window, state, dialogs);
+    connect_crop_callbacks(window, state, scheduler, dialogs);
+    connect_reorder_callbacks(window, state, dialogs);
+    connect_drop_and_selection_callbacks(window, state, scheduler);
+    connect_convert_and_compress_callbacks(window, state, scheduler, dialogs);
+    connect_tool_password_callbacks(window, state);
+}
 
+fn connect_tool_shell_callbacks(
+    window: &AppWindow,
+    state: &Rc<RefCell<AppState>>,
+    scheduler: &Rc<RenderScheduler>,
+) {
+    connect_tool_visibility_callbacks(window, state, scheduler);
+    connect_tool_lifecycle_callbacks(window, state, scheduler);
+}
+
+fn connect_tool_visibility_callbacks(
+    window: &AppWindow,
+    state: &Rc<RefCell<AppState>>,
+    scheduler: &Rc<RenderScheduler>,
+) {
     window.on_request_open_url(move |url| {
         if super::navigation::is_safe_external_link_url(url.as_str()) {
-            let _ = open_url(url.as_str());
+            if let Err(error) = open_url(url.as_str()) {
+                tracing::warn!(error = %error, "Failed to open external URL from tools");
+            }
         }
     });
 
@@ -274,7 +306,8 @@ pub(super) fn connect_tools_callbacks(
                         );
                     }
                     if current_tool == 5 {
-                        let preview_idx = window.get_crop_preview_page_index().max(0) as u32;
+                        let preview_idx =
+                            u32::try_from(window.get_crop_preview_page_index().max(0)).unwrap_or(0);
                         request_crop_preview_render(
                             &mut app,
                             &scheduler_toggle_tools,
@@ -296,7 +329,13 @@ pub(super) fn connect_tools_callbacks(
             }
         }
     });
+}
 
+fn connect_tool_lifecycle_callbacks(
+    window: &AppWindow,
+    state: &Rc<RefCell<AppState>>,
+    scheduler: &Rc<RenderScheduler>,
+) {
     let weak = window.as_weak();
     let state_open_tool = state.clone();
     let scheduler_open_tool = scheduler.clone();
@@ -358,8 +397,8 @@ pub(super) fn connect_tools_callbacks(
     let scheduler_tool_thumbs = scheduler.clone();
     window.on_request_tool_thumbnails_visible(move |first, count| {
         let mut app = state_tool_thumbs.borrow_mut();
-        let first_visible = first.max(0) as u32;
-        let visible_count = count.max(0) as u32;
+        let first_visible = u32::try_from(first.max(0)).unwrap_or(0);
+        let visible_count = u32::try_from(count.max(0)).unwrap_or(0);
         if let Some(window) = weak.upgrade() {
             app.tools.last_tool_thumbnail_scroll_y = window.get_tool_thumbnail_scroll_y();
         }
@@ -371,10 +410,25 @@ pub(super) fn connect_tools_callbacks(
             visible_count,
         );
     });
+}
 
+fn connect_merge_callbacks(
+    window: &AppWindow,
+    state: &Rc<RefCell<AppState>>,
+    dialogs: &Arc<PlatformFileDialogs>,
+) {
+    connect_merge_list_callbacks(window, state, dialogs);
+    connect_merge_order_and_execute_callbacks(window, state, dialogs);
+}
+
+fn connect_merge_list_callbacks(
+    window: &AppWindow,
+    state: &Rc<RefCell<AppState>>,
+    dialogs: &Arc<PlatformFileDialogs>,
+) {
     let weak = window.as_weak();
     let state_merge_add = state.clone();
-    let dialogs_merge_add = dialogs.clone();
+    let dialogs_merge_add = Arc::clone(dialogs);
     window.on_request_merge_add_files(move || {
         let picked = dialogs_merge_add.pick_multiple_files();
         if !picked.is_empty() {
@@ -397,15 +451,18 @@ pub(super) fn connect_tools_callbacks(
     let weak = window.as_weak();
     let state_move_up = state.clone();
     window.on_request_merge_move_up(move |idx| {
-        if idx > 0 {
-            let idx = idx as usize;
-            let mut app = state_move_up.borrow_mut();
-            if idx < app.tools.tools_merge_files.len() {
-                app.tools.tools_merge_files.swap(idx, idx - 1);
-                if let Some(window) = weak.upgrade() {
-                    refresh_merge_files(&window, &mut app);
-                    window.set_selected_merge_index((idx - 1) as i32);
-                }
+        let Ok(idx) = usize::try_from(idx) else {
+            return;
+        };
+        if idx == 0 {
+            return;
+        }
+        let mut app = state_move_up.borrow_mut();
+        if idx < app.tools.tools_merge_files.len() {
+            app.tools.tools_merge_files.swap(idx, idx - 1);
+            if let Some(window) = weak.upgrade() {
+                refresh_merge_files(&window, &mut app);
+                window.set_selected_merge_index(i32::try_from(idx - 1).unwrap_or(0));
             }
         }
     });
@@ -413,15 +470,15 @@ pub(super) fn connect_tools_callbacks(
     let weak = window.as_weak();
     let state_move_down = state.clone();
     window.on_request_merge_move_down(move |idx| {
-        if idx >= 0 {
-            let idx = idx as usize;
-            let mut app = state_move_down.borrow_mut();
-            if idx + 1 < app.tools.tools_merge_files.len() {
-                app.tools.tools_merge_files.swap(idx, idx + 1);
-                if let Some(window) = weak.upgrade() {
-                    refresh_merge_files(&window, &mut app);
-                    window.set_selected_merge_index((idx + 1) as i32);
-                }
+        let Ok(idx) = usize::try_from(idx) else {
+            return;
+        };
+        let mut app = state_move_down.borrow_mut();
+        if idx + 1 < app.tools.tools_merge_files.len() {
+            app.tools.tools_merge_files.swap(idx, idx + 1);
+            if let Some(window) = weak.upgrade() {
+                refresh_merge_files(&window, &mut app);
+                window.set_selected_merge_index(i32::try_from(idx + 1).unwrap_or(i32::MAX));
             }
         }
     });
@@ -429,22 +486,22 @@ pub(super) fn connect_tools_callbacks(
     let weak = window.as_weak();
     let state_remove = state.clone();
     window.on_request_merge_remove_file(move |idx| {
-        if idx >= 0 {
-            let idx = idx as usize;
-            let mut app = state_remove.borrow_mut();
-            if idx < app.tools.tools_merge_files.len() {
-                app.tools.tools_merge_files.remove(idx);
-                let new_selected = if app.tools.tools_merge_files.is_empty() {
-                    -1
-                } else if idx >= app.tools.tools_merge_files.len() {
-                    (app.tools.tools_merge_files.len() - 1) as i32
-                } else {
-                    idx as i32
-                };
-                if let Some(window) = weak.upgrade() {
-                    refresh_merge_files(&window, &mut app);
-                    window.set_selected_merge_index(new_selected);
-                }
+        let Ok(idx) = usize::try_from(idx) else {
+            return;
+        };
+        let mut app = state_remove.borrow_mut();
+        if idx < app.tools.tools_merge_files.len() {
+            app.tools.tools_merge_files.remove(idx);
+            let new_selected = if app.tools.tools_merge_files.is_empty() {
+                -1
+            } else if idx >= app.tools.tools_merge_files.len() {
+                i32::try_from(app.tools.tools_merge_files.len() - 1).unwrap_or(0)
+            } else {
+                i32::try_from(idx).unwrap_or(0)
+            };
+            if let Some(window) = weak.upgrade() {
+                refresh_merge_files(&window, &mut app);
+                window.set_selected_merge_index(new_selected);
             }
         }
     });
@@ -459,10 +516,16 @@ pub(super) fn connect_tools_callbacks(
             window.set_selected_merge_index(-1);
         }
     });
+}
 
+fn connect_merge_order_and_execute_callbacks(
+    window: &AppWindow,
+    state: &Rc<RefCell<AppState>>,
+    dialogs: &Arc<PlatformFileDialogs>,
+) {
     let weak = window.as_weak();
     let state_merge_exec = state.clone();
-    let dialogs_merge_exec = dialogs.clone();
+    let dialogs_merge_exec = Arc::clone(dialogs);
     window.on_request_merge_execute(move || {
         let files = state_merge_exec.borrow().tools.tools_merge_files.clone();
         let language = state_merge_exec.borrow().preferences.language.resolve();
@@ -475,11 +538,9 @@ pub(super) fn connect_tools_callbacks(
             }
             return;
         }
-
         let Some(output_path) = dialogs_merge_exec.save_file("merged.pdf") else {
             return;
         };
-
         if let Some(window) = weak.upgrade() {
             queue_tool_operation(
                 ToolOperation::Merge {
@@ -493,8 +554,44 @@ pub(super) fn connect_tools_callbacks(
     });
 
     let weak = window.as_weak();
+    let state_reorder = state.clone();
+    window.on_request_merge_reorder(move |from, to| {
+        let (Ok(from), Ok(to)) = (usize::try_from(from), usize::try_from(to)) else {
+            return;
+        };
+        let mut app = state_reorder.borrow_mut();
+        if from >= app.tools.tools_merge_files.len()
+            || to >= app.tools.tools_merge_files.len()
+            || from == to
+        {
+            return;
+        }
+        let moved = app.tools.tools_merge_files.remove(from);
+        app.tools.tools_merge_files.insert(to, moved);
+        if let Some(window) = weak.upgrade() {
+            refresh_merge_files(&window, &mut app);
+            window.set_selected_merge_index(i32::try_from(to).unwrap_or(0));
+        }
+    });
+}
+
+fn connect_split_delete_rotate_callbacks(
+    window: &AppWindow,
+    state: &Rc<RefCell<AppState>>,
+    dialogs: &Arc<PlatformFileDialogs>,
+) {
+    connect_split_callback(window, state, dialogs);
+    connect_delete_and_rotate_callbacks(window, state, dialogs);
+}
+
+fn connect_split_callback(
+    window: &AppWindow,
+    state: &Rc<RefCell<AppState>>,
+    dialogs: &Arc<PlatformFileDialogs>,
+) {
+    let weak = window.as_weak();
     let state_split_exec = state.clone();
-    let dialogs_split_exec = dialogs.clone();
+    let dialogs_split_exec = Arc::clone(dialogs);
     window.on_request_split_execute(move |range_str, mode| {
         let source_path = {
             let app = state_split_exec.borrow();
@@ -508,22 +605,13 @@ pub(super) fn connect_tools_callbacks(
                 }
                 return;
             };
-            let _ = lang;
             source
         };
-
         if mode == 0 {
-            let default_name = format!(
-                "{}_extracted.pdf",
-                source_path
-                    .file_stem()
-                    .map(|s| s.to_string_lossy().to_string())
-                    .unwrap_or_else(|| "document".to_string())
-            );
+            let default_name = format!("{}_extracted.pdf", file_stem_or_default(&source_path));
             let Some(output_path) = dialogs_split_exec.save_file(&default_name) else {
                 return;
             };
-
             if let Some(window) = weak.upgrade() {
                 set_tool_source(&mut state_split_exec.borrow_mut(), source_path.clone());
                 queue_tool_operation(
@@ -540,12 +628,7 @@ pub(super) fn connect_tools_callbacks(
             let Some(output_dir) = dialogs_split_exec.pick_directory() else {
                 return;
             };
-
-            let base_name = source_path
-                .file_stem()
-                .map(|s| s.to_string_lossy().to_string())
-                .unwrap_or_else(|| "document".to_string());
-
+            let base_name = file_stem_or_default(&source_path);
             if let Some(window) = weak.upgrade() {
                 set_tool_source(&mut state_split_exec.borrow_mut(), source_path.clone());
                 queue_tool_operation(
@@ -560,10 +643,16 @@ pub(super) fn connect_tools_callbacks(
             }
         }
     });
+}
 
+fn connect_delete_and_rotate_callbacks(
+    window: &AppWindow,
+    state: &Rc<RefCell<AppState>>,
+    dialogs: &Arc<PlatformFileDialogs>,
+) {
     let weak = window.as_weak();
     let state_del_exec = state.clone();
-    let dialogs_del_exec = dialogs.clone();
+    let dialogs_del_exec = Arc::clone(dialogs);
     window.on_request_delete_pages_execute(move |range_str| {
         let source_path = {
             let app = state_del_exec.borrow();
@@ -579,18 +668,10 @@ pub(super) fn connect_tools_callbacks(
             };
             source
         };
-
-        let default_name = format!(
-            "{}_modified.pdf",
-            source_path
-                .file_stem()
-                .map(|s| s.to_string_lossy().to_string())
-                .unwrap_or_else(|| "document".to_string())
-        );
+        let default_name = format!("{}_modified.pdf", file_stem_or_default(&source_path));
         let Some(output_path) = dialogs_del_exec.save_file(&default_name) else {
             return;
         };
-
         if let Some(window) = weak.upgrade() {
             set_tool_source(&mut state_del_exec.borrow_mut(), source_path.clone());
             queue_tool_operation(
@@ -607,7 +688,7 @@ pub(super) fn connect_tools_callbacks(
 
     let weak = window.as_weak();
     let state_rot_exec = state.clone();
-    let dialogs_rot_exec = dialogs.clone();
+    let dialogs_rot_exec = Arc::clone(dialogs);
     window.on_request_rotate_pages_execute(move |range_str, rot_val| {
         let source_path = {
             let app = state_rot_exec.borrow();
@@ -623,25 +704,15 @@ pub(super) fn connect_tools_callbacks(
             };
             source
         };
-
         let target_rot = match rot_val {
-            1 => Rotation::Degrees90,
             2 => Rotation::Degrees180,
             3 => Rotation::Degrees270,
             _ => Rotation::Degrees90,
         };
-
-        let default_name = format!(
-            "{}_rotated.pdf",
-            source_path
-                .file_stem()
-                .map(|s| s.to_string_lossy().to_string())
-                .unwrap_or_else(|| "document".to_string())
-        );
+        let default_name = format!("{}_rotated.pdf", file_stem_or_default(&source_path));
         let Some(output_path) = dialogs_rot_exec.save_file(&default_name) else {
             return;
         };
-
         if let Some(window) = weak.upgrade() {
             set_tool_source(&mut state_rot_exec.borrow_mut(), source_path.clone());
             queue_tool_operation(
@@ -656,7 +727,23 @@ pub(super) fn connect_tools_callbacks(
             );
         }
     });
+}
 
+fn connect_crop_callbacks(
+    window: &AppWindow,
+    state: &Rc<RefCell<AppState>>,
+    scheduler: &Rc<RenderScheduler>,
+    dialogs: &Arc<PlatformFileDialogs>,
+) {
+    connect_crop_preview_callbacks(window, state, scheduler);
+    connect_crop_execute_callback(window, state, dialogs);
+}
+
+fn connect_crop_preview_callbacks(
+    window: &AppWindow,
+    state: &Rc<RefCell<AppState>>,
+    scheduler: &Rc<RenderScheduler>,
+) {
     let weak = window.as_weak();
     window.on_request_crop_preset(move |preset| {
         if let Some(window) = weak.upgrade() {
@@ -714,13 +801,18 @@ pub(super) fn connect_tools_callbacks(
             reset_crop_preview(&mut app, &window);
             return;
         }
-        let target = page_idx.max(0).min((total - 1) as i32) as u32;
+        let max_idx = i32::try_from(total - 1).unwrap_or(i32::MAX);
+        let target = u32::try_from(page_idx.clamp(0, max_idx)).unwrap_or(0);
         update_crop_preview_page_dimensions(&window, &app, target);
         request_crop_preview_render(&mut app, &scheduler_crop_preview, &window, target);
         match app.tools.tool_thumbnail_window {
             Some((start, end)) if (start..=end).contains(&target) => {}
             Some(_) => {
-                if let Some(doc_id) = app.application.ready_document().map(|doc| doc.id()) {
+                if let Some(doc_id) = app
+                    .application
+                    .ready_document()
+                    .map(crate::application::ReadyDocument::id)
+                {
                     queue_thumbnail_render(&mut app, &scheduler_crop_preview, doc_id, target);
                 }
             }
@@ -734,10 +826,16 @@ pub(super) fn connect_tools_callbacks(
             }
         }
     });
+}
 
+fn connect_crop_execute_callback(
+    window: &AppWindow,
+    state: &Rc<RefCell<AppState>>,
+    dialogs: &Arc<PlatformFileDialogs>,
+) {
     let weak = window.as_weak();
     let state_crop_exec = state.clone();
-    let dialogs_crop_exec = dialogs.clone();
+    let dialogs_crop_exec = Arc::clone(dialogs);
     window.on_request_crop_pages_execute(
         move |range_str, left_str, bottom_str, right_str, top_str| {
             let (source_path, page_count, page_dimensions, fallback_dimensions, lang) = {
@@ -795,17 +893,10 @@ pub(super) fn connect_tools_callbacks(
                 }
             };
 
-            let default_name = format!(
-                "{}_cropped.pdf",
-                source_path
-                    .file_stem()
-                    .map(|s| s.to_string_lossy().to_string())
-                    .unwrap_or_else(|| "document".to_string())
-            );
+            let default_name = format!("{}_cropped.pdf", file_stem_or_default(&source_path));
             let Some(output_path) = dialogs_crop_exec.save_file(&default_name) else {
                 return;
             };
-
             if let Some(window) = weak.upgrade() {
                 set_tool_source(&mut state_crop_exec.borrow_mut(), source_path.clone());
                 queue_tool_operation(
@@ -820,18 +911,31 @@ pub(super) fn connect_tools_callbacks(
             }
         },
     );
+}
 
+fn connect_reorder_callbacks(
+    window: &AppWindow,
+    state: &Rc<RefCell<AppState>>,
+    dialogs: &Arc<PlatformFileDialogs>,
+) {
+    connect_reorder_ui_callbacks(window, state);
+    connect_reorder_execute_callback(window, state, dialogs);
+}
+
+fn connect_reorder_ui_callbacks(window: &AppWindow, state: &Rc<RefCell<AppState>>) {
     let weak = window.as_weak();
     window.on_request_reorder_move(move |from, to| {
         let Some(window) = weak.upgrade() else {
             return;
         };
-        if from < 0 || to < 0 || from == to {
+        let (Ok(from_idx), Ok(to_idx)) = (usize::try_from(from), usize::try_from(to)) else {
+            return;
+        };
+        if from_idx == to_idx {
             return;
         }
         let model = window.get_reorder_items();
         let len = model.row_count();
-        let (from_idx, to_idx) = (from as usize, to as usize);
         if from_idx >= len || to_idx >= len {
             return;
         }
@@ -848,7 +952,7 @@ pub(super) fn connect_tools_callbacks(
         items.insert(to_idx, moved);
         let sequence = format_reorder_sequence(&items);
         window.set_reorder_items(ModelRc::new(VecModel::from(items)));
-        window.set_selected_reorder_index(to_idx as i32);
+        window.set_selected_reorder_index(i32::try_from(to_idx).unwrap_or(0));
         window.set_reorder_sequence_input(SharedString::from(sequence));
         window.set_tools_error(SharedString::new());
     });
@@ -861,10 +965,16 @@ pub(super) fn connect_tools_callbacks(
             window.set_tools_error(SharedString::new());
         }
     });
+}
 
+fn connect_reorder_execute_callback(
+    window: &AppWindow,
+    state: &Rc<RefCell<AppState>>,
+    dialogs: &Arc<PlatformFileDialogs>,
+) {
     let weak = window.as_weak();
     let state_reorder_exec = state.clone();
-    let dialogs_reorder_exec = dialogs.clone();
+    let dialogs_reorder_exec = Arc::clone(dialogs);
     window.on_request_reorder_pages_execute(move |order_str| {
         let (source_path, page_count) = {
             let app = state_reorder_exec.borrow();
@@ -881,8 +991,8 @@ pub(super) fn connect_tools_callbacks(
             (source, app.page_count())
         };
 
-        let trimmed = order_str.trim();
-        let parsed_indices: Result<Vec<u32>, _> = trimmed
+        let parsed_indices: Result<Vec<u32>, _> = order_str
+            .trim()
             .split([',', ' '])
             .filter(|s| !s.trim().is_empty())
             .map(|s| s.trim().parse::<u32>())
@@ -930,17 +1040,10 @@ pub(super) fn connect_tools_callbacks(
             new_order.push(page_index);
         }
 
-        let default_name = format!(
-            "{}_reordered.pdf",
-            source_path
-                .file_stem()
-                .map(|s| s.to_string_lossy().to_string())
-                .unwrap_or_else(|| "document".to_string())
-        );
+        let default_name = format!("{}_reordered.pdf", file_stem_or_default(&source_path));
         let Some(output_path) = dialogs_reorder_exec.save_file(&default_name) else {
             return;
         };
-
         if let Some(window) = weak.upgrade() {
             set_tool_source(&mut state_reorder_exec.borrow_mut(), source_path.clone());
             queue_tool_operation(
@@ -954,29 +1057,22 @@ pub(super) fn connect_tools_callbacks(
             );
         }
     });
+}
 
-    let weak = window.as_weak();
-    let state_reorder = state.clone();
-    window.on_request_merge_reorder(move |from, to| {
-        if from < 0 || to < 0 {
-            return;
-        }
-        let mut app = state_reorder.borrow_mut();
-        let (from, to) = (from as usize, to as usize);
-        if from >= app.tools.tools_merge_files.len()
-            || to >= app.tools.tools_merge_files.len()
-            || from == to
-        {
-            return;
-        }
-        let moved = app.tools.tools_merge_files.remove(from);
-        app.tools.tools_merge_files.insert(to, moved);
-        if let Some(window) = weak.upgrade() {
-            refresh_merge_files(&window, &mut app);
-            window.set_selected_merge_index(to as i32);
-        }
-    });
+fn connect_drop_and_selection_callbacks(
+    window: &AppWindow,
+    state: &Rc<RefCell<AppState>>,
+    scheduler: &Rc<RenderScheduler>,
+) {
+    connect_tool_drop_callback(window, state, scheduler);
+    connect_tool_page_selection_callbacks(window, state, scheduler);
+}
 
+fn connect_tool_drop_callback(
+    window: &AppWindow,
+    state: &Rc<RefCell<AppState>>,
+    scheduler: &Rc<RenderScheduler>,
+) {
     let weak = window.as_weak();
     let state_drop = state.clone();
     let scheduler_drop = scheduler.clone();
@@ -1025,7 +1121,13 @@ pub(super) fn connect_tools_callbacks(
             }
         }
     });
+}
 
+fn connect_tool_page_selection_callbacks(
+    window: &AppWindow,
+    state: &Rc<RefCell<AppState>>,
+    scheduler: &Rc<RenderScheduler>,
+) {
     let weak = window.as_weak();
     let state_selection = state.clone();
     let scheduler_selection = scheduler.clone();
@@ -1042,7 +1144,7 @@ pub(super) fn connect_tools_callbacks(
         let existing = window.get_tools_page_range().to_string();
         let range = toggle_tool_page_selection(&existing, page, total, shift);
         window.set_tools_page_range(SharedString::from(range.clone()));
-        app.tools.last_tools_page_range = range.clone();
+        app.tools.last_tools_page_range.clone_from(&range);
         refresh_tool_thumbnails(&window, &mut app, &range);
         if window.get_current_tool() == 5 {
             let preview_idx = update_crop_preview_metrics(&window, &app, &range);
@@ -1064,10 +1166,10 @@ pub(super) fn connect_tools_callbacks(
             let range = if count == 1 {
                 "1".to_string()
             } else {
-                format!("1-{}", count)
+                format!("1-{count}")
             };
             window.set_tools_page_range(SharedString::from(range.clone()));
-            app.tools.last_tools_page_range = range.clone();
+            app.tools.last_tools_page_range.clone_from(&range);
             refresh_tool_thumbnails(&window, &mut app, &range);
             if window.get_current_tool() == 5 {
                 let preview_idx = update_crop_preview_metrics(&window, &app, &range);
@@ -1094,10 +1196,26 @@ pub(super) fn connect_tools_callbacks(
         }
         app.wake_pump();
     });
+}
 
+fn connect_convert_and_compress_callbacks(
+    window: &AppWindow,
+    state: &Rc<RefCell<AppState>>,
+    scheduler: &Rc<RenderScheduler>,
+    dialogs: &Arc<PlatformFileDialogs>,
+) {
+    connect_convert_callback(window, state, dialogs);
+    connect_compress_callbacks(window, state, scheduler, dialogs);
+}
+
+fn connect_convert_callback(
+    window: &AppWindow,
+    state: &Rc<RefCell<AppState>>,
+    dialogs: &Arc<PlatformFileDialogs>,
+) {
     let weak = window.as_weak();
     let state_convert = state.clone();
-    let dialogs_convert = dialogs.clone();
+    let dialogs_convert = Arc::clone(dialogs);
     window.on_request_convert_execute(move |format, dpi, _quality, range| {
         let Some(window) = weak.upgrade() else {
             return;
@@ -1126,10 +1244,7 @@ pub(super) fn connect_tools_callbacks(
                 return;
             }
         };
-        let source = {
-            let app = state_convert.borrow();
-            current_tool_source(&app)
-        };
+        let source = current_tool_source(&state_convert.borrow());
         let Some(source) = source else {
             window.set_tools_error(SharedString::from(barepdf_i18n::t(
                 window_language(&window),
@@ -1153,12 +1268,19 @@ pub(super) fn connect_tools_callbacks(
             &window,
         );
     });
+}
 
+fn connect_compress_callbacks(
+    window: &AppWindow,
+    state: &Rc<RefCell<AppState>>,
+    scheduler: &Rc<RenderScheduler>,
+    dialogs: &Arc<PlatformFileDialogs>,
+) {
     let weak = window.as_weak();
     let state_compress_exec = state.clone();
-    let dialogs_compress_exec = dialogs.clone();
+    let dialogs_compress_exec = Arc::clone(dialogs);
     window.on_request_compress_execute(move |mode_idx| {
-        let (source_path, lang) = {
+        let source_path = {
             let app = state_compress_exec.borrow();
             let lang = app.preferences.language.resolve();
             let Some(source) = current_tool_source(&app) else {
@@ -1167,22 +1289,13 @@ pub(super) fn connect_tools_callbacks(
                 }
                 return;
             };
-            (source, lang)
+            source
         };
-        let _ = lang;
-
         let mode = CompressionMode::from_slint_index(mode_idx).unwrap_or(CompressionMode::Balanced);
-        let default_name = format!(
-            "{}_compressed.pdf",
-            source_path
-                .file_stem()
-                .map(|s| s.to_string_lossy().to_string())
-                .unwrap_or_else(|| "document".to_string())
-        );
+        let default_name = format!("{}_compressed.pdf", file_stem_or_default(&source_path));
         let Some(output_path) = dialogs_compress_exec.save_file(&default_name) else {
             return;
         };
-
         if let Some(window) = weak.upgrade() {
             window.set_compress_has_result(false);
             window.set_compress_unchanged(false);
@@ -1230,11 +1343,13 @@ pub(super) fn connect_tools_callbacks(
             &window,
         );
     });
+}
 
+fn connect_tool_password_callbacks(window: &AppWindow, state: &Rc<RefCell<AppState>>) {
     let weak = window.as_weak();
     let state_password = state.clone();
     window.on_request_submit_tool_password(move |password| {
-        let Ok(mut password) = consume_ui_password(password) else {
+        let Ok(mut password) = consume_ui_password(password.as_str()) else {
             if let Some(window) = weak.upgrade() {
                 clear_tool_password_ui(&window);
                 window.set_tool_password_error(SharedString::from(barepdf_i18n::t(

@@ -84,12 +84,29 @@ pub(super) fn wire_callbacks(ctx: CallbackWiringContext<'_>) {
     navigation::connect_selection_callbacks(window, state, scheduler, clipboard.clone());
     tabs::connect_tab_callbacks(window, state, scheduler);
     print::connect_print_callbacks(window, state, scheduler, print_controller);
-    tools::connect_tools_callbacks(window, state, scheduler, dialogs.clone());
+    tools::connect_tools_callbacks(window, state, scheduler, &dialogs);
     themes::connect_theme_callbacks(window, state, preferences_path, dialogs.clone(), clipboard);
     features::connect_niche_feature_callbacks(window, state, scheduler, preferences_path);
     drawing::connect_annotation_and_signature_callbacks(window, state, scheduler, dialogs);
     super::window_chrome::connect_window_chrome_callbacks(window);
 
+    connect_password_callbacks(window, state, scheduler);
+    connect_language_callback(window, state, preferences_path);
+    connect_update_callbacks(
+        window,
+        state,
+        preferences_path,
+        update_sender,
+        update_check_canceller,
+    );
+    connect_misc_shell_callbacks(window, state, scheduler);
+}
+
+fn connect_password_callbacks(
+    window: &AppWindow,
+    state: &std::rc::Rc<std::cell::RefCell<super::state::AppState>>,
+    scheduler: &std::rc::Rc<barepdf_render::RenderScheduler>,
+) {
     let weak = window.as_weak();
     let state_password = state.clone();
     let scheduler_password = scheduler.clone();
@@ -97,7 +114,7 @@ pub(super) fn wire_callbacks(ctx: CallbackWiringContext<'_>) {
         if let Some(window) = weak.upgrade() {
             clear_document_password_ui(&window);
         }
-        let Ok(mut password) = consume_ui_password(password) else {
+        let Ok(mut password) = consume_ui_password(password.as_str()) else {
             let language = state_password.borrow().preferences.language.resolve();
             if let Some(window) = weak.upgrade() {
                 window.set_password_error(SharedString::from(barepdf_i18n::t(
@@ -131,7 +148,13 @@ pub(super) fn wire_callbacks(ctx: CallbackWiringContext<'_>) {
             window.set_password_required(false);
         }
     });
+}
 
+fn connect_language_callback(
+    window: &AppWindow,
+    state: &std::rc::Rc<std::cell::RefCell<super::state::AppState>>,
+    preferences_path: &Path,
+) {
     let weak = window.as_weak();
     let state_language = state.clone();
     let preferences_path_language = preferences_path.to_path_buf();
@@ -174,7 +197,15 @@ pub(super) fn wire_callbacks(ctx: CallbackWiringContext<'_>) {
             }
         }
     });
+}
 
+fn connect_update_callbacks(
+    window: &AppWindow,
+    state: &std::rc::Rc<std::cell::RefCell<super::state::AppState>>,
+    preferences_path: &Path,
+    update_sender: crossbeam_channel::Sender<UpdateCommand>,
+    update_check_canceller: crate::infrastructure::UpdateCheckCanceller,
+) {
     let weak = window.as_weak();
     let state_update_consent = state.clone();
     let update_check_canceller_consent = update_check_canceller.clone();
@@ -197,7 +228,7 @@ pub(super) fn wire_callbacks(ctx: CallbackWiringContext<'_>) {
     let weak = window.as_weak();
     let state_update_check = state.clone();
     let update_sender_check = update_sender.clone();
-    let update_check_canceller_check = update_check_canceller.clone();
+    let update_check_canceller_check = update_check_canceller;
     window.on_request_check_update(move || {
         if let Some(window) = weak.upgrade() {
             queue_update_check(
@@ -252,7 +283,13 @@ pub(super) fn wire_callbacks(ctx: CallbackWiringContext<'_>) {
             render_update_ui(&window, &app);
         }
     });
+}
 
+fn connect_misc_shell_callbacks(
+    window: &AppWindow,
+    state: &std::rc::Rc<std::cell::RefCell<super::state::AppState>>,
+    scheduler: &std::rc::Rc<barepdf_render::RenderScheduler>,
+) {
     let weak = window.as_weak();
     let state_recent = state.clone();
     let scheduler_recent = scheduler.clone();
@@ -324,7 +361,9 @@ pub(super) fn wire_callbacks(ctx: CallbackWiringContext<'_>) {
             window.set_toast_visible(false);
             let output_path = PathBuf::from(&bg_output);
             if output_path.is_dir() {
-                let _ = open_url(&bg_output);
+                if let Err(error) = open_url(&bg_output) {
+                    tracing::warn!(error = %error, "Failed to open background output directory");
+                }
             } else {
                 begin_open(output_path, None, &state_toast, &scheduler_toast, &window);
             }
@@ -353,8 +392,8 @@ pub(super) fn window_language(window: &AppWindow) -> ResolvedLanguage {
     }
 }
 
-pub(super) fn consume_ui_password(raw: SharedString) -> Result<SecretPassword, ()> {
-    let mut password = SecretPassword::new(raw.to_string());
+pub(super) fn consume_ui_password(raw: &str) -> Result<SecretPassword, ()> {
+    let mut password = SecretPassword::new(raw.to_owned());
     if password.expose().len() > MAX_PASSWORD_BYTES {
         password.clear();
         return Err(());

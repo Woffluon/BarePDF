@@ -12,9 +12,9 @@ use slint::{Image, Model, ModelRc, Rgba8Pixel, SharedPixelBuffer, SharedString, 
 
 pub(crate) const PAGE_ANNOTATION_BUDGET: usize = 8 * 1024 * 1024;
 
-pub(crate) fn compute_overlay_dimensions(page_w_pt: f32, page_h_pt: f32) -> (u32, u32) {
+pub(crate) fn compute_overlay_dimensions(page_w_pt: f32, page_height_pt: f32) -> (u32, u32) {
     let pw = page_w_pt.max(1.0);
-    let ph = page_h_pt.max(1.0);
+    let ph = page_height_pt.max(1.0);
     let (mut w, mut h) = if pw <= ph {
         let w = 1200.0_f32;
         let ratio = ph / pw;
@@ -41,7 +41,82 @@ pub(crate) fn compute_overlay_dimensions(page_w_pt: f32, page_h_pt: f32) -> (u32
         w = (w * scale).floor().max(1.0);
         h = (h * scale).floor().max(1.0);
     }
-    (w as u32, h as u32)
+    let to_u32 = |val: f32| -> u32 {
+        let max_u32 = f32::from(u16::MAX);
+        let mut lo = 1_u32;
+        let mut hi = u32::from(u16::MAX);
+        let clamped = val.clamp(1.0, max_u32);
+        while lo < hi {
+            let mid = lo + (hi - lo).div_ceil(2);
+            if f32::from(u16::try_from(mid).unwrap_or(u16::MAX)) <= clamped {
+                lo = mid;
+            } else {
+                hi = mid - 1;
+            }
+        }
+        lo
+    };
+    (to_u32(w), to_u32(h))
+}
+
+fn spread_pages(
+    viewing_mode: ViewingMode,
+    current_page: u32,
+    page_count: u32,
+) -> (u32, Option<u32>) {
+    match viewing_mode {
+        ViewingMode::TwoPageSpread => {
+            let first = current_page & !1;
+            let second = (first + 1 < page_count).then_some(first + 1);
+            (first, second)
+        }
+        ViewingMode::BookMode => {
+            if current_page == 0 {
+                (0, None)
+            } else {
+                let first = 1 + ((current_page - 1) & !1);
+                let second = (first + 1 < page_count).then_some(first + 1);
+                (first, second)
+            }
+        }
+        ViewingMode::ContinuousVertical | ViewingMode::SinglePage => (current_page, None),
+    }
+}
+
+fn clamped_f32_to_u32(val: f32, max_val: u32) -> u32 {
+    let clamped_hi = max_val.min(u32::from(u16::MAX));
+    let mut lo = 0_u32;
+    let mut hi = clamped_hi;
+    let rounded = val.round().max(0.0);
+    while lo < hi {
+        let mid = lo + (hi - lo).div_ceil(2);
+        if f32::from(u16::try_from(mid).unwrap_or(u16::MAX)) <= rounded {
+            lo = mid;
+        } else {
+            hi = mid - 1;
+        }
+    }
+    lo
+}
+
+fn clamped_f32_to_u8(val: f32) -> u8 {
+    let rounded = val.round().clamp(0.0, 255.0);
+    let mut lo = 0_u8;
+    let mut hi = 255_u8;
+    while lo < hi {
+        let mid = lo + (hi - lo).div_ceil(2);
+        if f32::from(mid) <= rounded {
+            lo = mid;
+        } else {
+            hi = mid - 1;
+        }
+    }
+    lo
+}
+
+fn f32_to_i32_clamped(val: f32, limit: u32) -> i32 {
+    let clamped_u32 = clamped_f32_to_u32(val, limit);
+    i32::try_from(clamped_u32).unwrap_or(i32::MAX)
 }
 
 pub(crate) fn apply_rotation_to_dimensions(
@@ -74,6 +149,47 @@ pub(crate) fn sync_presentation_page_dimensions(app: &AppState, window: &AppWind
     let (pw, ph) = apply_rotation_to_dimensions(raw_dims, app.rotation);
     window.set_presentation_page_width(pw);
     window.set_presentation_page_height(ph);
+}
+
+fn sync_spread_page_properties(app: &mut AppState, window: &AppWindow) {
+    let (first_page, second_page) =
+        spread_pages(app.viewing_mode, app.current_page, app.page_count());
+    if let Some(page) = app.layout.pages.get(first_page as usize) {
+        window.set_page_display_width(page.width as f32);
+        window.set_page_display_height(page.height as f32);
+        let page_width = app
+            .page_dimensions
+            .get(first_page as usize)
+            .map_or(app.first_page_dimensions.0, |dimensions| dimensions.0)
+            .max(1.0);
+        let effective_zoom = page.width as f32 / page_width;
+        window.set_zoom_str(SharedString::from(format!(
+            "{}%",
+            (effective_zoom * 100.0).round()
+        )));
+    }
+
+    if let Some(second_page) = second_page {
+        window.set_has_second_spread_page(true);
+        window.set_second_page_index(second_page as i32);
+        if let Some(second_layout) = app.layout.pages.get(second_page as usize) {
+            window.set_second_page_width(second_layout.width as f32);
+            window.set_second_page_height(second_layout.height as f32);
+        }
+        let second_image = app
+            .active_document()
+            .and_then(|doc| app.page_images.get(doc, second_page, RenderKind::Page))
+            .unwrap_or_default();
+        window.set_second_page_image(second_image);
+    } else {
+        window.set_has_second_spread_page(false);
+    }
+
+    if let Some(doc) = app.active_document() {
+        if let Some(img) = app.page_images.get(doc, first_page, RenderKind::Page) {
+            window.set_page_bitmap(img);
+        }
+    }
 }
 
 pub(crate) fn refresh_page_model(app: &mut AppState, window: &AppWindow) {
@@ -116,71 +232,78 @@ pub(crate) fn refresh_page_model(app: &mut AppState, window: &AppWindow) {
         });
     }
     window.set_visible_pages(ModelRc::new(model));
-
-    let (first_page, second_page) = match app.viewing_mode {
-        ViewingMode::TwoPageSpread => {
-            let first = app.current_page & !1;
-            let second = if first + 1 < app.page_count() {
-                Some(first + 1)
-            } else {
-                None
-            };
-            (first, second)
-        }
-        ViewingMode::BookMode => {
-            if app.current_page == 0 {
-                (0, None)
-            } else {
-                let first = 1 + ((app.current_page - 1) & !1);
-                let second = if first + 1 < app.page_count() {
-                    Some(first + 1)
-                } else {
-                    None
-                };
-                (first, second)
-            }
-        }
-        _ => (app.current_page, None),
-    };
-    if let Some(page) = app.layout.pages.get(first_page as usize) {
-        window.set_page_display_width(page.width as f32);
-        window.set_page_display_height(page.height as f32);
-        let page_width = app
-            .page_dimensions
-            .get(first_page as usize)
-            .map_or(app.first_page_dimensions.0, |dimensions| dimensions.0)
-            .max(1.0);
-        let effective_zoom = page.width as f32 / page_width;
-        window.set_zoom_str(SharedString::from(format!(
-            "{}%",
-            (effective_zoom * 100.0).round()
-        )));
-    }
-
-    if let Some(second_page) = second_page {
-        window.set_has_second_spread_page(true);
-        window.set_second_page_index(second_page as i32);
-        if let Some(second_layout) = app.layout.pages.get(second_page as usize) {
-            window.set_second_page_width(second_layout.width as f32);
-            window.set_second_page_height(second_layout.height as f32);
-        }
-        let second_image = app
-            .active_document()
-            .and_then(|doc| app.page_images.get(doc, second_page, RenderKind::Page))
-            .unwrap_or_default();
-        window.set_second_page_image(second_image);
-    } else {
-        window.set_has_second_spread_page(false);
-    }
-
-    if let Some(doc) = app.active_document() {
-        if let Some(img) = app.page_images.get(doc, first_page, RenderKind::Page) {
-            window.set_page_bitmap(img);
-        }
-    }
-
+    sync_spread_page_properties(app, window);
     sync_presentation_page_dimensions(app, window);
     refresh_annotation_overlays(app, window);
+}
+
+fn collect_touched_pages(
+    doc_annotations: Option<&barepdf_core::DocumentAnnotations>,
+) -> std::collections::BTreeSet<u32> {
+    doc_annotations.map_or_else(std::collections::BTreeSet::new, |ann| {
+        let mut pages = std::collections::BTreeSet::new();
+        for stroke in &ann.strokes {
+            pages.insert(stroke.page.get());
+        }
+        for quad in &ann.highlights {
+            pages.insert(quad.page.get());
+        }
+        for stamp in &ann.signatures {
+            pages.insert(stamp.page.get());
+        }
+        pages
+    })
+}
+
+fn build_free_texts_model(
+    app: &AppState,
+    doc_annotations: Option<&barepdf_core::DocumentAnnotations>,
+) -> ModelRc<FreeTextItem> {
+    let Some(ann) = doc_annotations else {
+        return ModelRc::new(VecModel::default());
+    };
+    let items: Vec<FreeTextItem> = ann
+        .free_texts
+        .iter()
+        .map(|ft| {
+            let (pw, ph) = app
+                .page_dimensions
+                .get(ft.page_index.get() as usize)
+                .copied()
+                .unwrap_or(app.first_page_dimensions);
+            let x_ratio = if pw > 0.0 {
+                (ft.x / pw).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            let y_ratio = if ph > 0.0 {
+                ((ph - ft.y) / ph).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            let [r, g, b, a] = ft.color_rgba;
+            FreeTextItem {
+                page_index: ft.page_index.get() as i32,
+                x_ratio,
+                y_ratio,
+                text: SharedString::from(ft.text.as_str()),
+                font_size: ft.font_size,
+                color: slint::Color::from_argb_u8(a, r, g, b),
+            }
+        })
+        .collect();
+    ModelRc::new(VecModel::from(items))
+}
+
+fn set_second_overlay(app: &mut AppState, window: &AppWindow, second_page: Option<u32>) {
+    if let Some(page) = second_page {
+        let second_overlay = render_page_annotation_overlay(app, page, None);
+        window.set_second_page_has_annotation_overlay(second_overlay.size().width > 0);
+        window.set_second_page_annotation_overlay(second_overlay);
+    } else {
+        window.set_second_page_has_annotation_overlay(false);
+        window.set_second_page_annotation_overlay(Image::default());
+    }
 }
 
 pub(crate) fn refresh_annotation_overlays(app: &mut AppState, window: &AppWindow) {
@@ -190,59 +313,11 @@ pub(crate) fn refresh_annotation_overlays(app: &mut AppState, window: &AppWindow
     let has_unsaved = doc_annotations.is_some_and(|a| !a.is_empty());
     window.set_has_unsaved_annotations(has_unsaved);
 
-    let touched: std::collections::BTreeSet<u32> = doc_annotations
-        .map(|ann| {
-            let mut pages = std::collections::BTreeSet::new();
-            for stroke in &ann.strokes {
-                pages.insert(stroke.page.get());
-            }
-            for quad in &ann.highlights {
-                pages.insert(quad.page.get());
-            }
-            for stamp in &ann.signatures {
-                pages.insert(stamp.page.get());
-            }
-            pages
-        })
-        .unwrap_or_default();
+    let touched = collect_touched_pages(doc_annotations);
+    window.set_page_free_texts(build_free_texts_model(app, doc_annotations));
 
-    let free_texts_model = if let Some(ann) = doc_annotations {
-        let items: Vec<FreeTextItem> = ann
-            .free_texts
-            .iter()
-            .map(|ft| {
-                let (pw, ph) = app
-                    .page_dimensions
-                    .get(ft.page_index.get() as usize)
-                    .copied()
-                    .unwrap_or(app.first_page_dimensions);
-                let x_ratio = if pw > 0.0 {
-                    (ft.x / pw).clamp(0.0, 1.0)
-                } else {
-                    0.0
-                };
-                let y_ratio = if ph > 0.0 {
-                    ((ph - ft.y) / ph).clamp(0.0, 1.0)
-                } else {
-                    0.0
-                };
-                let [r, g, b, a] = ft.color_rgba;
-                FreeTextItem {
-                    page_index: ft.page_index.get() as i32,
-                    x_ratio,
-                    y_ratio,
-                    text: SharedString::from(ft.text.as_str()),
-                    font_size: ft.font_size,
-                    color: slint::Color::from_argb_u8(a, r, g, b),
-                }
-            })
-            .collect();
-        ModelRc::new(VecModel::from(items))
-    } else {
-        ModelRc::new(VecModel::default())
-    };
-    window.set_page_free_texts(free_texts_model);
-
+    let (first_page, second_page) =
+        spread_pages(app.viewing_mode, app.current_page, app.page_count());
     if let Some(stroke) = app.drawing.active_stroke.clone() {
         let stroke_page = stroke.page.get();
         window.set_current_annotation_page_index(stroke_page as i32);
@@ -253,87 +328,23 @@ pub(crate) fn refresh_annotation_overlays(app: &mut AppState, window: &AppWindow
         if app.viewing_mode == ViewingMode::TwoPageSpread
             || app.viewing_mode == ViewingMode::BookMode
         {
-            let (first_page, second_page) = match app.viewing_mode {
-                ViewingMode::TwoPageSpread => {
-                    let first = app.current_page & !1;
-                    let second = if first + 1 < app.page_count() {
-                        Some(first + 1)
-                    } else {
-                        None
-                    };
-                    (first, second)
-                }
-                ViewingMode::BookMode => {
-                    if app.current_page == 0 {
-                        (0, None)
-                    } else {
-                        let first = 1 + ((app.current_page - 1) & !1);
-                        let second = if first + 1 < app.page_count() {
-                            Some(first + 1)
-                        } else {
-                            None
-                        };
-                        (first, second)
-                    }
-                }
-                _ => (app.current_page, None),
-            };
-            if let Some(second_page) = second_page {
-                let other_page = if stroke_page == first_page {
-                    second_page
+            let other = second_page.map(|sp| {
+                if stroke_page == first_page {
+                    sp
                 } else {
                     first_page
-                };
-                let second_overlay = render_page_annotation_overlay(app, other_page, None);
-                window.set_second_page_has_annotation_overlay(second_overlay.size().width > 0);
-                window.set_second_page_annotation_overlay(second_overlay);
-            } else {
-                window.set_second_page_has_annotation_overlay(false);
-                window.set_second_page_annotation_overlay(Image::default());
-            }
+                }
+            });
+            set_second_overlay(app, window, other);
         }
         return;
     }
 
-    let (first_page, second_page) = match app.viewing_mode {
-        ViewingMode::TwoPageSpread => {
-            let first = app.current_page & !1;
-            let second = if first + 1 < app.page_count() {
-                Some(first + 1)
-            } else {
-                None
-            };
-            (first, second)
-        }
-        ViewingMode::BookMode => {
-            if app.current_page == 0 {
-                (0, None)
-            } else {
-                let first = 1 + ((app.current_page - 1) & !1);
-                let second = if first + 1 < app.page_count() {
-                    Some(first + 1)
-                } else {
-                    None
-                };
-                (first, second)
-            }
-        }
-        _ => (app.current_page, None),
-    };
     window.set_current_annotation_page_index(first_page as i32);
-
     let current_overlay = render_page_annotation_overlay(app, first_page, None);
     window.set_current_page_has_annotation_overlay(current_overlay.size().width > 0);
     window.set_current_page_annotation_overlay(current_overlay);
-
-    if let Some(second_page) = second_page {
-        let second_overlay = render_page_annotation_overlay(app, second_page, None);
-        window.set_second_page_has_annotation_overlay(second_overlay.size().width > 0);
-        window.set_second_page_annotation_overlay(second_overlay);
-    } else {
-        window.set_second_page_has_annotation_overlay(false);
-        window.set_second_page_annotation_overlay(Image::default());
-    }
+    set_second_overlay(app, window, second_page);
 
     if app.viewing_mode == ViewingMode::ContinuousVertical && has_unsaved {
         let visible: std::collections::BTreeSet<u32> =
@@ -342,10 +353,6 @@ pub(crate) fn refresh_annotation_overlays(app: &mut AppState, window: &AppWindow
         let mut overlays = Vec::with_capacity(page_count as usize);
         for page_idx in 0..page_count {
             if page_idx == first_page {
-                // The current page's overlay is already rendered above and set
-                // through `current_page_annotation_overlay`; the slint list
-                // consumers skip this index as well
-                // (`page.page-index != current-annotation-page-index`).
                 overlays.push(Image::default());
             } else if touched.contains(&page_idx) && visible.contains(&page_idx) {
                 overlays.push(committed_overlay_cached(app, page_idx));
@@ -394,6 +401,138 @@ fn overlay_dimensions_for_page(app: &AppState, page: u32) -> (u32, u32) {
     compute_overlay_dimensions(pw, ph)
 }
 
+fn draw_highlights_on_overlay(
+    bytes: &mut [u8],
+    width: u32,
+    height: u32,
+    annotations: &barepdf_core::DocumentAnnotations,
+    page: u32,
+) {
+    for h_rect in annotations
+        .highlights
+        .iter()
+        .filter(|h_rect| h_rect.page.get() == page)
+    {
+        let x0 = clamped_f32_to_u32(h_rect.x_norm * width as f32, width);
+        let y0 = clamped_f32_to_u32(h_rect.y_norm * height as f32, height);
+        let x1 = clamped_f32_to_u32((h_rect.x_norm + h_rect.w_norm) * width as f32, width);
+        let y1 = clamped_f32_to_u32((h_rect.y_norm + h_rect.h_norm) * height as f32, height);
+        for y in y0..y1 {
+            for x in x0..x1 {
+                blend_pixel_safe(bytes, width, x, y, (250, 204, 21, 96));
+            }
+        }
+    }
+}
+
+fn draw_signature_image_in_box(
+    bytes: &mut [u8],
+    canvas_w: u32,
+    canvas_h: u32,
+    rect: (i32, i32, i32, i32),
+    img_w: u32,
+    img_h: u32,
+    rgba: &[u8],
+) {
+    let (bx, by, bw, bh) = rect;
+    let expected_len = usize::try_from(img_w)
+        .ok()
+        .and_then(|w_px| w_px.checked_mul(usize::try_from(img_h).ok()?))
+        .and_then(|px| px.checked_mul(4));
+    if img_w == 0 || img_h == 0 || expected_len.is_none_or(|need| rgba.len() < need) {
+        return;
+    }
+    let Ok(img_w_usize) = usize::try_from(img_w) else {
+        return;
+    };
+    let src_width_u64 = u64::from(img_w);
+    let src_height_u64 = u64::from(img_h);
+    let max_src_x = src_width_u64 - 1;
+    let max_src_y = src_height_u64 - 1;
+    let dst_width_u64 = u64::from(bw.unsigned_abs().max(1));
+    let dst_height_u64 = u64::from(bh.unsigned_abs().max(1));
+    for dy in 0..bh {
+        let py = by + dy;
+        if py < 0 || py >= canvas_h as i32 {
+            continue;
+        }
+        let Ok(sy) = usize::try_from(
+            (u64::from(dy.unsigned_abs()) * src_height_u64 / dst_height_u64).min(max_src_y),
+        ) else {
+            continue;
+        };
+        let Some(row_offset) = sy.checked_mul(img_w_usize) else {
+            continue;
+        };
+        for dx in 0..bw {
+            let px = bx + dx;
+            if px < 0 || px >= canvas_w as i32 {
+                continue;
+            }
+            let Ok(sx) = usize::try_from(
+                (u64::from(dx.unsigned_abs()) * src_width_u64 / dst_width_u64).min(max_src_x),
+            ) else {
+                continue;
+            };
+            let Some(idx) = row_offset.checked_add(sx).and_then(|p| p.checked_mul(4)) else {
+                continue;
+            };
+            let Some(pixel) = idx.checked_add(4).and_then(|end| rgba.get(idx..end)) else {
+                continue;
+            };
+            let c = (pixel[0], pixel[1], pixel[2], pixel[3]);
+            blend_pixel_safe(bytes, canvas_w, px.cast_unsigned(), py.cast_unsigned(), c);
+        }
+    }
+}
+
+fn draw_signatures_on_overlay(
+    bytes: &mut [u8],
+    canvas_w: u32,
+    canvas_h: u32,
+    annotations: &barepdf_core::DocumentAnnotations,
+    page: u32,
+) {
+    for sig in annotations
+        .signatures
+        .iter()
+        .filter(|s| s.page.get() == page)
+    {
+        let bx = f32_to_i32_clamped(sig.x_norm * canvas_w as f32, canvas_w);
+        let by = f32_to_i32_clamped(sig.y_norm * canvas_h as f32, canvas_h);
+        let bw = f32_to_i32_clamped((sig.w_norm * canvas_w as f32).max(1.0), canvas_w);
+        let bh = f32_to_i32_clamped((sig.h_norm * canvas_h as f32).max(1.0), canvas_h);
+        match &sig.payload {
+            SignaturePayload::Drawn(polylines) => {
+                for line in polylines {
+                    draw_normalized_polyline_in_box(
+                        bytes,
+                        canvas_w,
+                        canvas_h,
+                        (bx, by, bw, bh),
+                        line,
+                        (20, 20, 40, 255),
+                        2.5,
+                    );
+                }
+            }
+            SignaturePayload::Image {
+                width: img_w,
+                height: img_h,
+                rgba,
+            } => draw_signature_image_in_box(
+                bytes,
+                canvas_w,
+                canvas_h,
+                (bx, by, bw, bh),
+                *img_w,
+                *img_h,
+                rgba,
+            ),
+        }
+    }
+}
+
 pub(crate) fn render_page_annotation_overlay(
     app: &mut AppState,
     page: u32,
@@ -434,115 +573,11 @@ pub(crate) fn render_page_annotation_overlay(
     let bytes = buffer.make_mut_bytes();
 
     if let Some(annotations) = doc_annotations {
-        for h_rect in annotations
-            .highlights
-            .iter()
-            .filter(|h_rect| h_rect.page.get() == page)
-        {
-            let x0 = ((h_rect.x_norm * w as f32).round() as i32).clamp(0, w as i32);
-            let y0 = ((h_rect.y_norm * h as f32).round() as i32).clamp(0, h as i32);
-            let x1 =
-                (((h_rect.x_norm + h_rect.w_norm) * w as f32).round() as i32).clamp(0, w as i32);
-            let y1 =
-                (((h_rect.y_norm + h_rect.h_norm) * h as f32).round() as i32).clamp(0, h as i32);
-            for y in y0..y1 {
-                for x in x0..x1 {
-                    blend_pixel_safe(bytes, w, x as u32, y as u32, (250, 204, 21, 96));
-                }
-            }
-        }
-
+        draw_highlights_on_overlay(bytes, w, h, annotations, page);
         for stroke in annotations.strokes.iter().filter(|s| s.page.get() == page) {
             draw_ink_stroke(bytes, w, h, stroke);
         }
-
-        for sig in annotations
-            .signatures
-            .iter()
-            .filter(|s| s.page.get() == page)
-        {
-            let bx = (sig.x_norm * w as f32).round() as i32;
-            let by = (sig.y_norm * h as f32).round() as i32;
-            let bw = (sig.w_norm * w as f32).round().max(1.0) as i32;
-            let bh = (sig.h_norm * h as f32).round().max(1.0) as i32;
-            match &sig.payload {
-                SignaturePayload::Drawn(polylines) => {
-                    for line in polylines {
-                        draw_normalized_polyline_in_box(
-                            bytes,
-                            w,
-                            h,
-                            (bx, by, bw, bh),
-                            line,
-                            (20, 20, 40, 255),
-                            2.5,
-                        );
-                    }
-                }
-                SignaturePayload::Image {
-                    width: img_w,
-                    height: img_h,
-                    rgba,
-                } => {
-                    let expected_len = usize::try_from(*img_w)
-                        .ok()
-                        .and_then(|w_px| w_px.checked_mul(usize::try_from(*img_h).ok()?))
-                        .and_then(|px| px.checked_mul(4));
-                    if *img_w > 0
-                        && *img_h > 0
-                        && expected_len.is_some_and(|need| rgba.len() >= need)
-                    {
-                        let img_w_usize = match usize::try_from(*img_w) {
-                            Ok(val) => val,
-                            Err(_) => continue,
-                        };
-                        let img_w_u64 = u64::from(*img_w);
-                        let img_h_u64 = u64::from(*img_h);
-                        let max_sx = img_w_u64 - 1;
-                        let max_sy = img_h_u64 - 1;
-                        let bw_u64 = u64::from(bw.unsigned_abs().max(1));
-                        let bh_u64 = u64::from(bh.unsigned_abs().max(1));
-                        for dy in 0..bh {
-                            let py = by + dy;
-                            if py < 0 || py >= h as i32 {
-                                continue;
-                            }
-                            let Ok(sy) = usize::try_from(
-                                (u64::from(dy.unsigned_abs()) * img_h_u64 / bh_u64).min(max_sy),
-                            ) else {
-                                continue;
-                            };
-                            let Some(row_offset) = sy.checked_mul(img_w_usize) else {
-                                continue;
-                            };
-                            for dx in 0..bw {
-                                let px = bx + dx;
-                                if px < 0 || px >= w as i32 {
-                                    continue;
-                                }
-                                let Ok(sx) = usize::try_from(
-                                    (u64::from(dx.unsigned_abs()) * img_w_u64 / bw_u64).min(max_sx),
-                                ) else {
-                                    continue;
-                                };
-                                let Some(idx) =
-                                    row_offset.checked_add(sx).and_then(|p| p.checked_mul(4))
-                                else {
-                                    continue;
-                                };
-                                let Some(pixel) =
-                                    idx.checked_add(4).and_then(|end| rgba.get(idx..end))
-                                else {
-                                    continue;
-                                };
-                                let c = (pixel[0], pixel[1], pixel[2], pixel[3]);
-                                blend_pixel_safe(bytes, w, px as u32, py as u32, c);
-                            }
-                        }
-                    }
-                }
-            }
-        }
+        draw_signatures_on_overlay(bytes, w, h, annotations, page);
     }
 
     if active_stroke.is_some() {
@@ -567,6 +602,8 @@ pub(crate) fn render_signature_pad_preview(
     uploaded: Option<&(u32, u32, Vec<u8>)>,
     stroke_width: f32,
 ) -> Image {
+    const PAD_W: u32 = 360;
+    const PAD_H: u32 = 160;
     if let Some((w, h, rgba)) = uploaded {
         let expected_len = usize::try_from(*w)
             .ok()
@@ -580,17 +617,15 @@ pub(crate) fn render_signature_pad_preview(
     if strokes.is_empty() && active.is_none_or(Vec::is_empty) {
         return Image::default();
     }
-    const W: u32 = 360;
-    const H: u32 = 160;
-    let mut buffer = SharedPixelBuffer::<Rgba8Pixel>::new(W, H);
+    let mut buffer = SharedPixelBuffer::<Rgba8Pixel>::new(PAD_W, PAD_H);
     let bytes = buffer.make_mut_bytes();
     let radius = stroke_width.max(0.5);
     for line in strokes {
         draw_normalized_polyline_in_box(
             bytes,
-            W,
-            H,
-            (0, 0, W as i32, H as i32),
+            PAD_W,
+            PAD_H,
+            (0, 0, PAD_W as i32, PAD_H as i32),
             line,
             (20, 20, 40, 255),
             radius,
@@ -599,9 +634,9 @@ pub(crate) fn render_signature_pad_preview(
     if let Some(line) = active {
         draw_normalized_polyline_in_box(
             bytes,
-            W,
-            H,
-            (0, 0, W as i32, H as i32),
+            PAD_W,
+            PAD_H,
+            (0, 0, PAD_W as i32, PAD_H as i32),
             line,
             (20, 20, 40, 255),
             radius,
@@ -666,10 +701,10 @@ pub(crate) fn draw_capsule_segment_aa(
         return;
     }
     let r_pad = radius + 1.5;
-    let min_x = (p0.0.min(p1.0) - r_pad).floor().max(0.0) as u32;
-    let max_x = (p0.0.max(p1.0) + r_pad).ceil().min(canvas_w as f32 - 1.0) as u32;
-    let min_y = (p0.1.min(p1.1) - r_pad).floor().max(0.0) as u32;
-    let max_y = (p0.1.max(p1.1) + r_pad).ceil().min(canvas_h as f32 - 1.0) as u32;
+    let min_x = clamped_f32_to_u32((p0.0.min(p1.0) - r_pad).floor(), canvas_w.saturating_sub(1));
+    let max_x = clamped_f32_to_u32((p0.0.max(p1.0) + r_pad).ceil(), canvas_w.saturating_sub(1));
+    let min_y = clamped_f32_to_u32((p0.1.min(p1.1) - r_pad).floor(), canvas_h.saturating_sub(1));
+    let max_y = clamped_f32_to_u32((p0.1.max(p1.1) + r_pad).ceil(), canvas_h.saturating_sub(1));
 
     let vx = p1.0 - p0.0;
     let vy = p1.1 - p0.1;
@@ -693,7 +728,7 @@ pub(crate) fn draw_capsule_segment_aa(
                 let pixel_color = if coverage >= 1.0 {
                     color
                 } else {
-                    let a = (color.3 as f32 * coverage).round() as u8;
+                    let a = clamped_f32_to_u8(f32::from(color.3) * coverage);
                     (color.0, color.1, color.2, a)
                 };
                 blend_pixel_safe(bytes, canvas_w, px, py, pixel_color);
@@ -728,21 +763,20 @@ pub(crate) fn blend_pixel_safe(
         bytes[idx + 3] = 255;
         return;
     }
-    let sa = color.3 as f32 / 255.0;
-    let da = dst_a as f32 / 255.0;
+    let sa = f32::from(color.3) / 255.0;
+    let da = f32::from(dst_a) / 255.0;
     let inv_sa = 1.0 - sa;
     let out_a = sa + da * inv_sa;
     if out_a <= 0.0 {
         return;
     }
     let blend_c = |sc: u8, dc: u8| -> u8 {
-        let c = ((sc as f32 * sa + dc as f32 * da * inv_sa) / out_a).round();
-        c.clamp(0.0, 255.0) as u8
+        clamped_f32_to_u8((f32::from(sc) * sa + f32::from(dc) * da * inv_sa) / out_a)
     };
     bytes[idx] = blend_c(color.0, bytes[idx]);
     bytes[idx + 1] = blend_c(color.1, bytes[idx + 1]);
     bytes[idx + 2] = blend_c(color.2, bytes[idx + 2]);
-    bytes[idx + 3] = (out_a * 255.0).round().clamp(0.0, 255.0) as u8;
+    bytes[idx + 3] = clamped_f32_to_u8(out_a * 255.0);
 }
 
 pub(crate) fn refresh_thumbnail_model(app: &mut AppState, window: &AppWindow) {
@@ -1090,7 +1124,7 @@ pub(crate) fn refresh_custom_theme_models(
     let slot = usize::try_from(window.get_studio_selected_slot())
         .unwrap_or(0)
         .min(total_slots - 1);
-    window.set_studio_selected_slot(slot as i32);
+    window.set_studio_selected_slot(i32::try_from(slot).unwrap_or(0));
 
     let (sr, sg, sb) = profile.resolved_slot_rgb(slot);
     window.set_studio_picker_hex(SharedString::from(profile.resolved_slot_hex(slot)));
@@ -1141,12 +1175,12 @@ mod tests {
             .tabs
             .open(PathBuf::from("doc.pdf"), "doc.pdf".to_string());
         if let Some(tab) = app.application.tabs.active_mut() {
-            tab.document = Some(DocumentState::Ready(ReadyDocument {
-                id: doc_id,
-                path: PathBuf::from("doc.pdf"),
-                page_count: barepdf_core::PageCount::new(500).expect("500 <= MAX_DOCUMENT_PAGES"),
-                started_at: Instant::now(),
-            }));
+            tab.document = Some(DocumentState::Ready(ReadyDocument::new(
+                doc_id,
+                PathBuf::from("doc.pdf"),
+                barepdf_core::PageCount::new(500).expect("500 <= MAX_DOCUMENT_PAGES"),
+                Instant::now(),
+            )));
         }
         app.viewport_width = 1200;
         app.viewport_height = 900;
@@ -1318,12 +1352,12 @@ mod tests {
                 .tabs
                 .open(PathBuf::from("a4.pdf"), "a4.pdf".to_string());
             if let Some(tab) = app.application.tabs.active_mut() {
-                tab.document = Some(DocumentState::Ready(ReadyDocument {
-                    id: doc_id,
-                    path: PathBuf::from("a4.pdf"),
-                    page_count: barepdf_core::PageCount::new(4).expect("4 pages"),
-                    started_at: Instant::now(),
-                }));
+                tab.document = Some(DocumentState::Ready(ReadyDocument::new(
+                    doc_id,
+                    PathBuf::from("a4.pdf"),
+                    barepdf_core::PageCount::new(4).expect("4 pages"),
+                    Instant::now(),
+                )));
             }
             app.current_page = 0;
             app.first_page_dimensions = (595.0, 842.0);
@@ -1362,12 +1396,12 @@ mod tests {
                 .tabs
                 .open(PathBuf::from("doc.pdf"), "doc.pdf".to_string());
             if let Some(tab) = app.application.tabs.active_mut() {
-                tab.document = Some(DocumentState::Ready(ReadyDocument {
-                    id: doc_id,
-                    path: PathBuf::from("doc.pdf"),
-                    page_count: barepdf_core::PageCount::new(3).expect("3 pages"),
-                    started_at: Instant::now(),
-                }));
+                tab.document = Some(DocumentState::Ready(ReadyDocument::new(
+                    doc_id,
+                    PathBuf::from("doc.pdf"),
+                    barepdf_core::PageCount::new(3).expect("3 pages"),
+                    Instant::now(),
+                )));
             }
             app.first_page_dimensions = (612.0, 792.0);
             app.page_dimensions = std::sync::Arc::new(vec![(612.0, 792.0); 3]);
@@ -1422,12 +1456,12 @@ mod tests {
                 "keep-bitmap.pdf".to_string(),
             );
             if let Some(tab) = app.application.tabs.active_mut() {
-                tab.document = Some(DocumentState::Ready(ReadyDocument {
-                    id: doc_id,
-                    path: PathBuf::from("keep-bitmap.pdf"),
-                    page_count: barepdf_core::PageCount::new(3).expect("3 pages"),
-                    started_at: Instant::now(),
-                }));
+                tab.document = Some(DocumentState::Ready(ReadyDocument::new(
+                    doc_id,
+                    PathBuf::from("keep-bitmap.pdf"),
+                    barepdf_core::PageCount::new(3).expect("3 pages"),
+                    Instant::now(),
+                )));
             }
             app.first_page_dimensions = (612.0, 792.0);
             app.page_dimensions = std::sync::Arc::new(vec![(612.0, 792.0); 3]);
@@ -1480,12 +1514,12 @@ mod tests {
                 .tabs
                 .open(PathBuf::from("present.pdf"), "present.pdf".to_string());
             if let Some(tab) = app.application.tabs.active_mut() {
-                tab.document = Some(DocumentState::Ready(ReadyDocument {
-                    id: doc_id,
-                    path: PathBuf::from("present.pdf"),
-                    page_count: barepdf_core::PageCount::new(2).expect("2 pages"),
-                    started_at: Instant::now(),
-                }));
+                tab.document = Some(DocumentState::Ready(ReadyDocument::new(
+                    doc_id,
+                    PathBuf::from("present.pdf"),
+                    barepdf_core::PageCount::new(2).expect("2 pages"),
+                    Instant::now(),
+                )));
             }
             app.first_page_dimensions = (600.0, 800.0);
             app.page_dimensions = std::sync::Arc::new(vec![(600.0, 800.0), (400.0, 900.0)]);
@@ -1524,12 +1558,12 @@ mod tests {
                 .tabs
                 .open(PathBuf::from("sig.pdf"), "sig.pdf".to_string());
             if let Some(tab) = app.application.tabs.active_mut() {
-                tab.document = Some(DocumentState::Ready(ReadyDocument {
-                    id: doc_id,
-                    path: PathBuf::from("sig.pdf"),
-                    page_count: barepdf_core::PageCount::new(1).expect("1 page"),
-                    started_at: Instant::now(),
-                }));
+                tab.document = Some(DocumentState::Ready(ReadyDocument::new(
+                    doc_id,
+                    PathBuf::from("sig.pdf"),
+                    barepdf_core::PageCount::new(1).expect("1 page"),
+                    Instant::now(),
+                )));
             }
             app.first_page_dimensions = (200.0, 200.0);
             app.page_dimensions = std::sync::Arc::new(vec![(200.0, 200.0)]);

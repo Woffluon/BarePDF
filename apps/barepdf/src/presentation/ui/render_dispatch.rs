@@ -113,8 +113,7 @@ pub(crate) fn handle_render_event(
                 .application
                 .tabs
                 .active()
-                .map(|tab| tab.view.clone())
-                .unwrap_or_default();
+                .map_or_else(Default::default, |tab| tab.view.clone());
             app.current_page = restored_view
                 .current_page
                 .get()
@@ -124,7 +123,7 @@ pub(crate) fn handle_render_event(
             app.page_dimensions = Arc::new(vec![first_page_dimensions; page_count as usize]);
             app.dimensions_revision += 1;
             app.next_dimensions_start = 1;
-            app.in_flight.dimensions_request = false;
+            app.in_flight.set_dimensions_request(false);
             app.layout_key = None;
             let page_dims = Arc::clone(&app.page_dimensions);
             let dims_rev = app.dimensions_revision;
@@ -148,7 +147,7 @@ pub(crate) fn handle_render_event(
             app.status.profile_recorded = false;
             app.open_started_at = Some(ready.started_at());
             app.outline = Arc::new(Vec::new());
-            app.in_flight.outline_requested = false;
+            app.in_flight.set_outline_requested(false);
             app.expanded_outline.clear();
             app.flat_outline.clear();
             app.selection = None;
@@ -192,7 +191,7 @@ pub(crate) fn handle_render_event(
             refresh_thumbnail_model(&mut app, window);
             if window.get_tools_open() && app.tools.tools_source_path.is_none() {
                 let range = window.get_tools_page_range().to_string();
-                app.tools.last_tools_page_range = range.clone();
+                app.tools.last_tools_page_range.clone_from(&range);
                 refresh_tool_thumbnails(window, &mut app, &range);
                 if window.get_current_tool() == 5 {
                     let preview_idx =
@@ -374,7 +373,7 @@ pub(crate) fn handle_render_event(
             if !RenderController::accepts(&app.application, document_id, None, app.generation) {
                 return;
             }
-            app.in_flight.dimensions_request = false;
+            app.in_flight.set_dimensions_request(false);
             if dimensions.is_empty() {
                 return;
             }
@@ -1031,11 +1030,12 @@ fn start_deferred_document_work(
     request_visible_thumbnails(app, scheduler, window);
     if barepdf_core::SidebarTab::from_slint_index(window.get_sidebar_tab())
         == Some(barepdf_core::SidebarTab::Outline)
-        && !app.in_flight.outline_requested
+        && !app.in_flight.outline_requested()
     {
         if let Some(document_id) = app.active_document() {
-            app.in_flight.outline_requested =
+            let sent =
                 send_render_command(app, scheduler, RenderCommand::FetchOutline { document_id });
+            app.in_flight.set_outline_requested(sent);
         }
     }
     if let Some(document_id) = app.active_document() {
@@ -1060,11 +1060,11 @@ fn start_deferred_document_work(
 }
 
 pub(crate) fn request_next_dimensions_batch(app: &mut AppState, scheduler: &RenderScheduler) {
-    if app.in_flight.dimensions_request || app.next_dimensions_start >= app.page_count() {
+    if app.in_flight.dimensions_request() || app.next_dimensions_start >= app.page_count() {
         return;
     }
     if let Some(document_id) = app.active_document() {
-        app.in_flight.dimensions_request = send_render_command(
+        let sent = send_render_command(
             app,
             scheduler,
             RenderCommand::FetchPageDimensions {
@@ -1073,6 +1073,7 @@ pub(crate) fn request_next_dimensions_batch(app: &mut AppState, scheduler: &Rend
                 count: 32,
             },
         );
+        app.in_flight.set_dimensions_request(sent);
     }
 }
 

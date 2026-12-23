@@ -171,7 +171,9 @@ pub(crate) fn apply_initial_window_state(window: &AppWindow, prefs: &UserPrefere
                 window.window().set_maximized(true);
                 let window_handle = window.window().window_handle();
                 if let Ok(handle) = window_handle.window_handle() {
-                    let _ = send_window_command(handle, WindowCommand::Maximize);
+                    if !send_window_command(handle, WindowCommand::Maximize) {
+                        tracing::warn!("Failed to maximize window after initial layout");
+                    }
                 }
             }
             sync_window_maximized(&window);
@@ -212,7 +214,13 @@ pub(crate) fn apply_fullscreen_state(window: &AppWindow, app: &mut AppState, ena
     {
         let window_handle = window.window().window_handle();
         if let Ok(handle) = window_handle.window_handle() {
-            let _ = set_fullscreen_window_bounds(handle, enabled, restore_maximized);
+            if !set_fullscreen_window_bounds(handle, enabled, restore_maximized) {
+                tracing::warn!(
+                    enabled,
+                    restore_maximized,
+                    "Failed to update fullscreen window bounds"
+                );
+            }
         }
     }
     #[cfg(not(windows))]
@@ -228,12 +236,28 @@ pub(crate) fn apply_fullscreen_state(window: &AppWindow, app: &mut AppState, ena
     }
 }
 
+fn resize_direction(edge: i32) -> Option<winit::window::ResizeDirection> {
+    match edge {
+        0 => Some(winit::window::ResizeDirection::West),
+        1 => Some(winit::window::ResizeDirection::East),
+        2 => Some(winit::window::ResizeDirection::North),
+        3 => Some(winit::window::ResizeDirection::South),
+        4 => Some(winit::window::ResizeDirection::NorthWest),
+        5 => Some(winit::window::ResizeDirection::NorthEast),
+        6 => Some(winit::window::ResizeDirection::SouthWest),
+        7 => Some(winit::window::ResizeDirection::SouthEast),
+        _ => None,
+    }
+}
+
 #[cfg(windows)]
 pub(crate) fn connect_window_chrome_callbacks(window: &AppWindow) {
     {
         let window_handle = window.window().window_handle();
         if let Ok(handle) = window_handle.window_handle() {
-            let _ = apply_frameless_style(handle);
+            if !apply_frameless_style(handle) {
+                tracing::warn!("Failed to apply frameless window style");
+            }
             window.set_window_maximized(is_window_maximized(handle));
         }
     }
@@ -245,7 +269,9 @@ pub(crate) fn connect_window_chrome_callbacks(window: &AppWindow) {
                 return;
             };
             window.window().with_winit_window(|w| {
-                let _ = w.drag_window();
+                if let Err(err) = w.drag_window() {
+                    tracing::warn!(error = %err, "Failed to begin window drag");
+                }
             });
             let window_handle = window.window().window_handle();
             if let Ok(handle) = window_handle.window_handle() {
@@ -257,22 +283,16 @@ pub(crate) fn connect_window_chrome_callbacks(window: &AppWindow) {
     {
         let weak = window.as_weak();
         window.on_begin_resize(move |edge| {
-            let direction = match edge {
-                0 => winit::window::ResizeDirection::West,
-                1 => winit::window::ResizeDirection::East,
-                2 => winit::window::ResizeDirection::North,
-                3 => winit::window::ResizeDirection::South,
-                4 => winit::window::ResizeDirection::NorthWest,
-                5 => winit::window::ResizeDirection::NorthEast,
-                6 => winit::window::ResizeDirection::SouthWest,
-                7 => winit::window::ResizeDirection::SouthEast,
-                _ => return,
+            let Some(direction) = resize_direction(edge) else {
+                return;
             };
             let Some(window) = weak.upgrade() else {
                 return;
             };
             window.window().with_winit_window(|w| {
-                let _ = w.drag_resize_window(direction);
+                if let Err(err) = w.drag_resize_window(direction) {
+                    tracing::warn!(error = %err, ?direction, "Failed to begin window resize");
+                }
             });
             let window_handle = window.window().window_handle();
             if let Ok(handle) = window_handle.window_handle() {
@@ -289,7 +309,9 @@ pub(crate) fn connect_window_chrome_callbacks(window: &AppWindow) {
             };
             let window_handle = window.window().window_handle();
             if let Ok(handle) = window_handle.window_handle() {
-                let _ = send_window_command(handle, WindowCommand::Minimize);
+                if !send_window_command(handle, WindowCommand::Minimize) {
+                    tracing::warn!("Failed to minimize window");
+                }
             }
         });
     }
@@ -302,7 +324,9 @@ pub(crate) fn connect_window_chrome_callbacks(window: &AppWindow) {
             };
             let window_handle = window.window().window_handle();
             if let Ok(handle) = window_handle.window_handle() {
-                let _ = send_window_command(handle, WindowCommand::ToggleMaximize);
+                if !send_window_command(handle, WindowCommand::ToggleMaximize) {
+                    tracing::warn!("Failed to toggle window maximize state");
+                }
                 window.set_window_maximized(is_window_maximized(handle));
             }
         });
@@ -316,7 +340,9 @@ pub(crate) fn connect_window_chrome_callbacks(window: &AppWindow) {
             };
             let window_handle = window.window().window_handle();
             if let Ok(handle) = window_handle.window_handle() {
-                let _ = send_window_command(handle, WindowCommand::Close);
+                if !send_window_command(handle, WindowCommand::Close) {
+                    tracing::warn!("Failed to close window");
+                }
             }
         });
     }
@@ -336,7 +362,9 @@ pub(crate) fn connect_window_chrome_callbacks(window: &AppWindow) {
                 return;
             };
             window.window().with_winit_window(|w| {
-                let _ = w.drag_window();
+                if let Err(err) = w.drag_window() {
+                    tracing::warn!(error = %err, "Failed to begin window drag");
+                }
             });
         });
     }
@@ -344,22 +372,16 @@ pub(crate) fn connect_window_chrome_callbacks(window: &AppWindow) {
     {
         let weak = window.as_weak();
         window.on_begin_resize(move |edge| {
-            let direction = match edge {
-                0 => winit::window::ResizeDirection::West,
-                1 => winit::window::ResizeDirection::East,
-                2 => winit::window::ResizeDirection::North,
-                3 => winit::window::ResizeDirection::South,
-                4 => winit::window::ResizeDirection::NorthWest,
-                5 => winit::window::ResizeDirection::NorthEast,
-                6 => winit::window::ResizeDirection::SouthWest,
-                7 => winit::window::ResizeDirection::SouthEast,
-                _ => return,
+            let Some(direction) = resize_direction(edge) else {
+                return;
             };
             let Some(window) = weak.upgrade() else {
                 return;
             };
             window.window().with_winit_window(|w| {
-                let _ = w.drag_resize_window(direction);
+                if let Err(err) = w.drag_resize_window(direction) {
+                    tracing::warn!(error = %err, ?direction, "Failed to begin window resize");
+                }
             });
         });
     }
@@ -396,7 +418,9 @@ pub(crate) fn connect_window_chrome_callbacks(window: &AppWindow) {
             let Some(window) = weak.upgrade() else {
                 return;
             };
-            let _ = window.hide();
+            if let Err(err) = window.hide() {
+                tracing::warn!(error = %err, "Failed to hide window on close");
+            }
         });
     }
 }

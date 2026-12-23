@@ -70,7 +70,7 @@ fn execute_search_handles_empty_geometry() {
     let geometries = HashMap::new();
     let query = SearchQuery::new("app".to_string(), false, false).unwrap();
     let matches = search_controller::execute_search(&query, &geometries, 1);
-    assert!(matches.is_empty());
+    assert_eq!(matches, []);
 }
 
 #[test]

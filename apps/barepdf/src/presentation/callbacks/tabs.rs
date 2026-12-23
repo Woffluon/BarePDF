@@ -25,6 +25,15 @@ pub(super) fn connect_tab_callbacks(
     state: &Rc<RefCell<AppState>>,
     scheduler: &Rc<RenderScheduler>,
 ) {
+    connect_activate_and_new_tab_callbacks(window, state, scheduler);
+    connect_close_tab_callbacks(window, state, scheduler);
+}
+
+fn connect_activate_and_new_tab_callbacks(
+    window: &AppWindow,
+    state: &Rc<RefCell<AppState>>,
+    scheduler: &Rc<RenderScheduler>,
+) {
     let weak = window.as_weak();
     let state_activate = state.clone();
     let scheduler_activate = scheduler.clone();
@@ -60,6 +69,36 @@ pub(super) fn connect_tab_callbacks(
     });
 
     let weak = window.as_weak();
+    let state_new = state.clone();
+    let scheduler_new = scheduler.clone();
+    window.on_request_new_tab(move || {
+        let Some(window) = weak.upgrade() else {
+            return;
+        };
+        let mut app = state_new.borrow_mut();
+        snapshot_active_view(&mut app, &window);
+        app.generation = scheduler_new.bump_generation();
+        clear_document_transients(&mut app, &window);
+        if app.application.tabs.new_empty().is_none() {
+            show_banner(
+                &window,
+                format!("A maximum of {MAX_OPEN_TABS} tabs can be open."),
+                false,
+            );
+            return;
+        }
+        restore_active_view(&mut app, &window);
+        reset_empty_document(&mut app, &window);
+        refresh_tab_model(&app, &window);
+    });
+}
+
+fn connect_close_tab_callbacks(
+    window: &AppWindow,
+    state: &Rc<RefCell<AppState>>,
+    scheduler: &Rc<RenderScheduler>,
+) {
+    let weak = window.as_weak();
     let state_close = state.clone();
     let scheduler_close = scheduler.clone();
     window.on_request_close_tab(move |raw_id| {
@@ -76,13 +115,13 @@ pub(super) fn connect_tab_callbacks(
                     .iter()
                     .find(|t| t.id == tid)
                     .and_then(|t| match &t.document {
-                        Some(crate::application::DocumentState::Ready(doc)) => Some(doc.id),
+                        Some(crate::application::DocumentState::Ready(doc)) => Some(doc.id()),
                         Some(
                             crate::application::DocumentState::Opening { active, .. }
                             | crate::application::DocumentState::PasswordRequired { active, .. }
                             | crate::application::DocumentState::Failed { active, .. },
-                        ) => active.as_ref().map(|doc| doc.id),
-                        _ => None,
+                        ) => active.as_ref().map(crate::application::ReadyDocument::id),
+                        None => None,
                     })
             })
         };
@@ -124,13 +163,13 @@ pub(super) fn connect_tab_callbacks(
                 .tabs()
                 .iter()
                 .find(|t| match &t.document {
-                    Some(crate::application::DocumentState::Ready(doc)) => doc.id == doc_id,
+                    Some(crate::application::DocumentState::Ready(doc)) => doc.id() == doc_id,
                     Some(
                         crate::application::DocumentState::Opening { active, .. }
                         | crate::application::DocumentState::PasswordRequired { active, .. }
                         | crate::application::DocumentState::Failed { active, .. },
-                    ) => active.as_ref().is_some_and(|d| d.id == doc_id),
-                    _ => false,
+                    ) => active.as_ref().is_some_and(|d| d.id() == doc_id),
+                    None => false,
                 });
             let raw_id = tab.and_then(|t| t.id.to_slint_id());
             drop(app);
@@ -151,30 +190,6 @@ pub(super) fn connect_tab_callbacks(
         };
         state_cancel.borrow_mut().pending_close_tab_id = None;
         window.set_unsaved_drawings_dialog_open(false);
-    });
-
-    let weak = window.as_weak();
-    let state_new = state.clone();
-    let scheduler_new = scheduler.clone();
-    window.on_request_new_tab(move || {
-        let Some(window) = weak.upgrade() else {
-            return;
-        };
-        let mut app = state_new.borrow_mut();
-        snapshot_active_view(&mut app, &window);
-        app.generation = scheduler_new.bump_generation();
-        clear_document_transients(&mut app, &window);
-        if app.application.tabs.new_empty().is_none() {
-            show_banner(
-                &window,
-                format!("A maximum of {MAX_OPEN_TABS} tabs can be open."),
-                false,
-            );
-            return;
-        }
-        restore_active_view(&mut app, &window);
-        reset_empty_document(&mut app, &window);
-        refresh_tab_model(&app, &window);
     });
 }
 
@@ -221,8 +236,13 @@ fn collect_tab_document_ids(app: &AppState, raw_tab_id: u64) -> Vec<DocumentId> 
         .find(|t| t.id.get() == raw_tab_id)
     {
         match &tab.document {
-            Some(crate::application::DocumentState::Ready(doc)) => {
-                push_unique_doc_id(&mut ids, doc.id);
+            Some(
+                crate::application::DocumentState::Ready(doc)
+                | crate::application::DocumentState::Failed {
+                    active: Some(doc), ..
+                },
+            ) => {
+                push_unique_doc_id(&mut ids, doc.id());
             }
             Some(
                 crate::application::DocumentState::Opening { id, active, .. }
@@ -230,13 +250,8 @@ fn collect_tab_document_ids(app: &AppState, raw_tab_id: u64) -> Vec<DocumentId> 
             ) => {
                 push_unique_doc_id(&mut ids, *id);
                 if let Some(doc) = active {
-                    push_unique_doc_id(&mut ids, doc.id);
+                    push_unique_doc_id(&mut ids, doc.id());
                 }
-            }
-            Some(crate::application::DocumentState::Failed {
-                active: Some(doc), ..
-            }) => {
-                push_unique_doc_id(&mut ids, doc.id);
             }
             Some(crate::application::DocumentState::Failed { active: None, .. }) | None => {}
         }
@@ -261,8 +276,7 @@ fn restore_ready_tab_ui(
         .application
         .tabs
         .active()
-        .map(|tab| tab.title.clone())
-        .unwrap_or_default();
+        .map_or_else(String::new, |tab| tab.title.clone());
     window.set_document_title(SharedString::from(title));
     let page_count = app.page_count();
     window.set_total_pages_str(SharedString::from(page_count.to_string()));
@@ -364,6 +378,19 @@ fn close_tab_internal(
         }
         for doc_id in closing_doc_ids {
             app.clear_document_passwords(doc_id);
+            app.drawing.annotation_history.remove(&doc_id);
+            app.drawing.page_overlay_cache.clear_document(doc_id);
+            app.page_images.remove_document(doc_id);
+            app.thumbnail_images.remove_document(doc_id);
+            app.text_geometries.remove_document(doc_id);
+            if app
+                .drawing
+                .committed_overlay_cache
+                .as_ref()
+                .is_some_and(|c| c.document_id == doc_id)
+            {
+                app.drawing.committed_overlay_cache = None;
+            }
         }
         if was_active {
             restore_active_view(&mut app, window);
@@ -431,7 +458,7 @@ pub(crate) fn clear_document_transients(app: &mut AppState, window: &AppWindow) 
     app.selection = None;
     app.is_selecting = false;
     app.outline = Arc::new(Vec::new());
-    app.in_flight.outline_requested = false;
+    app.in_flight.set_outline_requested(false);
     app.expanded_outline.clear();
     app.flat_outline.clear();
     app.visible_page_indices.clear();
@@ -516,6 +543,71 @@ mod tests {
         }
     }
 
+    fn open_ready_tab(
+        state: &Rc<RefCell<AppState>>,
+        name: &str,
+        page_count: u32,
+        dimensions: Option<(f32, f32)>,
+    ) -> (barepdf_core::TabId, DocumentId) {
+        let OpenTab::Created(tab_id) = state
+            .borrow_mut()
+            .application
+            .tabs
+            .open(PathBuf::from(name), name.into())
+        else {
+            panic!("expected created tab for {name}");
+        };
+        let doc_id = DocumentId::new(tab_id.get());
+        let mut app = state.borrow_mut();
+        if let Some(tab) = app.application.tabs.active_mut() {
+            tab.document = Some(DocumentState::Ready(ReadyDocument::new(
+                doc_id,
+                PathBuf::from(name),
+                PageCount::new(page_count).expect("valid page count"),
+                Instant::now(),
+            )));
+        }
+        if let Some(dims) = dimensions {
+            app.first_page_dimensions = dims;
+            app.page_dimensions = Arc::new(vec![dims; page_count as usize]);
+        }
+        (tab_id, doc_id)
+    }
+
+    fn open_pending_password_tab(
+        state: &Rc<RefCell<AppState>>,
+        name: &str,
+        password: &str,
+    ) -> (barepdf_core::TabId, DocumentId) {
+        let OpenTab::Created(tab) = state
+            .borrow_mut()
+            .application
+            .tabs
+            .open(PathBuf::from(name), name.into())
+        else {
+            panic!("expected {name} tab");
+        };
+        let doc = DocumentId::new(tab.get());
+        let mut app = state.borrow_mut();
+        if let Some(tab_entry) = app.application.tabs.active_mut() {
+            tab_entry.document = Some(DocumentState::PasswordRequired {
+                id: doc,
+                path: PathBuf::from(name),
+                started_at: Instant::now(),
+                active: None,
+            });
+        }
+        app.set_pending_document_password(doc, Some(SecretPassword::new(password.into())));
+        (tab, doc)
+    }
+
+    fn doc_password_text(state: &Rc<RefCell<AppState>>, doc: DocumentId) -> Option<String> {
+        state
+            .borrow()
+            .document_password(doc)
+            .map(|secret| secret.expose().to_string())
+    }
+
     #[test]
     fn tab_close_and_switch_clears_only_closed_document_passwords() {
         crate::presentation::test_support::run_on_ui_thread(|| {
@@ -527,94 +619,21 @@ mod tests {
             ));
             connect_tab_callbacks(&window, &state, &scheduler);
 
-            let OpenTab::Created(tab1) = state
-                .borrow_mut()
-                .application
-                .tabs
-                .open(PathBuf::from("enc1.pdf"), "enc1".into())
-            else {
-                panic!("expected tab1");
-            };
-            let doc1 = DocumentId::new(tab1.get());
+            let (tab1, doc1) = open_ready_tab(&state, "enc1.pdf", 1, None);
+            let (tab2, doc2) = open_ready_tab(&state, "enc2.pdf", 1, None);
             {
                 let mut app = state.borrow_mut();
-                if let Some(tab) = app.application.tabs.active_mut() {
-                    tab.document = Some(DocumentState::Ready(ReadyDocument {
-                        id: doc1,
-                        path: PathBuf::from("enc1.pdf"),
-                        page_count: PageCount::ONE,
-                        started_at: Instant::now(),
-                    }));
-                }
                 app.set_pending_document_password(doc1, Some(SecretPassword::new("pass-1".into())));
                 app.finalize_opened_document_password(doc1);
-            }
-
-            let OpenTab::Created(tab2) = state
-                .borrow_mut()
-                .application
-                .tabs
-                .open(PathBuf::from("enc2.pdf"), "enc2".into())
-            else {
-                panic!("expected tab2");
-            };
-            let doc2 = DocumentId::new(tab2.get());
-            {
-                let mut app = state.borrow_mut();
-                if let Some(tab) = app.application.tabs.active_mut() {
-                    tab.document = Some(DocumentState::Ready(ReadyDocument {
-                        id: doc2,
-                        path: PathBuf::from("enc2.pdf"),
-                        page_count: PageCount::ONE,
-                        started_at: Instant::now(),
-                    }));
-                }
                 app.set_pending_document_password(doc2, Some(SecretPassword::new("pass-2".into())));
                 app.finalize_opened_document_password(doc2);
             }
+            let (tab3, doc3) = open_pending_password_tab(&state, "pending3.pdf", "pending-3");
 
-            let OpenTab::Created(tab3) = state
-                .borrow_mut()
-                .application
-                .tabs
-                .open(PathBuf::from("pending3.pdf"), "pending3".into())
-            else {
-                panic!("expected tab3");
-            };
-            let doc3 = DocumentId::new(tab3.get());
-            {
-                let mut app = state.borrow_mut();
-                if let Some(tab) = app.application.tabs.active_mut() {
-                    tab.document = Some(DocumentState::PasswordRequired {
-                        id: doc3,
-                        path: PathBuf::from("pending3.pdf"),
-                        started_at: Instant::now(),
-                        active: None,
-                    });
-                }
-                app.set_pending_document_password(
-                    doc3,
-                    Some(SecretPassword::new("pending-3".into())),
-                );
-            }
-
-            // Switching to tab1 preserves passwords of all open tabs.
             window.invoke_request_activate_tab(tab1.to_slint_id().unwrap_or(i32::MAX));
             assert!(!window.get_password_required());
-            assert_eq!(
-                state
-                    .borrow()
-                    .document_password(doc1)
-                    .map(SecretPassword::expose),
-                Some("pass-1")
-            );
-            assert_eq!(
-                state
-                    .borrow()
-                    .document_password(doc2)
-                    .map(SecretPassword::expose),
-                Some("pass-2")
-            );
+            assert_eq!(doc_password_text(&state, doc1).as_deref(), Some("pass-1"));
+            assert_eq!(doc_password_text(&state, doc2).as_deref(), Some("pass-2"));
             assert_eq!(
                 state
                     .borrow()
@@ -623,7 +642,6 @@ mod tests {
                 Some("pending-3")
             );
 
-            // Closing background tab3 clears doc3's pending password while keeping doc1 and doc2.
             close_tab_internal(
                 tab3.to_slint_id().unwrap_or(i32::MAX),
                 &window,
@@ -632,22 +650,9 @@ mod tests {
             );
             assert!(state.borrow().pending_document_password(doc3).is_none());
             assert!(state.borrow().document_password(doc3).is_none());
-            assert_eq!(
-                state
-                    .borrow()
-                    .document_password(doc1)
-                    .map(SecretPassword::expose),
-                Some("pass-1")
-            );
-            assert_eq!(
-                state
-                    .borrow()
-                    .document_password(doc2)
-                    .map(SecretPassword::expose),
-                Some("pass-2")
-            );
+            assert_eq!(doc_password_text(&state, doc1).as_deref(), Some("pass-1"));
+            assert_eq!(doc_password_text(&state, doc2).as_deref(), Some("pass-2"));
 
-            // Activate tab2 then close it -> switches back to ready tab1 without losing doc1's password.
             window.invoke_request_activate_tab(tab2.to_slint_id().unwrap_or(i32::MAX));
             close_tab_internal(
                 tab2.to_slint_id().unwrap_or(i32::MAX),
@@ -656,22 +661,11 @@ mod tests {
                 &scheduler,
             );
             assert!(state.borrow().document_password(doc2).is_none());
-            assert_eq!(
-                state.borrow().application.tabs.active_id(),
-                Some(tab1),
-                "closing tab2 should activate tab1"
-            );
+            assert_eq!(state.borrow().application.tabs.active_id(), Some(tab1));
             assert!(window.get_has_document());
             assert!(!window.get_password_required());
-            assert_eq!(
-                state
-                    .borrow()
-                    .document_password(doc1)
-                    .map(SecretPassword::expose),
-                Some("pass-1")
-            );
+            assert_eq!(doc_password_text(&state, doc1).as_deref(), Some("pass-1"));
 
-            // Closing the last tab clears doc1's password too.
             close_tab_internal(
                 tab1.to_slint_id().unwrap_or(i32::MAX),
                 &window,
@@ -696,53 +690,13 @@ mod tests {
             ));
             connect_tab_callbacks(&window, &state, &scheduler);
 
-            let OpenTab::Created(tab1) = state
-                .borrow_mut()
-                .application
-                .tabs
-                .open(PathBuf::from("a.pdf"), "a".into())
-            else {
-                panic!("expected tab1");
-            };
-            let doc1 = DocumentId::new(tab1.get());
+            let (tab1, _) = open_ready_tab(&state, "a.pdf", 3, Some((595.0, 842.0)));
             {
                 let mut app = state.borrow_mut();
-                if let Some(tab) = app.application.tabs.active_mut() {
-                    tab.document = Some(DocumentState::Ready(ReadyDocument {
-                        id: doc1,
-                        path: PathBuf::from("a.pdf"),
-                        page_count: PageCount::new(3).expect("3 pages"),
-                        started_at: Instant::now(),
-                    }));
-                }
-                app.first_page_dimensions = (595.0, 842.0);
-                app.page_dimensions = Arc::new(vec![(595.0, 842.0); 3]);
                 app.tools.tool_thumbnail_window = Some((0, 2));
                 app.tools.sidebar_thumbnail_window = Some((0, 2));
             }
-
-            let OpenTab::Created(tab2) = state
-                .borrow_mut()
-                .application
-                .tabs
-                .open(PathBuf::from("b.pdf"), "b".into())
-            else {
-                panic!("expected tab2");
-            };
-            let doc2 = DocumentId::new(tab2.get());
-            {
-                let mut app = state.borrow_mut();
-                if let Some(tab) = app.application.tabs.active_mut() {
-                    tab.document = Some(DocumentState::Ready(ReadyDocument {
-                        id: doc2,
-                        path: PathBuf::from("b.pdf"),
-                        page_count: PageCount::new(2).expect("2 pages"),
-                        started_at: Instant::now(),
-                    }));
-                }
-                app.first_page_dimensions = (612.0, 792.0);
-                app.page_dimensions = Arc::new(vec![(612.0, 792.0); 2]);
-            }
+            let _ = open_ready_tab(&state, "b.pdf", 2, Some((612.0, 792.0)));
 
             window.set_tools_open(true);
             window.set_tools_page_range(SharedString::from("2"));

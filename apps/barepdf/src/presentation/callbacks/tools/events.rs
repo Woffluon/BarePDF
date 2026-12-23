@@ -109,6 +109,264 @@ fn show_background_tool_result_toast(
     window.set_toast_visible(true);
 }
 
+fn progress_fraction(current: u32, total: u32) -> f32 {
+    if total == 0 {
+        return 0.0;
+    }
+    let bp = ((u128::from(current) * 10_000) / u128::from(total)).min(10_000);
+    f32::from(u16::try_from(bp).unwrap_or(10_000)) / 10_000.0
+}
+
+fn handle_tool_progress(
+    window: &AppWindow,
+    stage: PdfOperationStage,
+    current: u32,
+    total: u32,
+    detail: &str,
+) {
+    let lang = window_language(window);
+    let fraction = progress_fraction(current, total);
+    let clamped = fraction.max(window.get_tools_progress()).clamp(0.0, 1.0);
+    let stage_text = stage_label(lang, stage);
+    let status_text = if total > 0 {
+        format!("{stage_text} ({current}/{total})")
+    } else if !detail.is_empty() {
+        format!("{stage_text}: {detail}")
+    } else {
+        stage_text.to_owned()
+    };
+    let log_msg = if detail.is_empty() {
+        status_text.clone()
+    } else if total > 0 {
+        format!("{stage_text} ({current}/{total}): {detail}")
+    } else {
+        format!("{stage_text}: {detail}")
+    };
+
+    window.set_tools_progress(clamped);
+    window.set_tools_progress_status(SharedString::from(&status_text));
+    let logs = window.get_tools_logs();
+    let last_matches = logs
+        .row_count()
+        .checked_sub(1)
+        .and_then(|idx| logs.row_data(idx))
+        .is_some_and(|last| last.message.as_str() == log_msg);
+    if !last_matches {
+        append_tool_log(window, 0, log_msg);
+    }
+    if window.get_tools_running_in_background() {
+        show_background_tool_progress_toast(window, lang, &status_text, clamped);
+    }
+}
+
+fn show_tool_directory_outcome(
+    window: &AppWindow,
+    lang: ResolvedLanguage,
+    running_in_bg: bool,
+    msg: &str,
+    output_dir: &std::path::Path,
+) {
+    append_tool_log(
+        window,
+        1,
+        format!("{} ({msg})", t(lang, "tools.log.completed")),
+    );
+    if running_in_bg {
+        show_background_tool_result_toast(
+            window,
+            lang,
+            t(lang, "tools.status.success"),
+            msg,
+            Some(output_dir.display().to_string()),
+            false,
+        );
+    } else {
+        window.set_tools_open(false);
+        window.set_current_tool(0);
+        show_banner(window, msg, false);
+    }
+}
+
+fn handle_tool_compress_outcome(
+    window: &AppWindow,
+    lang: ResolvedLanguage,
+    running_in_bg: bool,
+    output: &std::path::Path,
+    report: &barepdf_core::CompressionReport,
+) {
+    let before_str = format_byte_size(report.original_bytes);
+    let after_str = format_byte_size(report.compressed_bytes);
+    let saved_str = format!("{:.1}%", report.saved_percent);
+    let msg = format!("{before_str} -> {after_str} (-{saved_str})");
+    let output_str = output.display().to_string();
+    window.set_compress_has_result(true);
+    window.set_compress_unchanged(report.compressed_bytes >= report.original_bytes);
+    window.set_compress_before_size(SharedString::from(&before_str));
+    window.set_compress_after_size(SharedString::from(&after_str));
+    window.set_compress_saved_percent(SharedString::from(&saved_str));
+    window.set_compress_output_path(SharedString::from(&output_str));
+    append_tool_log(
+        window,
+        1,
+        format!("{} ({msg})", t(lang, "tools.log.completed")),
+    );
+    if running_in_bg {
+        show_background_tool_result_toast(
+            window,
+            lang,
+            t(lang, "tools.compress.result_title"),
+            &msg,
+            Some(output_str),
+            false,
+        );
+    } else {
+        show_banner(window, msg, false);
+    }
+}
+
+fn handle_tool_completed(
+    outcome: ToolOutcome,
+    window: &AppWindow,
+    state: &Rc<RefCell<AppState>>,
+    scheduler: &Rc<RenderScheduler>,
+) {
+    let lang = window_language(window);
+    let running_in_bg = window.get_tools_running_in_background();
+    {
+        let mut app = state.borrow_mut();
+        app.tools.active_tool_job = None;
+        app.tools.tool_password_source = None;
+        app.tools.tool_thumbnail_window = None;
+        refresh_thumbnail_model(&mut app, window);
+    }
+    window.set_tools_working(false);
+    window.set_tools_progress(1.0);
+    clear_tool_password_ui(window);
+    window.set_tool_password_prompt_open(false);
+    match outcome {
+        ToolOutcome::Pdf { output } => {
+            let display = output.display().to_string();
+            append_tool_log(
+                window,
+                1,
+                format!("{} ({display})", t(lang, "tools.log.completed")),
+            );
+            if running_in_bg {
+                show_background_tool_result_toast(
+                    window,
+                    lang,
+                    t(lang, "tools.status.success"),
+                    &display,
+                    Some(display.clone()),
+                    false,
+                );
+            } else {
+                window.set_tools_open(false);
+                window.set_current_tool(0);
+                show_banner(window, t(lang, "tools.status.success"), false);
+                begin_open(output, None, state, scheduler, window);
+            }
+        }
+        ToolOutcome::Split {
+            output_directory,
+            file_count,
+        } => {
+            let msg = format!(
+                "Created {file_count} PDF files in {}.",
+                output_directory.display()
+            );
+            show_tool_directory_outcome(window, lang, running_in_bg, &msg, &output_directory);
+        }
+        ToolOutcome::Conversion(report) => {
+            let msg = format!(
+                "Converted {} file(s) in {}.",
+                report.files.len(),
+                report.output_directory.display()
+            );
+            show_tool_directory_outcome(
+                window,
+                lang,
+                running_in_bg,
+                &msg,
+                &report.output_directory,
+            );
+        }
+        ToolOutcome::Compress { output, report } => {
+            handle_tool_compress_outcome(window, lang, running_in_bg, &output, &report);
+        }
+        #[cfg(test)]
+        ToolOutcome::Test => {
+            append_tool_log(window, 1, t(lang, "tools.log.completed"));
+            if running_in_bg {
+                show_background_tool_result_toast(
+                    window,
+                    lang,
+                    t(lang, "tools.status.success"),
+                    t(lang, "tools.log.completed"),
+                    None,
+                    false,
+                );
+            } else {
+                window.set_tools_open(false);
+                window.set_current_tool(0);
+            }
+        }
+    }
+}
+
+fn handle_tool_cancelled(window: &AppWindow, state: &Rc<RefCell<AppState>>) {
+    let lang = window_language(window);
+    let running_in_bg = window.get_tools_running_in_background();
+    {
+        let mut app = state.borrow_mut();
+        app.tools.active_tool_job = None;
+        app.tools.tool_password_source = None;
+        app.tools.tool_thumbnail_window = None;
+    }
+    window.set_tools_working(false);
+    window.set_tools_running_in_background(false);
+    window.set_tools_progress(0.0);
+    window.set_tools_progress_status(SharedString::from(t(lang, "tools.log.cancelled")));
+    clear_tool_password_ui(window);
+    window.set_tool_password_prompt_open(false);
+    append_tool_log(window, 0, t(lang, "tools.log.cancelled"));
+    if running_in_bg {
+        window.set_toast_visible(false);
+        show_banner(window, t(lang, "tools.log.cancelled"), false);
+    }
+}
+
+fn handle_tool_failed(window: &AppWindow, state: &Rc<RefCell<AppState>>, message: &str) {
+    let lang = window_language(window);
+    let running_in_bg = window.get_tools_running_in_background();
+    {
+        let mut app = state.borrow_mut();
+        app.tools.active_tool_job = None;
+        app.tools.tool_password_source = None;
+        app.tools.tool_thumbnail_window = None;
+    }
+    window.set_tools_working(false);
+    clear_tool_password_ui(window);
+    window.set_tool_password_prompt_open(false);
+    window.set_tools_error(SharedString::from(message));
+    window.set_tools_progress_status(SharedString::from(t(lang, "tools.log.failed")));
+    append_tool_log(
+        window,
+        2,
+        format!("{}: {message}", t(lang, "tools.log.failed")),
+    );
+    if running_in_bg {
+        show_background_tool_result_toast(
+            window,
+            lang,
+            t(lang, "tools.log.failed"),
+            message,
+            None,
+            true,
+        );
+    }
+}
+
 pub(crate) fn handle_tool_event(
     event: ToolEvent,
     window: &AppWindow,
@@ -171,236 +429,11 @@ pub(crate) fn handle_tool_event(
             total,
             detail,
             ..
-        } => {
-            let lang = window_language(window);
-            let fraction = if total > 0 {
-                (current as f32 / total as f32).clamp(0.0, 1.0)
-            } else {
-                0.0
-            };
-            let clamped = fraction.max(window.get_tools_progress()).clamp(0.0, 1.0);
-            let stage_text = stage_label(lang, stage);
-            let status_text = if total > 0 {
-                format!("{stage_text} ({current}/{total})")
-            } else if !detail.is_empty() {
-                format!("{stage_text}: {detail}")
-            } else {
-                stage_text.to_owned()
-            };
-            let log_msg = if detail.is_empty() {
-                status_text.clone()
-            } else if total > 0 {
-                format!("{stage_text} ({current}/{total}): {detail}")
-            } else {
-                format!("{stage_text}: {detail}")
-            };
-
-            window.set_tools_progress(clamped);
-            window.set_tools_progress_status(SharedString::from(&status_text));
-            let logs = window.get_tools_logs();
-            let last_matches = logs
-                .row_count()
-                .checked_sub(1)
-                .and_then(|idx| logs.row_data(idx))
-                .is_some_and(|last| last.message.as_str() == log_msg);
-            if !last_matches {
-                append_tool_log(window, 0, log_msg);
-            }
-            if window.get_tools_running_in_background() {
-                show_background_tool_progress_toast(window, lang, &status_text, clamped);
-            }
-        }
+        } => handle_tool_progress(window, stage, current, total, &detail),
         ToolEvent::Completed { outcome, .. } => {
-            let lang = window_language(window);
-            let running_in_bg = window.get_tools_running_in_background();
-            {
-                let mut app = state.borrow_mut();
-                app.tools.active_tool_job = None;
-                app.tools.tool_password_source = None;
-                app.tools.tool_thumbnail_window = None;
-                refresh_thumbnail_model(&mut app, window);
-            }
-            window.set_tools_working(false);
-            window.set_tools_progress(1.0);
-            clear_tool_password_ui(window);
-            window.set_tool_password_prompt_open(false);
-            match outcome {
-                ToolOutcome::Pdf { output } => {
-                    let display = output.display().to_string();
-                    append_tool_log(
-                        window,
-                        1,
-                        format!("{} ({display})", t(lang, "tools.log.completed")),
-                    );
-                    if running_in_bg {
-                        show_background_tool_result_toast(
-                            window,
-                            lang,
-                            t(lang, "tools.status.success"),
-                            &display,
-                            Some(display.clone()),
-                            false,
-                        );
-                    } else {
-                        window.set_tools_open(false);
-                        window.set_current_tool(0);
-                        show_banner(window, t(lang, "tools.status.success"), false);
-                        begin_open(output, None, state, scheduler, window);
-                    }
-                }
-                ToolOutcome::Split {
-                    output_directory,
-                    file_count,
-                } => {
-                    let msg = format!(
-                        "Created {file_count} PDF files in {}.",
-                        output_directory.display()
-                    );
-                    append_tool_log(
-                        window,
-                        1,
-                        format!("{} ({msg})", t(lang, "tools.log.completed")),
-                    );
-                    if running_in_bg {
-                        show_background_tool_result_toast(
-                            window,
-                            lang,
-                            t(lang, "tools.status.success"),
-                            &msg,
-                            Some(output_directory.display().to_string()),
-                            false,
-                        );
-                    } else {
-                        window.set_tools_open(false);
-                        window.set_current_tool(0);
-                        show_banner(window, msg, false);
-                    }
-                }
-                ToolOutcome::Conversion(report) => {
-                    let msg = format!(
-                        "Converted {} file(s) in {}.",
-                        report.files.len(),
-                        report.output_directory.display()
-                    );
-                    append_tool_log(
-                        window,
-                        1,
-                        format!("{} ({msg})", t(lang, "tools.log.completed")),
-                    );
-                    if running_in_bg {
-                        show_background_tool_result_toast(
-                            window,
-                            lang,
-                            t(lang, "tools.status.success"),
-                            &msg,
-                            Some(report.output_directory.display().to_string()),
-                            false,
-                        );
-                    } else {
-                        window.set_tools_open(false);
-                        window.set_current_tool(0);
-                        show_banner(window, msg, false);
-                    }
-                }
-                ToolOutcome::Compress { output, report } => {
-                    let before_str = format_byte_size(report.original_bytes);
-                    let after_str = format_byte_size(report.compressed_bytes);
-                    let saved_str = format!("{:.1}%", report.saved_percent);
-                    let msg = format!("{before_str} -> {after_str} (-{saved_str})");
-                    let output_str = output.display().to_string();
-                    window.set_compress_has_result(true);
-                    window.set_compress_unchanged(report.compressed_bytes >= report.original_bytes);
-                    window.set_compress_before_size(SharedString::from(&before_str));
-                    window.set_compress_after_size(SharedString::from(&after_str));
-                    window.set_compress_saved_percent(SharedString::from(&saved_str));
-                    window.set_compress_output_path(SharedString::from(&output_str));
-                    append_tool_log(
-                        window,
-                        1,
-                        format!("{} ({msg})", t(lang, "tools.log.completed")),
-                    );
-                    if running_in_bg {
-                        show_background_tool_result_toast(
-                            window,
-                            lang,
-                            t(lang, "tools.compress.result_title"),
-                            &msg,
-                            Some(output_str),
-                            false,
-                        );
-                    } else {
-                        show_banner(window, msg, false);
-                    }
-                }
-                #[cfg(test)]
-                ToolOutcome::Test => {
-                    append_tool_log(window, 1, t(lang, "tools.log.completed"));
-                    if running_in_bg {
-                        show_background_tool_result_toast(
-                            window,
-                            lang,
-                            t(lang, "tools.status.success"),
-                            t(lang, "tools.log.completed"),
-                            None,
-                            false,
-                        );
-                    } else {
-                        window.set_tools_open(false);
-                        window.set_current_tool(0);
-                    }
-                }
-            }
+            handle_tool_completed(outcome, window, state, scheduler);
         }
-        ToolEvent::Cancelled { .. } => {
-            let lang = window_language(window);
-            let running_in_bg = window.get_tools_running_in_background();
-            {
-                let mut app = state.borrow_mut();
-                app.tools.active_tool_job = None;
-                app.tools.tool_password_source = None;
-                app.tools.tool_thumbnail_window = None;
-            }
-            window.set_tools_working(false);
-            window.set_tools_running_in_background(false);
-            window.set_tools_progress(0.0);
-            window.set_tools_progress_status(SharedString::from(t(lang, "tools.log.cancelled")));
-            clear_tool_password_ui(window);
-            window.set_tool_password_prompt_open(false);
-            append_tool_log(window, 0, t(lang, "tools.log.cancelled"));
-            if running_in_bg {
-                window.set_toast_visible(false);
-                show_banner(window, t(lang, "tools.log.cancelled"), false);
-            }
-        }
-        ToolEvent::Failed { message, .. } => {
-            let lang = window_language(window);
-            let running_in_bg = window.get_tools_running_in_background();
-            {
-                let mut app = state.borrow_mut();
-                app.tools.active_tool_job = None;
-                app.tools.tool_password_source = None;
-                app.tools.tool_thumbnail_window = None;
-            }
-            window.set_tools_working(false);
-            clear_tool_password_ui(window);
-            window.set_tool_password_prompt_open(false);
-            window.set_tools_error(SharedString::from(&message));
-            window.set_tools_progress_status(SharedString::from(t(lang, "tools.log.failed")));
-            append_tool_log(
-                window,
-                2,
-                format!("{}: {message}", t(lang, "tools.log.failed")),
-            );
-            if running_in_bg {
-                show_background_tool_result_toast(
-                    window,
-                    lang,
-                    t(lang, "tools.log.failed"),
-                    &message,
-                    None,
-                    true,
-                );
-            }
-        }
+        ToolEvent::Cancelled { .. } => handle_tool_cancelled(window, state),
+        ToolEvent::Failed { message, .. } => handle_tool_failed(window, state, &message),
     }
 }
