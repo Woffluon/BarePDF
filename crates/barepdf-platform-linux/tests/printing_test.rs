@@ -9,7 +9,8 @@ use barepdf_platform_linux::printing::{
     CommandOutput, CommandRunner, LinuxPrinterDialog, LinuxPrinterSink,
 };
 use std::io;
-use std::sync::{Arc, Mutex};
+use std::path::Path;
+use std::sync::{Arc, Mutex, PoisonError};
 
 #[derive(Default)]
 struct MockCommandRunner {
@@ -27,14 +28,20 @@ impl MockCommandRunner {
     }
 
     fn record_call(&self, program: &str, args: &[&str]) {
-        self.calls.lock().unwrap().push((
-            program.to_string(),
-            args.iter().map(|s| (*s).to_string()).collect(),
-        ));
+        self.calls
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push((
+                program.to_string(),
+                args.iter().map(|s| (*s).to_string()).collect(),
+            ));
     }
 
     fn recorded_calls(&self) -> Vec<(String, Vec<String>)> {
-        self.calls.lock().unwrap().clone()
+        self.calls
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
     }
 }
 
@@ -112,11 +119,11 @@ fn test_parse_lpstat_default_dest() {
 
 #[test]
 fn test_parse_lpstat_printers_multiple_and_default() {
-    let output_a = r#"
+    let output_a = r"
 HP_LaserJet_Pro accepting requests since Mon 26 Oct 2026 10:00:00 AM
 PDF_Virtual accepting requests since Mon 26 Oct 2026 10:00:00 AM
 Office_Deskjet not accepting requests since Sun 25 Oct 2026 08:00:00 PM
-"#;
+";
     let printers = parse_lpstat_printers(output_a, Some("PDF_Virtual"));
     assert_eq!(printers.len(), 3);
     assert_eq!(printers[0].name, "HP_LaserJet_Pro");
@@ -367,7 +374,11 @@ fn test_linux_printer_sink_full_spool_flow_with_lp() {
         .expect("-- separator present");
     let page_args: Vec<_> = args[sep_idx + 1..].iter().collect();
     assert_eq!(page_args.len(), 2);
-    assert!(page_args.iter().all(|a| a.ends_with(".png")));
+    assert!(page_args.iter().all(|a| {
+        Path::new(a.as_str())
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("png"))
+    }));
 }
 
 #[test]
@@ -422,7 +433,9 @@ fn test_linux_printer_sink_fallback_to_lpr() {
         .position(|a| a == "--")
         .expect("-- separator present");
     assert_eq!(args[sep_idx + 1..].len(), 1);
-    assert!(args[sep_idx + 1].ends_with(".png"));
+    assert!(Path::new(&args[sep_idx + 1])
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("png")));
 }
 
 #[test]
@@ -647,4 +660,70 @@ fn test_linux_printer_sink_lpr_negative_exit_code_does_not_wrap() {
             code: 1
         })
     ));
+}
+
+#[test]
+fn test_cups_availability_checks_exit_status_and_short_circuits() {
+    let runner_ok = MockCommandRunner::new();
+    assert!(is_cups_available(&runner_ok));
+    assert_eq!(runner_ok.recorded_calls().len(), 1);
+
+    let mut runner_stopped = MockCommandRunner::new();
+    runner_stopped.lpstat_r_result = Some(Ok(CommandOutput {
+        status_success: false,
+        status_code: Some(1),
+        stdout: b"scheduler is not running\n".to_vec(),
+        stderr: Vec::new(),
+    }));
+    runner_stopped.lp_result = Some(Ok(CommandOutput {
+        status_success: false,
+        status_code: Some(1),
+        stdout: Vec::new(),
+        stderr: Vec::new(),
+    }));
+    runner_stopped.lpr_result = Some(Ok(CommandOutput {
+        status_success: false,
+        status_code: Some(1),
+        stdout: Vec::new(),
+        stderr: Vec::new(),
+    }));
+    assert!(!is_cups_available(&runner_stopped));
+}
+
+#[test]
+fn test_linux_printer_sink_rejects_copies_above_max() {
+    let job_id = PrintJobId::new(808).unwrap();
+    let err = LinuxPrinterSink::direct(
+        job_id,
+        300,
+        "Printer1",
+        PrintOrientation::Portrait,
+        PrintDuplex::OneSided,
+        Copies::MAX + 1,
+    );
+    assert!(matches!(err, Err(PrintError::InvalidCopies(100))));
+}
+
+#[test]
+fn test_linux_print_platform_error_never_mentions_windows() {
+    let job_id = PrintJobId::new(809).unwrap();
+    let mut runner = MockCommandRunner::new();
+    runner.lpstat_a_result = Some(Ok(CommandOutput {
+        status_success: true,
+        status_code: Some(0),
+        stdout: b"Existing_Printer accepting requests\n".to_vec(),
+        stderr: Vec::new(),
+    }));
+    let err = LinuxPrinterSink::direct_with_runner(
+        job_id,
+        300,
+        "Missing_Printer",
+        PrintOrientation::Portrait,
+        PrintDuplex::OneSided,
+        1,
+        Some(Arc::new(runner)),
+    )
+    .err()
+    .expect("missing printer returns error");
+    assert!(!err.to_string().contains("Windows"));
 }

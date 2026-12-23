@@ -24,17 +24,26 @@ pub fn parse_proc_meminfo_total_mb(contents: &str) -> Option<u64> {
 
 #[must_use]
 pub fn is_installed_build() -> bool {
-    let in_usr = std::env::current_exe()
-        .ok()
-        .is_some_and(|path| path.starts_with("/usr"));
+    let in_usr = std::env::current_exe().is_ok_and(|path| path.starts_with("/usr"));
     let in_appimage = std::env::var_os("APPIMAGE").is_some_and(|value| !value.is_empty());
     in_usr || in_appimage
 }
 
 #[must_use]
 pub fn parse_gtk_animations_disabled(ini: &str) -> Option<bool> {
+    let mut in_settings = false;
     for raw_line in ini.lines() {
         let line = raw_line.split(['#', ';']).next()?.trim();
+        if line.is_empty() {
+            continue;
+        }
+        if let Some(section) = line.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
+            in_settings = section.trim().eq_ignore_ascii_case("Settings");
+            continue;
+        }
+        if !in_settings {
+            continue;
+        }
         let Some((key, value)) = line.split_once('=') else {
             continue;
         };
@@ -101,6 +110,9 @@ pub fn parse_lang_lcid(locale: &str) -> u16 {
     }
 }
 
+/// Detects the UI locale ID from `LC_ALL`, `LC_MESSAGES`, or `LANG`.
+///
+/// Recognizes `tr` (`0x041F`) and `en` (`0x0409`) prefixes; returns `0` for other locales.
 #[must_use]
 pub fn system_ui_lcid() -> u16 {
     for var in ["LC_ALL", "LC_MESSAGES", "LANG"] {
@@ -155,6 +167,9 @@ MemFree:         2048000 kB
         assert_eq!(parse_gtk_animations_disabled(enabled), Some(false));
 
         assert_eq!(parse_gtk_animations_disabled("[Settings]\n"), None);
+
+        let wrong_section = "[Other]\ngtk-enable-animations = 0\n[Settings]\n";
+        assert_eq!(parse_gtk_animations_disabled(wrong_section), None);
     }
 
     #[test]

@@ -27,13 +27,8 @@ pub trait DocumentFileWatcher: Send + Sync {
     fn watched_path(&self) -> Option<PathBuf>;
 
     /// Stops watching the file.
+    ///
+    /// Concrete watchers backed by interior mutability may also provide an inherent
+    /// `stop(&self)` method for shared-reference shutdown.
     fn stop(&mut self);
 }
-
-/// Alias for [`DocumentFileWatcher`].
-pub trait FileWatcher: DocumentFileWatcher {}
-impl<T: DocumentFileWatcher + ?Sized> FileWatcher for T {}
-
-/// Alias for [`DocumentFileWatcher`].
-pub trait FileChangeWatcher: DocumentFileWatcher {}
-impl<T: DocumentFileWatcher + ?Sized> FileChangeWatcher for T {}

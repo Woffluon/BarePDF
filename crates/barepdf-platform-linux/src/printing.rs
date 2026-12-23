@@ -47,10 +47,12 @@ impl CommandRunner for SystemCommandRunner {
 
 /// Checks if CUPS or a system printing spooler is available and responsive.
 pub fn is_cups_available(runner: &dyn CommandRunner) -> bool {
-    let lpstat_found = runner.run("lpstat", &["-r"]).is_ok();
-    let lp_found = runner.run("lp", &["--help"]).is_ok();
-    let lpr_found = runner.run("lpr", &["-V"]).is_ok();
-    lpstat_found || lp_found || lpr_found
+    let command_ok = |program, args| {
+        runner
+            .run(program, args)
+            .is_ok_and(|out| out.status_success)
+    };
+    command_ok("lpstat", &["-r"]) || command_ok("lp", &["--help"]) || command_ok("lpr", &["-V"])
 }
 
 /// Enumerates all installed printers on the system via CUPS `lpstat`.
@@ -139,9 +141,9 @@ pub fn write_print_page_png_to_writer<W: std::io::Write + std::io::Seek>(
         .and_then(|h| h.checked_mul(filtered_row_len))
         .ok_or(PrintError::InvalidPage)?;
 
-    let io_err = |_: std::io::Error| PrintError::Platform {
+    let io_err = |err: std::io::Error| PrintError::Platform {
         operation: "write page png",
-        code: 0,
+        code: io_error_code(&err),
     };
 
     writer
@@ -288,6 +290,12 @@ fn validate_cups_title(title: &str) -> Result<(), PrintError> {
 
 fn exit_code_to_u32(code: Option<i32>) -> u32 {
     code.and_then(|c| u32::try_from(c).ok()).unwrap_or(1)
+}
+
+fn io_error_code(err: &io::Error) -> u32 {
+    err.raw_os_error()
+        .and_then(|c| u32::try_from(c).ok())
+        .unwrap_or(0)
 }
 
 fn push_common_cups_options(
@@ -444,7 +452,7 @@ impl LinuxPrinterSink {
         if !(Self::MIN_DPI..=Self::MAX_DPI).contains(&target_dpi) {
             return Err(PrintError::InvalidDpi(target_dpi));
         }
-        if copies == 0 {
+        if copies == 0 || copies > Copies::MAX {
             return Err(PrintError::InvalidCopies(copies));
         }
         if !printer_name.is_empty() {
@@ -504,9 +512,9 @@ impl PrinterSink for LinuxPrinterSink {
         let temp_dir = tempfile::Builder::new()
             .prefix("barepdf_print_")
             .tempdir()
-            .map_err(|_| PrintError::Platform {
+            .map_err(|err| PrintError::Platform {
                 operation: "create temp directory",
-                code: 0,
+                code: io_error_code(&err),
             })?;
 
         self.temp_dir = Some(temp_dir);
@@ -524,9 +532,9 @@ impl PrinterSink for LinuxPrinterSink {
 
         let page_filename = format!("page_{:04}.png", self.page_files.len());
         let page_path = temp_dir.path().join(page_filename);
-        let file = std::fs::File::create(&page_path).map_err(|_| PrintError::Platform {
+        let file = std::fs::File::create(&page_path).map_err(|err| PrintError::Platform {
             operation: "create page file",
-            code: 0,
+            code: io_error_code(&err),
         })?;
         let mut writer = std::io::BufWriter::with_capacity(64 * 1024, file);
         if let Err(err) = write_print_page_png_to_writer(page, &mut writer) {
@@ -534,9 +542,9 @@ impl PrinterSink for LinuxPrinterSink {
             let _ = std::fs::remove_file(&page_path);
             return Err(err);
         }
-        writer.flush().map_err(|_| PrintError::Platform {
+        writer.flush().map_err(|err| PrintError::Platform {
             operation: "flush page file",
-            code: 0,
+            code: io_error_code(&err),
         })?;
 
         self.page_files.push(page_path);
@@ -590,8 +598,8 @@ impl PrinterSink for LinuxPrinterSink {
             self.duplex,
             &self.page_files,
         )?;
-        let lpr_args_refs: Vec<&str> = lpr_args.iter().map(String::as_str).collect();
-        match cmd_runner.run("lpr", &lpr_args_refs) {
+        let fallback_args_refs: Vec<&str> = lpr_args.iter().map(String::as_str).collect();
+        match cmd_runner.run("lpr", &fallback_args_refs) {
             Ok(output) if output.status_success => {
                 tracing::info!(job_id = self.job_id.get(), "Spool job finished via lpr");
                 Ok(())
@@ -653,7 +661,8 @@ impl LinuxPrinterDialog {
         Ok(self)
     }
 
-    /// Shows the printer chooser selection with given default parameters.
+    /// Selects the default (or first available) CUPS printer non-interactively using the
+    /// supplied defaults. No graphical printer dialog is displayed by this implementation.
     ///
     /// # Errors
     ///
@@ -757,12 +766,12 @@ mod tests {
         )
         .expect("valid lpr args");
 
-        let lpr_sep = lpr_args
+        let fallback_sep = lpr_args
             .iter()
             .position(|a| a == "--")
             .expect("lpr -- separator");
         assert_eq!(
-            &lpr_args[lpr_sep + 1..],
+            &lpr_args[fallback_sep + 1..],
             &["-evil.png", "/tmp/page_0001.png"]
         );
     }
@@ -859,5 +868,17 @@ mod tests {
             exit_code_to_u32(Some(i32::MAX)),
             u32::try_from(i32::MAX).expect("i32::MAX fits in u32")
         );
+    }
+
+    #[test]
+    fn io_error_code_preserves_os_error_and_handles_missing_or_negative() {
+        let custom = io::Error::other("synthetic failure");
+        assert_eq!(io_error_code(&custom), 0);
+
+        let os_err = io::Error::from_raw_os_error(28);
+        assert_eq!(io_error_code(&os_err), 28);
+
+        let negative = io::Error::from_raw_os_error(-5);
+        assert_eq!(io_error_code(&negative), 0);
     }
 }

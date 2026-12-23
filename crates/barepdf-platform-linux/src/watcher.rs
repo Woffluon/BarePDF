@@ -76,6 +76,7 @@ impl StopSignal {
 pub struct LinuxDocumentFileWatcher {
     watched_path: Arc<Mutex<Option<PathBuf>>>,
     debounce: Duration,
+    lifecycle: Mutex<()>,
     stop_signal: Mutex<Option<Arc<StopSignal>>>,
     thread_handle: Mutex<Option<JoinHandle<()>>>,
     notify_callback: Arc<dyn Fn(FileChangeEvent) + Send + Sync + 'static>,
@@ -132,6 +133,7 @@ impl LinuxDocumentFileWatcher {
         let watcher = Self {
             watched_path: Arc::new(Mutex::new(None)),
             debounce,
+            lifecycle: Mutex::new(()),
             stop_signal: Mutex::new(None),
             thread_handle: Mutex::new(None),
             notify_callback: callback,
@@ -145,8 +147,7 @@ impl LinuxDocumentFileWatcher {
             target_path.to_path_buf()
         } else {
             std::env::current_dir()
-                .map(|cwd| cwd.join(target_path))
-                .unwrap_or_else(|_| target_path.to_path_buf())
+                .map_or_else(|_| target_path.to_path_buf(), |cwd| cwd.join(target_path))
         };
 
         let parent_dir = target_path.parent().ok_or(PlatformError::InvalidData {
@@ -218,12 +219,24 @@ impl LinuxDocumentFileWatcher {
     ///
     /// Returns [`PlatformError`] if the new target cannot be watched.
     pub fn watch(&self, path: impl AsRef<Path>) -> Result<(), PlatformError> {
-        self.stop();
+        let _lifecycle = self
+            .lifecycle
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        self.stop_locked();
         self.start_watching(path.as_ref())
     }
 
     /// Stops watching the current file.
     pub fn stop(&self) {
+        let _lifecycle = self
+            .lifecycle
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        self.stop_locked();
+    }
+
+    fn stop_locked(&self) {
         {
             let mut wp = self
                 .watched_path
@@ -290,7 +303,7 @@ fn run_watcher_loop(
 
         // Debounce rapid consecutive writes before notifying.
         let start = Instant::now();
-        let max_deadline = start + Duration::from_millis(2500);
+        let max_deadline = start + Duration::from_millis(2500).max(debounce_duration);
         let mut quiet_deadline = Instant::now() + debounce_duration;
         let step = debounce_duration.clamp(Duration::from_millis(15), Duration::from_millis(50));
 

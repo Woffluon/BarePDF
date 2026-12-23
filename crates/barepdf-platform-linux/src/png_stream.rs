@@ -115,7 +115,48 @@ pub(crate) fn flush_deflate_block<W: Write>(
     let written_len = u64::try_from(buf.len()).map_err(|_| {
         std::io::Error::new(std::io::ErrorKind::InvalidInput, "DEFLATE length overflow")
     })?;
-    *idat_len = idat_len.saturating_add(5).saturating_add(written_len);
+    *idat_len = idat_len
+        .checked_add(5)
+        .and_then(|n| n.checked_add(written_len))
+        .ok_or_else(|| {
+            std::io::Error::new(std::io::ErrorKind::InvalidInput, "IDAT length overflow")
+        })?;
     buf.clear();
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn streaming_crc32_matches_known_vectors() {
+        let crc_empty = StreamingCrc32::new();
+        assert_eq!(crc_empty.finalize(), 0x0000_0000);
+
+        let mut crc = StreamingCrc32::new();
+        crc.update(b"123456789");
+        assert_eq!(crc.finalize(), 0xCBF4_3926);
+    }
+
+    #[test]
+    fn streaming_adler32_matches_rfc1950_vectors() {
+        let adler_empty = StreamingAdler32::new();
+        assert_eq!(adler_empty.finalize(), 1);
+
+        let mut adler = StreamingAdler32::new();
+        adler.update(b"Wikipedia");
+        assert_eq!(adler.finalize(), 0x11E6_0398);
+    }
+
+    #[test]
+    fn flush_deflate_block_rejects_idat_length_overflow() {
+        let mut buf = vec![1_u8, 2, 3];
+        let mut crc = StreamingCrc32::new();
+        let mut out = Vec::new();
+        let mut idat_len = u64::MAX - 2;
+        let err = flush_deflate_block(&mut buf, true, &mut out, &mut crc, &mut idat_len)
+            .expect_err("overflow should fail");
+        assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput);
+    }
 }

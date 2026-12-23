@@ -40,4 +40,40 @@ mod tests {
         assert_eq!(error.to_string(), "Could not launch process: blocked");
         assert!(error.source().is_some());
     }
+
+    #[test]
+    fn all_variants_format_display_and_source() {
+        let external = PlatformError::External {
+            operation: "Clipboard",
+            source: Box::new(std::io::Error::other("denied")),
+        };
+        assert_eq!(external.to_string(), "Clipboard: denied");
+        assert!(external.source().is_some());
+
+        let windows = PlatformError::Windows {
+            operation: "OpenPrinterW",
+            code: 5,
+        };
+        assert_eq!(
+            windows.to_string(),
+            "OpenPrinterW failed with Windows error code 5"
+        );
+        assert!(windows.source().is_none());
+
+        let invalid = PlatformError::InvalidData {
+            operation: "Could not open URL",
+            reason: "invalid scheme",
+        };
+        assert_eq!(invalid.to_string(), "Could not open URL: invalid scheme");
+        assert!(invalid.source().is_none());
+
+        let unavailable = PlatformError::Unavailable {
+            operation: "executable_file_version",
+        };
+        assert_eq!(
+            unavailable.to_string(),
+            "executable_file_version is unavailable"
+        );
+        assert!(unavailable.source().is_none());
+    }
 }

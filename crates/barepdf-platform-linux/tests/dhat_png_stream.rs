@@ -28,8 +28,15 @@ fn max_png_len(width: u32, height: u32) -> Option<usize> {
 fn streaming_png_heap_allocation_is_bounded_for_1080p_frame() {
     let width = 1920_u32;
     let height = 1080_u32;
-    let row_len = (width as usize) * 4;
-    let bgra = vec![0x5A_u8; row_len * (height as usize)];
+    let row_len = usize::try_from(width)
+        .ok()
+        .and_then(|w| w.checked_mul(4))
+        .expect("row length fits in usize");
+    let total_len = usize::try_from(height)
+        .ok()
+        .and_then(|h| row_len.checked_mul(h))
+        .expect("frame length fits in usize");
+    let bgra = vec![0x5A_u8; total_len];
     let out_len = max_png_len(width, height).expect("1080p PNG bound fits in usize");
     let mut out_buf = vec![0_u8; out_len];
     let page = PrintPage::new(width, height, &bgra).expect("valid PrintPage");

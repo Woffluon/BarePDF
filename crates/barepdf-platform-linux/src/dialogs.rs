@@ -81,12 +81,9 @@ mod tests {
     use super::*;
 
     #[test]
-    #[allow(clippy::default_constructed_unit_structs)]
-    fn test_linux_file_dialogs_construction() {
+    fn test_linux_file_dialogs_copy_and_debug() {
         let dialogs = LinuxFileDialogs;
-        let default_dialogs = LinuxFileDialogs::default();
         let cloned = dialogs;
-        assert_eq!(format!("{dialogs:?}"), format!("{default_dialogs:?}"));
         assert_eq!(format!("{dialogs:?}"), format!("{cloned:?}"));
     }
 }

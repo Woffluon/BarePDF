@@ -1,7 +1,11 @@
 use crate::PlatformError;
 
 /// Validates that an external URL strictly uses `http` or `https` and contains no
-/// control characters, whitespace, quotes, or shell metacharacters.
+/// control characters, BiDi/zero-width characters, whitespace, quotes, shell metacharacters,
+/// or authority userinfo (`@`).
+///
+/// Query parameter `&` is intentionally allowed because callers invoke platform launchers
+/// directly without a shell (`ShellExecuteW` on Windows and `xdg-open --` on Linux).
 ///
 /// # Errors
 ///
@@ -25,7 +29,13 @@ pub fn validate_external_url(url: &str) -> Result<(), PlatformError> {
     };
 
     for ch in url.chars() {
-        if ch.is_ascii_control() || ch.is_whitespace() {
+        if ch.is_control()
+            || ch.is_whitespace()
+            || matches!(
+                ch,
+                '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}' | '\u{FEFF}'
+            )
+        {
             return Err(PlatformError::InvalidData {
                 operation: "Could not open URL",
                 reason: "URL contains control characters or whitespace",
@@ -41,7 +51,7 @@ pub fn validate_external_url(url: &str) -> Result<(), PlatformError> {
 
     let rest = url.get(scheme_len..).unwrap_or("");
     let host = rest.split(['/', '?', '#']).next().unwrap_or("");
-    if host.is_empty() || host.starts_with(':') || host.starts_with('@') {
+    if host.is_empty() || host.starts_with(':') || host.contains('@') {
         return Err(PlatformError::InvalidData {
             operation: "Could not open URL",
             reason: "URL host is missing or invalid",
@@ -96,6 +106,11 @@ mod tests {
             "https://example.com/\nevil",
             "https://example.com/\tevil",
             "https://example.com/\u{00A0}evil",
+            "https://example.com/\u{0085}evil",
+            "https://example.com/\u{009B}evil",
+            "https://example.com/\u{202E}evil",
+            "https://example.com/\u{2066}evil",
+            "https://example.com/\u{200B}evil",
         ];
         for case in cases {
             let res = validate_external_url(case);
@@ -121,6 +136,8 @@ mod tests {
             "https:///path",
             "https://:8080",
             "https://@host",
+            "https://user:pass@evil.example",
+            "é://example.com",
         ];
         for case in cases {
             let res = validate_external_url(case);

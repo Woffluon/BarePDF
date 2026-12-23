@@ -34,16 +34,10 @@ impl ImageEncoder for LinuxImageEncoder {
             }
         }
 
-        let mut reservation = OutputReservation::create(output)?;
+        let (mut reservation, file) = OutputReservation::create(output)?;
         {
-            let file = OpenOptions::new()
-                .read(true)
-                .write(true)
-                .open(output)
-                .map_err(ImageEncodeError::from_io)?;
             let mut writer = BufWriter::with_capacity(64 * 1024, file);
             write_rgba_png(bitmap, dpi, &mut writer)?;
-            writer.flush().map_err(ImageEncodeError::from_io)?;
             writer
                 .into_inner()
                 .map_err(|err| ImageEncodeError::from_io(err.into_error()))?
@@ -60,16 +54,19 @@ struct OutputReservation {
 }
 
 impl OutputReservation {
-    fn create(path: &Path) -> Result<Self, ImageEncodeError> {
+    fn create(path: &Path) -> Result<(Self, fs::File), ImageEncodeError> {
         let file = OpenOptions::new()
+            .read(true)
             .write(true)
             .create_new(true)
             .open(path)
             .map_err(ImageEncodeError::from_io)?;
-        drop(file);
-        Ok(Self {
-            path: Some(path.to_owned()),
-        })
+        Ok((
+            Self {
+                path: Some(path.to_owned()),
+            },
+            file,
+        ))
     }
 
     fn commit(&mut self) {
@@ -92,8 +89,6 @@ fn write_rgba_png<W: Write + Seek>(
 ) -> Result<(), ImageEncodeError> {
     let width = bitmap.width();
     let height = bitmap.height();
-    let rgba = bitmap.pixels();
-
     let row_bytes = usize::try_from(width)
         .ok()
         .and_then(|w| w.checked_mul(4))
@@ -107,6 +102,25 @@ fn write_rgba_png<W: Write + Seek>(
         .checked_mul(filtered_row_len)
         .ok_or_else(|| ImageEncodeError::new("PNG image size overflow"))?;
 
+    write_png_headers(writer, width, height, dpi)?;
+    write_png_idat(
+        writer,
+        bitmap.pixels(),
+        height_usize,
+        row_bytes,
+        filtered_row_len,
+        total_filtered_len,
+    )?;
+    write_streamed_chunk(writer, *b"IEND", &[]).map_err(ImageEncodeError::from_io)?;
+    Ok(())
+}
+
+fn write_png_headers<W: Write>(
+    writer: &mut W,
+    width: u32,
+    height: u32,
+    dpi: u16,
+) -> Result<(), ImageEncodeError> {
     writer
         .write_all(&[0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A])
         .map_err(ImageEncodeError::from_io)?;
@@ -124,8 +138,17 @@ fn write_rgba_png<W: Write + Seek>(
     phys[0..4].copy_from_slice(&ppm.to_be_bytes());
     phys[4..8].copy_from_slice(&ppm.to_be_bytes());
     phys[8] = 1; // meters
-    write_streamed_chunk(writer, *b"pHYs", &phys).map_err(ImageEncodeError::from_io)?;
+    write_streamed_chunk(writer, *b"pHYs", &phys).map_err(ImageEncodeError::from_io)
+}
 
+fn write_png_idat<W: Write + Seek>(
+    writer: &mut W,
+    rgba: &[u8],
+    height_usize: usize,
+    row_bytes: usize,
+    filtered_row_len: usize,
+    total_filtered_len: usize,
+) -> Result<(), ImageEncodeError> {
     let idat_len_pos = writer
         .stream_position()
         .map_err(ImageEncodeError::from_io)?;
@@ -214,8 +237,6 @@ fn write_rgba_png<W: Write + Seek>(
     writer
         .seek(SeekFrom::Start(end_pos))
         .map_err(ImageEncodeError::from_io)?;
-
-    write_streamed_chunk(writer, *b"IEND", &[]).map_err(ImageEncodeError::from_io)?;
     Ok(())
 }
 

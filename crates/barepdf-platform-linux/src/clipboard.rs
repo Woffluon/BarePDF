@@ -14,36 +14,48 @@ impl LinuxClipboard {
         }
     }
 
-    pub fn set_text(&self, text: &str) -> Result<(), PlatformError> {
+    fn with_clipboard<T>(
+        &self,
+        operation: &'static str,
+        action: impl FnOnce(&mut Clipboard) -> Result<T, arboard::Error>,
+    ) -> Result<T, PlatformError> {
         let mut guard = self.inner.lock().map_err(|_| PlatformError::Unavailable {
             operation: "Clipboard",
         })?;
         if guard.is_none() {
-            *guard = Clipboard::new().ok();
+            let clipboard = Clipboard::new().map_err(|source| PlatformError::External {
+                operation: "Clipboard",
+                source: Box::new(source),
+            })?;
+            *guard = Some(clipboard);
         }
         let cb = guard.as_mut().ok_or(PlatformError::Unavailable {
             operation: "Clipboard",
         })?;
-        cb.set_text(text).map_err(|source| PlatformError::External {
-            operation: "Could not write clipboard text",
+        action(cb).map_err(|source| PlatformError::External {
+            operation,
             source: Box::new(source),
         })
     }
 
+    /// Writes `text` to the system clipboard.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`PlatformError::Unavailable`] if the clipboard state lock is poisoned, or
+    /// [`PlatformError::External`] if initializing or writing to the clipboard fails.
+    pub fn set_text(&self, text: &str) -> Result<(), PlatformError> {
+        self.with_clipboard("Could not write clipboard text", |cb| cb.set_text(text))
+    }
+
+    /// Reads text from the system clipboard.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`PlatformError::Unavailable`] if the clipboard state lock is poisoned, or
+    /// [`PlatformError::External`] if initializing or reading from the clipboard fails.
     pub fn get_text(&self) -> Result<String, PlatformError> {
-        let mut guard = self.inner.lock().map_err(|_| PlatformError::Unavailable {
-            operation: "Clipboard",
-        })?;
-        if guard.is_none() {
-            *guard = Clipboard::new().ok();
-        }
-        let cb = guard.as_mut().ok_or(PlatformError::Unavailable {
-            operation: "Clipboard",
-        })?;
-        cb.get_text().map_err(|source| PlatformError::External {
-            operation: "Could not read clipboard text",
-            source: Box::new(source),
-        })
+        self.with_clipboard("Could not read clipboard text", Clipboard::get_text)
     }
 }
 

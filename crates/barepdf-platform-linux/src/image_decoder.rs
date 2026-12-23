@@ -21,3 +21,17 @@ impl ImageDecoder for LinuxImageDecoder {
         )))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn decode_image_rgba_reports_unsupported_linux_codec() {
+        let err = decode_image_rgba(Path::new("signature.png"))
+            .expect_err("Linux image decoding should fail without an external codec");
+        let message = err.to_string();
+        assert!(message.contains("not supported"));
+        assert!(message.contains("JPEG"));
+    }
+}

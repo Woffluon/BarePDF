@@ -1,6 +1,6 @@
 use barepdf_platform::{validate_external_url, PlatformError};
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 /// Opens a validated `http` or `https` URL using `xdg-open`.
@@ -22,24 +22,20 @@ pub fn open_url(url: &str) -> Result<(), PlatformError> {
         })
 }
 
-/// Launches the system package installer for a verified local `.deb` package.
-///
-/// # Errors
-///
-/// Returns [`PlatformError::InvalidData`] if the path is relative, a symlink, not a regular
-/// `.deb` file, or [`PlatformError::Io`] if spawning fails.
-pub fn launch_package_installer(path: &Path) -> Result<(), PlatformError> {
+fn has_deb_extension(path: &Path) -> bool {
+    path.extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("deb"))
+}
+
+fn validate_package_installer_path(path: &Path) -> Result<(PathBuf, fs::File), PlatformError> {
     if !path.is_absolute() {
         return Err(PlatformError::InvalidData {
             operation: "launch_package_installer",
             reason: "package installer path must be absolute",
         });
     }
-    let has_deb_ext = path
-        .extension()
-        .and_then(|ext| ext.to_str())
-        .is_some_and(|ext| ext.eq_ignore_ascii_case("deb"));
-    if !has_deb_ext {
+    if !has_deb_extension(path) {
         return Err(PlatformError::InvalidData {
             operation: "launch_package_installer",
             reason: "package installer must be a .deb file",
@@ -55,10 +51,69 @@ pub fn launch_package_installer(path: &Path) -> Result<(), PlatformError> {
             reason: "package installer path must be a regular non-symlink file",
         });
     }
+    let file = fs::File::open(path).map_err(|source| PlatformError::Io {
+        operation: "launch_package_installer",
+        source,
+    })?;
+    let file_meta = file.metadata().map_err(|source| PlatformError::Io {
+        operation: "launch_package_installer",
+        source,
+    })?;
+    if !file_meta.file_type().is_file() {
+        return Err(PlatformError::InvalidData {
+            operation: "launch_package_installer",
+            reason: "package installer path must be a regular non-symlink file",
+        });
+    }
     let canonical = fs::canonicalize(path).map_err(|source| PlatformError::Io {
         operation: "launch_package_installer",
         source,
     })?;
+    if !has_deb_extension(&canonical) {
+        return Err(PlatformError::InvalidData {
+            operation: "launch_package_installer",
+            reason: "canonical package installer path must be a .deb file",
+        });
+    }
+    let canonical_meta = fs::symlink_metadata(&canonical).map_err(|source| PlatformError::Io {
+        operation: "launch_package_installer",
+        source,
+    })?;
+    if canonical_meta.file_type().is_symlink() || !canonical_meta.file_type().is_file() {
+        return Err(PlatformError::InvalidData {
+            operation: "launch_package_installer",
+            reason: "canonical package installer path must be a regular non-symlink file",
+        });
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt as _;
+        let initial_id = (meta.dev(), meta.ino());
+        let opened_id = (file_meta.dev(), file_meta.ino());
+        let canonical_id = (canonical_meta.dev(), canonical_meta.ino());
+        if initial_id != opened_id || canonical_id != opened_id {
+            return Err(PlatformError::InvalidData {
+                operation: "launch_package_installer",
+                reason: "package installer file changed during validation",
+            });
+        }
+    }
+    Ok((canonical, file))
+}
+
+/// Launches the system package installer for a verified local `.deb` package.
+///
+/// Callers are responsible for verifying package signature and hash before invoking this
+/// function. Without an OS-level `O_NOFOLLOW`/`flock` binding (no `libc` dependency in this
+/// crate) and because `xdg-open` only accepts a path, a residual kernel-level TOCTOU window
+/// remains between validation here and `xdg-open` reading the file.
+///
+/// # Errors
+///
+/// Returns [`PlatformError::InvalidData`] if the path is relative, a symlink, swapped during
+/// validation, or not a regular `.deb` file, or [`PlatformError::Io`] if opening or spawning fails.
+pub fn launch_package_installer(path: &Path) -> Result<(), PlatformError> {
+    let (canonical, _verified_file) = validate_package_installer_path(path)?;
     Command::new("xdg-open")
         .arg("--")
         .arg(&canonical)
@@ -71,7 +126,7 @@ pub fn launch_package_installer(path: &Path) -> Result<(), PlatformError> {
 }
 
 pub fn trigger_virtual_keyboard() {
-    let _ = Command::new("onboard")
+    let result = Command::new("onboard")
         .spawn()
         .or_else(|_| Command::new("maliit-keyboard").spawn())
         .or_else(|_| {
@@ -84,6 +139,9 @@ pub fn trigger_virtual_keyboard() {
                 ])
                 .spawn()
         });
+    if let Err(err) = result {
+        tracing::debug!(error = %err, "Failed to trigger Linux virtual keyboard");
+    }
 }
 
 #[cfg(test)]
@@ -165,5 +223,18 @@ mod tests {
         let missing: PathBuf = dir.path().join("missing.deb");
         let res = launch_package_installer(&missing);
         assert!(matches!(res, Err(PlatformError::Io { .. })));
+    }
+
+    #[test]
+    fn test_validate_package_installer_path_accepts_regular_deb_file() {
+        let dir = tempdir().expect("tempdir");
+        let deb_path = dir.path().join("barepdf_1.0.0_amd64.deb");
+        fs::write(&deb_path, b"deb-bytes").expect("write deb file");
+
+        let (canonical, file) =
+            validate_package_installer_path(&deb_path).expect("regular deb should validate");
+        assert!(canonical.is_absolute());
+        assert!(has_deb_extension(&canonical));
+        assert!(file.metadata().expect("file metadata").is_file());
     }
 }

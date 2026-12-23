@@ -232,7 +232,7 @@ pub enum PrintError {
     InvalidDpi(u16),
     #[error("print dialog failed with code {0}")]
     Dialog(u32),
-    #[error("Windows print operation {operation} failed with code {code}")]
+    #[error("print operation {operation} failed with code {code}")]
     Platform { operation: &'static str, code: u32 },
     #[error("invalid printer sink state")]
     InvalidState,
@@ -282,7 +282,6 @@ pub trait PrinterDialog {
 }
 
 #[cfg(test)]
-#[allow(deprecated)]
 mod tests {
     use super::{Copies, PrintError, PrintJobId, PrintPage, PrintRange, PrinterSink};
     use barepdf_core::{PageCount, PageIndex};
@@ -298,10 +297,10 @@ mod tests {
     #[test]
     fn range_rejects_reverse_and_out_of_document_indices() {
         let page_count = PageCount::new(3).unwrap();
-        assert!(
-            PrintRange::new(PageIndex::from_raw(1), PageIndex::from_raw(0), page_count).is_err()
-        );
-        assert!(PrintRange::new(PageIndex::zero(), PageIndex::from_raw(3), page_count).is_err());
+        let one = PageIndex::checked_new(1).unwrap();
+        let three = PageIndex::checked_new(3).unwrap();
+        assert!(PrintRange::new(one, PageIndex::zero(), page_count).is_err());
+        assert!(PrintRange::new(PageIndex::zero(), three, page_count).is_err());
         assert_eq!(
             PrintRange::all(page_count)
                 .pages()
@@ -314,6 +313,10 @@ mod tests {
     #[test]
     fn print_range_from_pages_validates_sorts_deduplicates_and_iterates() {
         let page_count = PageCount::new(5).unwrap();
+        let p1 = PageIndex::checked_new(1).unwrap();
+        let p3 = PageIndex::checked_new(3).unwrap();
+        let p5 = PageIndex::checked_new(5).unwrap();
+        let p99 = PageIndex::checked_new(99).unwrap();
 
         // Empty pages (error)
         assert_eq!(
@@ -323,44 +326,33 @@ mod tests {
 
         // Out-of-bounds pages (error)
         assert_eq!(
-            PrintRange::from_pages(vec![PageIndex::from_raw(5)], page_count),
+            PrintRange::from_pages(vec![p5], page_count),
             Err(PrintError::InvalidRange)
         );
         assert_eq!(
-            PrintRange::from_pages(vec![PageIndex::zero(), PageIndex::from_raw(99)], page_count),
+            PrintRange::from_pages(vec![PageIndex::zero(), p99], page_count),
             Err(PrintError::InvalidRange)
         );
 
         // Out-of-order and duplicates: sorted, deduplicated
-        let range = PrintRange::from_pages(
-            vec![
-                PageIndex::from_raw(3),
-                PageIndex::from_raw(1),
-                PageIndex::from_raw(3),
-                PageIndex::from_raw(0),
-                PageIndex::from_raw(1),
-            ],
-            page_count,
-        )
-        .expect("valid arbitrary page list");
+        let range = PrintRange::from_pages(vec![p3, p1, p3, PageIndex::zero(), p1], page_count)
+            .expect("valid arbitrary page list");
 
         assert_eq!(range.len(), 3);
         assert!(!range.is_empty());
         assert_eq!(range.first(), Some(PageIndex::zero()));
-        assert_eq!(range.last(), Some(PageIndex::from_raw(3)));
+        assert_eq!(range.last(), Some(p3));
         assert_eq!(
             range.pages().map(PageIndex::get).collect::<Vec<_>>(),
             vec![0, 1, 3]
         );
 
         // Contiguous range compatibility
-        let contiguous =
-            PrintRange::new(PageIndex::from_raw(1), PageIndex::from_raw(3), page_count)
-                .expect("valid contiguous range");
+        let contiguous = PrintRange::new(p1, p3, page_count).expect("valid contiguous range");
         assert_eq!(contiguous.len(), 3);
         assert!(!contiguous.is_empty());
-        assert_eq!(contiguous.first(), Some(PageIndex::from_raw(1)));
-        assert_eq!(contiguous.last(), Some(PageIndex::from_raw(3)));
+        assert_eq!(contiguous.first(), Some(p1));
+        assert_eq!(contiguous.last(), Some(p3));
         assert_eq!(
             contiguous.pages().map(PageIndex::get).collect::<Vec<_>>(),
             vec![1, 2, 3]
@@ -457,5 +449,19 @@ mod tests {
         assert!(printer.is_default);
         let printer2 = printer.clone();
         assert_eq!(printer, printer2);
+    }
+
+    #[test]
+    fn platform_print_error_display_is_os_neutral() {
+        let err = PrintError::Platform {
+            operation: "create page file",
+            code: 28,
+        };
+        let message = err.to_string();
+        assert_eq!(
+            message,
+            "print operation create page file failed with code 28"
+        );
+        assert!(!message.contains("Windows"));
     }
 }
