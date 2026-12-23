@@ -4,7 +4,7 @@
     deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)
 )]
 
-pub mod app_error;
+mod app_error;
 pub mod application;
 mod cli;
 mod diagnostics;

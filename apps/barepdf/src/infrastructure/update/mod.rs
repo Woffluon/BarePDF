@@ -177,6 +177,10 @@ impl UpdateWorker {
         worker.join().map_err(|_| UpdateShutdownError::Panicked)
     }
 
+    /// Requests worker shutdown and waits up to the bounded join timeout.
+    ///
+    /// Note: synchronous `ureq::Agent::call` header waits cannot be force-interrupted
+    /// by the atomic cancellation flag and remain bounded by `transport` timeouts.
     pub(crate) fn shutdown(&mut self) -> Result<(), UpdateShutdownError> {
         let timeout = if self.shutdown_timed_out {
             SHUTDOWN_DROP_TOTAL_BUDGET.saturating_sub(SHUTDOWN_JOIN_TIMEOUT)
@@ -196,6 +200,7 @@ impl Drop for UpdateWorker {
         };
         if let Err(UpdateShutdownError::TimedOut) = self.shutdown_with_timeout(timeout) {
             // Bounded shutdown budget reached (<= 400 ms): detach worker so app exit stays <= 500 ms.
+            // Any in-flight synchronous `ureq` header wait exits once its transport timeout fires.
             let _detached = self.worker.take();
             tracing::warn!(
                 timeout_ms = timeout.as_millis(),

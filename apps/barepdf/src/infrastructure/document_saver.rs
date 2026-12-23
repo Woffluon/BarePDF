@@ -16,7 +16,7 @@ pub(crate) fn save_annotations_with_mode_and_secret_password(
         password.as_ref().map(SecretPassword::expose),
         mode,
     )
-    .map_err(|err| err.to_string());
+    .map_err(|err| super::format_error_with_source(&err));
     if let Some(ref mut secret) = password {
         secret.clear();
     }
@@ -62,7 +62,7 @@ mod tests {
             bits += 6;
             if bits >= 8 {
                 bits -= 8;
-                output.push((accumulator >> bits) as u8);
+                output.push(u8::try_from((accumulator >> bits) & 0xFF).unwrap_or(0));
                 accumulator &= (1_u32 << bits) - 1;
             }
         }

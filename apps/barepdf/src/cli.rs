@@ -55,16 +55,33 @@ enum CliCommand {
     },
 }
 
-/// Returns `true` when process arguments invoke a headless CLI subcommand, help, or an unknown flag.
+/// Returns `true` when process arguments invoke a headless CLI subcommand, help, or an unknown flag
+/// before `--`.
 #[must_use]
 pub(crate) fn should_handle_args(args: &[OsString]) -> bool {
-    let Some(first) = args.first().and_then(|arg| arg.to_str()) else {
-        return false;
-    };
-    matches!(
-        first,
-        "merge" | "split" | "compress" | "convert" | "--help" | "-h"
-    ) || (first.starts_with('-') && first != "--log" && first != "--smoke-test")
+    if let Some(first) = args.first().and_then(|arg| arg.to_str()) {
+        if matches!(
+            first,
+            "merge" | "split" | "compress" | "convert" | "--help" | "-h"
+        ) {
+            return true;
+        }
+    }
+    first_unknown_flag(args).is_some()
+}
+
+fn first_unknown_flag(args: &[OsString]) -> Option<&str> {
+    for arg in args {
+        if arg == "--" {
+            break;
+        }
+        if let Some(text) = arg.to_str() {
+            if text.starts_with('-') && text != "--log" && text != "--smoke-test" {
+                return Some(text);
+            }
+        }
+    }
+    None
 }
 
 /// Parses and executes a headless CLI invocation from command-line arguments (excluding `argv[0]`).
@@ -101,16 +118,31 @@ fn parse_args(args: &[OsString]) -> Result<CliAction, AppError> {
         "split" => parse_split(&args[1..]),
         "compress" => parse_compress(&args[1..]),
         "convert" => parse_convert(&args[1..]),
-        other => Err(AppError::InvalidArguments(format!(
-            "Unknown CLI option or subcommand '{other}'. Run 'barepdf --help' for usage."
-        ))),
+        other => {
+            if let Some(flag) = first_unknown_flag(args) {
+                if !other.starts_with('-') {
+                    return Err(AppError::InvalidArguments(format!(
+                        "Unknown CLI option '{flag}'. Run 'barepdf --help' for usage."
+                    )));
+                }
+            }
+            Err(AppError::InvalidArguments(format!(
+                "Unknown CLI option or subcommand '{other}'. Run 'barepdf --help' for usage."
+            )))
+        }
     }
 }
 
-fn parse_merge(args: &[OsString]) -> Result<CliAction, AppError> {
-    let mut inputs = Vec::new();
-    let mut output: Option<PathBuf> = None;
-    let mut password_env: Option<String> = None;
+fn parse_subcommand_args(
+    args: &[OsString],
+    mut on_flag: impl FnMut(
+        &str,
+        Option<&str>,
+        &[OsString],
+        &mut usize,
+    ) -> Result<Option<HelpTopic>, AppError>,
+    mut on_positional: impl FnMut(&OsString) -> Result<(), AppError>,
+) -> Result<Option<HelpTopic>, AppError> {
     let mut after_double_dash = false;
     let mut idx = 0;
 
@@ -123,29 +155,52 @@ fn parse_merge(args: &[OsString]) -> Result<CliAction, AppError> {
         if !after_double_dash {
             if let Some(raw_flag) = arg.to_str().filter(|s| s.starts_with('-')) {
                 let (flag, inline) = split_flag(raw_flag);
-                match flag {
-                    "-h" | "--help" => return Ok(CliAction::Help(HelpTopic::Merge)),
-                    "-o" | "--output" => {
-                        let val = next_flag_value(args, &mut idx, flag, inline)?;
-                        set_once(&mut output, PathBuf::from(val), flag)?;
-                    }
-                    "--password-env" => {
-                        let val = next_flag_value(args, &mut idx, flag, inline)?;
-                        let text = require_utf8(&val, flag)?;
-                        set_once(&mut password_env, text.to_owned(), flag)?;
-                    }
-                    other => {
-                        return Err(AppError::InvalidArguments(format!(
-                            "Unknown flag '{other}' for 'merge'. Run 'barepdf merge --help' for usage."
-                        )));
-                    }
+                if let Some(topic) = on_flag(flag, inline, args, &mut idx)? {
+                    return Ok(Some(topic));
                 }
                 idx += 1;
                 continue;
             }
         }
-        inputs.push(PathBuf::from(arg));
+        on_positional(arg)?;
         idx += 1;
+    }
+    Ok(None)
+}
+
+fn parse_merge(args: &[OsString]) -> Result<CliAction, AppError> {
+    let mut inputs = Vec::new();
+    let mut output: Option<PathBuf> = None;
+    let mut password_env: Option<String> = None;
+
+    if let Some(topic) = parse_subcommand_args(
+        args,
+        |flag, inline, args, idx| {
+            match flag {
+                "-h" | "--help" => return Ok(Some(HelpTopic::Merge)),
+                "-o" | "--output" => {
+                    let val = next_flag_value(args, idx, flag, inline)?;
+                    set_once(&mut output, PathBuf::from(val), flag)?;
+                }
+                "--password-env" => {
+                    let val = next_flag_value(args, idx, flag, inline)?;
+                    let text = require_utf8(&val, flag)?;
+                    set_once(&mut password_env, text.to_owned(), flag)?;
+                }
+                other => {
+                    return Err(AppError::InvalidArguments(format!(
+                        "Unknown flag '{other}' for 'merge'. Run 'barepdf merge --help' for usage."
+                    )));
+                }
+            }
+            Ok(None)
+        },
+        |arg| {
+            inputs.push(PathBuf::from(arg));
+            Ok(())
+        },
+    )? {
+        return Ok(CliAction::Help(topic));
     }
 
     if inputs.is_empty() {
@@ -173,57 +228,48 @@ fn parse_split(args: &[OsString]) -> Result<CliAction, AppError> {
     let mut has_ranges_flag = false;
     let mut base_name: Option<String> = None;
     let mut password_env: Option<String> = None;
-    let mut after_double_dash = false;
-    let mut idx = 0;
 
-    while let Some(arg) = args.get(idx) {
-        if !after_double_dash && arg == "--" {
-            after_double_dash = true;
-            idx += 1;
-            continue;
-        }
-        if !after_double_dash {
-            if let Some(raw_flag) = arg.to_str().filter(|s| s.starts_with('-')) {
-                let (flag, inline) = split_flag(raw_flag);
-                match flag {
-                    "-h" | "--help" => return Ok(CliAction::Help(HelpTopic::Split)),
-                    "--out-dir" => {
-                        let val = next_flag_value(args, &mut idx, flag, inline)?;
-                        set_once(&mut out_dir, PathBuf::from(val), flag)?;
-                    }
-                    "--ranges" => {
-                        has_ranges_flag = true;
-                        let val = next_flag_value(args, &mut idx, flag, inline)?;
-                        let text = require_utf8(&val, flag)?;
-                        append_split_ranges(text, &mut range_specs)?;
-                    }
-                    "--base-name" => {
-                        let val = next_flag_value(args, &mut idx, flag, inline)?;
-                        let text = require_utf8(&val, flag)?;
-                        if text.trim().is_empty() {
-                            return Err(AppError::InvalidArguments(
-                                "'--base-name' cannot be empty".to_owned(),
-                            ));
-                        }
-                        set_once(&mut base_name, text.trim().to_owned(), flag)?;
-                    }
-                    "--password-env" => {
-                        let val = next_flag_value(args, &mut idx, flag, inline)?;
-                        let text = require_utf8(&val, flag)?;
-                        set_once(&mut password_env, text.to_owned(), flag)?;
-                    }
-                    other => {
-                        return Err(AppError::InvalidArguments(format!(
-                            "Unknown flag '{other}' for 'split'. Run 'barepdf split --help' for usage."
-                        )));
-                    }
+    if let Some(topic) = parse_subcommand_args(
+        args,
+        |flag, inline, args, idx| {
+            match flag {
+                "-h" | "--help" => return Ok(Some(HelpTopic::Split)),
+                "--out-dir" => {
+                    let val = next_flag_value(args, idx, flag, inline)?;
+                    set_once(&mut out_dir, PathBuf::from(val), flag)?;
                 }
-                idx += 1;
-                continue;
+                "--ranges" => {
+                    has_ranges_flag = true;
+                    let val = next_flag_value(args, idx, flag, inline)?;
+                    let text = require_utf8(&val, flag)?;
+                    append_split_ranges(text, &mut range_specs)?;
+                }
+                "--base-name" => {
+                    let val = next_flag_value(args, idx, flag, inline)?;
+                    let text = require_utf8(&val, flag)?;
+                    if text.trim().is_empty() {
+                        return Err(AppError::InvalidArguments(
+                            "'--base-name' cannot be empty".to_owned(),
+                        ));
+                    }
+                    set_once(&mut base_name, text.trim().to_owned(), flag)?;
+                }
+                "--password-env" => {
+                    let val = next_flag_value(args, idx, flag, inline)?;
+                    let text = require_utf8(&val, flag)?;
+                    set_once(&mut password_env, text.to_owned(), flag)?;
+                }
+                other => {
+                    return Err(AppError::InvalidArguments(format!(
+                        "Unknown flag '{other}' for 'split'. Run 'barepdf split --help' for usage."
+                    )));
+                }
             }
-        }
-        set_single_positional(&mut input, PathBuf::from(arg), "split")?;
-        idx += 1;
+            Ok(None)
+        },
+        |arg| set_single_positional(&mut input, PathBuf::from(arg), "split"),
+    )? {
+        return Ok(CliAction::Help(topic));
     }
 
     let Some(input) = input else {
@@ -254,47 +300,38 @@ fn parse_compress(args: &[OsString]) -> Result<CliAction, AppError> {
     let mut output: Option<PathBuf> = None;
     let mut mode: Option<CompressionMode> = None;
     let mut password_env: Option<String> = None;
-    let mut after_double_dash = false;
-    let mut idx = 0;
 
-    while let Some(arg) = args.get(idx) {
-        if !after_double_dash && arg == "--" {
-            after_double_dash = true;
-            idx += 1;
-            continue;
-        }
-        if !after_double_dash {
-            if let Some(raw_flag) = arg.to_str().filter(|s| s.starts_with('-')) {
-                let (flag, inline) = split_flag(raw_flag);
-                match flag {
-                    "-h" | "--help" => return Ok(CliAction::Help(HelpTopic::Compress)),
-                    "-o" | "--output" => {
-                        let val = next_flag_value(args, &mut idx, flag, inline)?;
-                        set_once(&mut output, PathBuf::from(val), flag)?;
-                    }
-                    "--mode" => {
-                        let val = next_flag_value(args, &mut idx, flag, inline)?;
-                        let text = require_utf8(&val, flag)?;
-                        let parsed = parse_compression_mode(text)?;
-                        set_once(&mut mode, parsed, flag)?;
-                    }
-                    "--password-env" => {
-                        let val = next_flag_value(args, &mut idx, flag, inline)?;
-                        let text = require_utf8(&val, flag)?;
-                        set_once(&mut password_env, text.to_owned(), flag)?;
-                    }
-                    other => {
-                        return Err(AppError::InvalidArguments(format!(
-                            "Unknown flag '{other}' for 'compress'. Run 'barepdf compress --help' for usage."
-                        )));
-                    }
+    if let Some(topic) = parse_subcommand_args(
+        args,
+        |flag, inline, args, idx| {
+            match flag {
+                "-h" | "--help" => return Ok(Some(HelpTopic::Compress)),
+                "-o" | "--output" => {
+                    let val = next_flag_value(args, idx, flag, inline)?;
+                    set_once(&mut output, PathBuf::from(val), flag)?;
                 }
-                idx += 1;
-                continue;
+                "--mode" => {
+                    let val = next_flag_value(args, idx, flag, inline)?;
+                    let text = require_utf8(&val, flag)?;
+                    let parsed = parse_compression_mode(text)?;
+                    set_once(&mut mode, parsed, flag)?;
+                }
+                "--password-env" => {
+                    let val = next_flag_value(args, idx, flag, inline)?;
+                    let text = require_utf8(&val, flag)?;
+                    set_once(&mut password_env, text.to_owned(), flag)?;
+                }
+                other => {
+                    return Err(AppError::InvalidArguments(format!(
+                        "Unknown flag '{other}' for 'compress'. Run 'barepdf compress --help' for usage."
+                    )));
+                }
             }
-        }
-        set_single_positional(&mut input, PathBuf::from(arg), "compress")?;
-        idx += 1;
+            Ok(None)
+        },
+        |arg| set_single_positional(&mut input, PathBuf::from(arg), "compress"),
+    )? {
+        return Ok(CliAction::Help(topic));
     }
 
     let Some(input) = input else {
@@ -323,63 +360,54 @@ fn parse_convert(args: &[OsString]) -> Result<CliAction, AppError> {
     let mut range: Option<String> = None;
     let mut dpi: Option<ConversionDpi> = None;
     let mut password_env: Option<String> = None;
-    let mut after_double_dash = false;
-    let mut idx = 0;
 
-    while let Some(arg) = args.get(idx) {
-        if !after_double_dash && arg == "--" {
-            after_double_dash = true;
-            idx += 1;
-            continue;
-        }
-        if !after_double_dash {
-            if let Some(raw_flag) = arg.to_str().filter(|s| s.starts_with('-')) {
-                let (flag, inline) = split_flag(raw_flag);
-                match flag {
-                    "-h" | "--help" => return Ok(CliAction::Help(HelpTopic::Convert)),
-                    "--format" => {
-                        let val = next_flag_value(args, &mut idx, flag, inline)?;
-                        let text = require_utf8(&val, flag)?;
-                        let parsed = parse_conversion_format(text)?;
-                        set_once(&mut format, parsed, flag)?;
-                    }
-                    "--out-dir" => {
-                        let val = next_flag_value(args, &mut idx, flag, inline)?;
-                        set_once(&mut out_dir, PathBuf::from(val), flag)?;
-                    }
-                    "--range" => {
-                        let val = next_flag_value(args, &mut idx, flag, inline)?;
-                        let text = require_utf8(&val, flag)?;
-                        if text.trim().is_empty() {
-                            return Err(AppError::InvalidArguments(
-                                "'--range' cannot be empty".to_owned(),
-                            ));
-                        }
-                        set_once(&mut range, text.trim().to_owned(), flag)?;
-                    }
-                    "--dpi" => {
-                        let val = next_flag_value(args, &mut idx, flag, inline)?;
-                        let text = require_utf8(&val, flag)?;
-                        let parsed = parse_conversion_dpi(text)?;
-                        set_once(&mut dpi, parsed, flag)?;
-                    }
-                    "--password-env" => {
-                        let val = next_flag_value(args, &mut idx, flag, inline)?;
-                        let text = require_utf8(&val, flag)?;
-                        set_once(&mut password_env, text.to_owned(), flag)?;
-                    }
-                    other => {
-                        return Err(AppError::InvalidArguments(format!(
-                            "Unknown flag '{other}' for 'convert'. Run 'barepdf convert --help' for usage."
-                        )));
-                    }
+    if let Some(topic) = parse_subcommand_args(
+        args,
+        |flag, inline, args, idx| {
+            match flag {
+                "-h" | "--help" => return Ok(Some(HelpTopic::Convert)),
+                "--format" => {
+                    let val = next_flag_value(args, idx, flag, inline)?;
+                    let text = require_utf8(&val, flag)?;
+                    let parsed = parse_conversion_format(text)?;
+                    set_once(&mut format, parsed, flag)?;
                 }
-                idx += 1;
-                continue;
+                "--out-dir" => {
+                    let val = next_flag_value(args, idx, flag, inline)?;
+                    set_once(&mut out_dir, PathBuf::from(val), flag)?;
+                }
+                "--range" => {
+                    let val = next_flag_value(args, idx, flag, inline)?;
+                    let text = require_utf8(&val, flag)?;
+                    if text.trim().is_empty() {
+                        return Err(AppError::InvalidArguments(
+                            "'--range' cannot be empty".to_owned(),
+                        ));
+                    }
+                    set_once(&mut range, text.trim().to_owned(), flag)?;
+                }
+                "--dpi" => {
+                    let val = next_flag_value(args, idx, flag, inline)?;
+                    let text = require_utf8(&val, flag)?;
+                    let parsed = parse_conversion_dpi(text)?;
+                    set_once(&mut dpi, parsed, flag)?;
+                }
+                "--password-env" => {
+                    let val = next_flag_value(args, idx, flag, inline)?;
+                    let text = require_utf8(&val, flag)?;
+                    set_once(&mut password_env, text.to_owned(), flag)?;
+                }
+                other => {
+                    return Err(AppError::InvalidArguments(format!(
+                        "Unknown flag '{other}' for 'convert'. Run 'barepdf convert --help' for usage."
+                    )));
+                }
             }
-        }
-        set_single_positional(&mut input, PathBuf::from(arg), "convert")?;
-        idx += 1;
+            Ok(None)
+        },
+        |arg| set_single_positional(&mut input, PathBuf::from(arg), "convert"),
+    )? {
+        return Ok(CliAction::Help(topic));
     }
 
     let Some(input) = input else {
@@ -493,7 +521,14 @@ fn execute(command: CliCommand) -> Result<(), AppError> {
             range,
             dpi,
             password_env,
-        } => execute_convert(input, format, out_dir, range, dpi, password_env),
+        } => execute_convert(
+            input,
+            format,
+            out_dir,
+            range.as_deref(),
+            dpi,
+            password_env.as_deref(),
+        ),
     }
 }
 
@@ -501,11 +536,11 @@ fn execute_convert(
     input: PathBuf,
     format: ConversionFormat,
     out_dir: PathBuf,
-    range: Option<String>,
+    range: Option<&str>,
     dpi: ConversionDpi,
-    password_env: Option<String>,
+    password_env: Option<&str>,
 ) -> Result<(), AppError> {
-    let mut password = read_password_env(password_env.as_deref())?;
+    let mut password = read_password_env(password_env)?;
     if !input.is_file() {
         return Err(PdfError::FileNotFound(input.display().to_string()).into());
     }
@@ -513,7 +548,7 @@ fn execute_convert(
     let page_count = backend
         .open_path(&input, password.as_ref().map(SecretPassword::expose))?
         .page_count()?;
-    let pages = match range.as_deref() {
+    let pages = match range {
         None => (0..page_count.get())
             .map(PageIndex::try_from_raw)
             .collect::<Result<Vec<_>, _>>()
@@ -744,7 +779,18 @@ mod tests {
         assert!(!should_handle_args(&[]));
         assert!(!should_handle_args(&os_vec(&["sample.pdf"])));
         assert!(!should_handle_args(&os_vec(&["--log"])));
+        assert!(!should_handle_args(&os_vec(&["--log", "sample.pdf"])));
         assert!(!should_handle_args(&os_vec(&["--smoke-test"])));
+        assert!(!should_handle_args(&os_vec(&[
+            "--",
+            "sample.pdf",
+            "--not-a-flag"
+        ])));
+        assert!(!should_handle_args(&os_vec(&[
+            "sample.pdf",
+            "--",
+            "--not-a-flag"
+        ])));
 
         assert!(should_handle_args(&os_vec(&["--help"])));
         assert!(should_handle_args(&os_vec(&["-h"])));
@@ -753,6 +799,10 @@ mod tests {
         assert!(should_handle_args(&os_vec(&["compress"])));
         assert!(should_handle_args(&os_vec(&["convert"])));
         assert!(should_handle_args(&os_vec(&["--unknown-flag"])));
+        assert!(should_handle_args(&os_vec(&["sample.pdf", "--bogus"])));
+        let err =
+            parse_args(&os_vec(&["sample.pdf", "--bogus"])).expect_err("trailing unknown flag");
+        assert!(err.to_string().contains("--bogus"));
     }
 
     #[test]

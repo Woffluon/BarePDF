@@ -117,7 +117,7 @@ fn write_encrypted_pdf(path: &Path) {
         bits += 6;
         if bits >= 8 {
             bits -= 8;
-            bytes.push((acc >> bits) as u8);
+            bytes.push(u8::try_from((acc >> bits) & 0xFF).unwrap_or(0));
             acc &= (1_u32 << bits) - 1;
         }
     }

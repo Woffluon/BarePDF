@@ -202,16 +202,22 @@ fn read_capped_body<R: Read>(
     let mut buffer = [0_u8; BODY_READ_CHUNK_BYTES];
     loop {
         super::transport::check_cancelled(cancelled)?;
-        let read_so_far = u64::try_from(body.len())
-            .map_err(|_| UpdateFailure::Rejected("Update response body is too large"))?;
+        let read_so_far = u64::try_from(body.len()).map_err(|error| {
+            tracing::debug!(%error, operation, "Update response body length exceeded u64");
+            UpdateFailure::Rejected("Update response body is too large")
+        })?;
         if read_so_far >= limit {
             return Ok(body);
         }
         let remaining = limit - read_so_far;
-        let chunk_limit = u64::try_from(BODY_READ_CHUNK_BYTES)
-            .map_err(|_| UpdateFailure::Rejected("Update response body is too large"))?;
-        let chunk_len = usize::try_from(remaining.min(chunk_limit))
-            .map_err(|_| UpdateFailure::Rejected("Update response body is too large"))?;
+        let chunk_limit = u64::try_from(BODY_READ_CHUNK_BYTES).map_err(|error| {
+            tracing::debug!(%error, operation, "Update body chunk limit conversion failed");
+            UpdateFailure::Rejected("Update response body is too large")
+        })?;
+        let chunk_len = usize::try_from(remaining.min(chunk_limit)).map_err(|error| {
+            tracing::debug!(%error, operation, "Update body chunk length conversion failed");
+            UpdateFailure::Rejected("Update response body is too large")
+        })?;
         let read = reader
             .read(&mut buffer[..chunk_len])
             .map_err(|source| UpdateFailure::Io { operation, source })?;
@@ -250,8 +256,10 @@ fn verify_then_parse_manifest_with_key(
     public_key: &str,
 ) -> Result<Option<VerifiedUpdate>, UpdateFailure> {
     verify_manifest_signature_with_key(manifest, signature, public_key)?;
-    let json = std::str::from_utf8(manifest)
-        .map_err(|_| UpdateFailure::Rejected("Update metadata is not valid UTF-8"))?;
+    let json = std::str::from_utf8(manifest).map_err(|error| {
+        tracing::debug!(%error, "Update manifest is not valid UTF-8");
+        UpdateFailure::Rejected("Update metadata is not valid UTF-8")
+    })?;
     parse_manifest(json, current_version)
 }
 
@@ -261,13 +269,20 @@ fn verify_manifest_signature_with_key(
     public_key: &str,
 ) -> Result<(), UpdateFailure> {
     let public_key = decode_public_key(public_key)?;
-    let verifying_key = VerifyingKey::from_bytes(&public_key)
-        .map_err(|_| UpdateFailure::Rejected("Update verification key is invalid"))?;
-    let signature = Signature::from_slice(signature)
-        .map_err(|_| UpdateFailure::Rejected("Update metadata signature is invalid"))?;
+    let verifying_key = VerifyingKey::from_bytes(&public_key).map_err(|error| {
+        tracing::debug!(%error, "Ed25519 verifying key parsing failed");
+        UpdateFailure::Rejected("Update verification key is invalid")
+    })?;
+    let signature = Signature::from_slice(signature).map_err(|error| {
+        tracing::debug!(%error, "Ed25519 signature bytes parsing failed");
+        UpdateFailure::Rejected("Update metadata signature is invalid")
+    })?;
     verifying_key
         .verify_strict(manifest, &signature)
-        .map_err(|_| UpdateFailure::Rejected("Update metadata signature verification failed"))
+        .map_err(|error| {
+            tracing::debug!(%error, "Ed25519 signature verification failed");
+            UpdateFailure::Rejected("Update metadata signature verification failed")
+        })
 }
 
 fn decode_public_key(value: &str) -> Result<[u8; 32], UpdateFailure> {
@@ -306,7 +321,10 @@ fn validate_manifest_expiration(
     };
     let now_secs = now
         .duration_since(std::time::UNIX_EPOCH)
-        .map_err(|_| UpdateFailure::Rejected("System clock is before the Unix epoch"))?
+        .map_err(|error| {
+            tracing::debug!(%error, "System clock is before Unix epoch");
+            UpdateFailure::Rejected("System clock is before the Unix epoch")
+        })?
         .as_secs();
     if now_secs > expires_at {
         return Err(UpdateFailure::Rejected("Update manifest has expired"));
@@ -423,9 +441,10 @@ fn validate_release_url(url: &str, version: &str) -> Result<(), UpdateFailure> {
 }
 
 fn validate_github_url(url: &str, expected_path: &str) -> Result<(), UpdateFailure> {
-    let uri: ureq::http::Uri = url
-        .parse()
-        .map_err(|_| UpdateFailure::Rejected("Invalid HTTPS URL"))?;
+    let uri: ureq::http::Uri = url.parse().map_err(|error| {
+        tracing::debug!(%error, "Update URL failed to parse as URI");
+        UpdateFailure::Rejected("Invalid HTTPS URL")
+    })?;
     if uri.scheme_str() != Some("https")
         || uri.host() != Some("github.com")
         || uri.port_u16().is_some()
@@ -446,12 +465,18 @@ pub(super) fn expected_file_version(version: &Version) -> Result<[u16; 4], Updat
         ));
     }
     Ok([
-        u16::try_from(version.major)
-            .map_err(|_| UpdateFailure::Rejected("Release major version exceeds Windows limits"))?,
-        u16::try_from(version.minor)
-            .map_err(|_| UpdateFailure::Rejected("Release minor version exceeds Windows limits"))?,
-        u16::try_from(version.patch)
-            .map_err(|_| UpdateFailure::Rejected("Release patch version exceeds Windows limits"))?,
+        u16::try_from(version.major).map_err(|error| {
+            tracing::debug!(%error, major = version.major, "Release major version overflows u16");
+            UpdateFailure::Rejected("Release major version exceeds Windows limits")
+        })?,
+        u16::try_from(version.minor).map_err(|error| {
+            tracing::debug!(%error, minor = version.minor, "Release minor version overflows u16");
+            UpdateFailure::Rejected("Release minor version exceeds Windows limits")
+        })?,
+        u16::try_from(version.patch).map_err(|error| {
+            tracing::debug!(%error, patch = version.patch, "Release patch version overflows u16");
+            UpdateFailure::Rejected("Release patch version exceeds Windows limits")
+        })?,
         0,
     ])
 }

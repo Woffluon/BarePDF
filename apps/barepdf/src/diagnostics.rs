@@ -92,6 +92,7 @@ impl<'a> MakeWriter<'a> for TeeWriter {
 
 impl Write for TeeWriter {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        // Ignore stderr write errors to avoid recursive logging from inside the subscriber writer.
         let _ = io::stderr().write_all(buf);
         if let Some(state) = &self.state {
             let mut guard = state
@@ -117,6 +118,7 @@ impl Write for TeeWriter {
     }
 
     fn flush(&mut self) -> io::Result<()> {
+        // Ignore stderr/file flush errors to avoid recursive logging from inside the subscriber writer.
         let _ = io::stderr().flush();
         if let Some(state) = &self.state {
             let mut guard = state
@@ -160,11 +162,13 @@ fn install_or_raise_level(min_level: LevelFilter) {
         Err(poisoned) => poisoned.into_inner(),
     };
     if let Some(handle) = RELOAD_HANDLE.get() {
-        let _ = handle.modify(|current| {
+        if let Err(err) = handle.modify(|current| {
             if *current < min_level {
                 *current = min_level;
             }
-        });
+        }) {
+            let _ = writeln!(io::stderr(), "log level reload failed: {err}");
+        }
         return;
     }
     let (log_path, log_file) = match default_log_path() {
@@ -183,7 +187,10 @@ fn install_or_raise_level(min_level: LevelFilter) {
         .with(filter_layer)
         .with(fmt_layer);
     if subscriber.try_init().is_ok() {
-        let _ = RELOAD_HANDLE.set(reload_handle);
+        // First initializer wins; concurrent race cannot occur while INIT_MUTEX is held.
+        if RELOAD_HANDLE.set(reload_handle).is_err() {
+            let _ = writeln!(io::stderr(), "log reload handle was already initialized");
+        }
     }
 }
 
@@ -275,8 +282,16 @@ fn reject_symlink_or_non_regular(path: &Path) -> io::Result<Option<fs::Metadata>
 
 fn rotate_log_file(log_path: &Path) {
     let rotated = log_path.with_extension("log.1");
-    let _ = fs::remove_file(&rotated);
-    let _ = fs::rename(log_path, &rotated);
+    if let Err(err) = fs::remove_file(&rotated) {
+        if err.kind() != io::ErrorKind::NotFound {
+            let _ = writeln!(io::stderr(), "log rotation remove failed: {err}");
+        }
+    }
+    if let Err(err) = fs::rename(log_path, &rotated) {
+        if err.kind() != io::ErrorKind::NotFound {
+            let _ = writeln!(io::stderr(), "log rotation rename failed: {err}");
+        }
+    }
 }
 
 fn open_log_file_only(log_path: &Path) -> io::Result<File> {

@@ -7,8 +7,8 @@ use ureq::tls::{RootCerts, TlsConfig};
 use ureq::Agent;
 
 const MAX_REDIRECTS: usize = 5;
-const NETWORK_CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
-const NETWORK_RESPONSE_TIMEOUT: Duration = Duration::from_secs(15);
+const NETWORK_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+const NETWORK_RESPONSE_TIMEOUT: Duration = Duration::from_secs(10);
 const NETWORK_BODY_TIMEOUT: Duration = Duration::from_mins(2);
 const USER_AGENT: &str = concat!("BarePDF/", env!("CARGO_PKG_VERSION"));
 

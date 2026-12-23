@@ -6,9 +6,7 @@ pub(crate) use barepdf_pdf::conversion::{CancellationToken, ConversionDpi, Conve
 pub(crate) use barepdf_pdf::{OutlineNode, PdfOperationStage};
 
 #[cfg(test)]
-pub(crate) use barepdf_pdf::{
-    PdfBackend, PdfDocument, PdfiumEngine as TestPdfiumEngine, RawBitmap, TextSpan,
-};
+pub(crate) use barepdf_pdf::{PdfBackend, PdfDocument, PdfiumEngine as TestPdfiumEngine, TextSpan};
 
 pub(crate) struct PdfEngineHandle(PdfiumEngine);
 

@@ -11,19 +11,34 @@ pub(crate) use pdf_runtime::{
     CancellationToken, ConversionDpi, ConversionFormat, OutlineNode, PdfEngineHandle,
     PdfOperationStage,
 };
-#[allow(unused_imports)]
+#[cfg(test)]
+pub(crate) use preferences_store::try_load_from_file;
 pub(crate) use preferences_store::{
-    default_config_path, load, persist_preferences_async, persist_preferences_sync, save_to_file,
-    try_load_from_file, try_save_to_file, PreferencesLoadError,
+    default_config_path, load, persist_preferences_async, persist_preferences_sync,
+    PreferencesLoadError,
 };
 pub(crate) use print_worker::{PrintEvent, PrintRequest, PrintWorker, PrintWorkerError};
-#[allow(unused_imports)]
-pub(crate) use tool_worker::ToolTask;
 pub(crate) use tool_worker::{
     ToolEvent, ToolJobKey, ToolOperation, ToolOutcome, ToolRequest, ToolWorker,
 };
-#[allow(unused_imports)]
+#[cfg(test)]
+pub(crate) use update::UpdateFailure;
 pub(crate) use update::{
     start_worker as start_update_worker, UpdateCheckCanceller, UpdateCommand, UpdateEvent,
-    UpdateFailure, UpdateWorker, VerifiedUpdate, AUTO_CHECK_INTERVAL_SECONDS, CURRENT_VERSION,
+    UpdateWorker, VerifiedUpdate, AUTO_CHECK_INTERVAL_SECONDS, CURRENT_VERSION,
 };
+
+/// Formats an error along with its `source()` chain without duplicating substrings.
+pub(super) fn format_error_with_source(error: &(impl std::error::Error + ?Sized)) -> String {
+    let mut message = error.to_string();
+    let mut source = error.source();
+    while let Some(cause) = source {
+        let cause_str = cause.to_string();
+        if !message.contains(&cause_str) {
+            message.push_str(": ");
+            message.push_str(&cause_str);
+        }
+        source = cause.source();
+    }
+    message
+}

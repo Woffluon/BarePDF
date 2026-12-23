@@ -174,7 +174,9 @@ fn create_update_directory(directory: &Path) -> Result<(), UpdateFailure> {
 }
 
 fn bytes_to_mb(bytes: u64) -> f64 {
-    bytes as f64 / BYTES_PER_MIB
+    let whole_mib = u32::try_from(bytes >> 20).unwrap_or(u32::MAX);
+    let remainder = u32::try_from(bytes & ((1_u64 << 20) - 1)).unwrap_or(0);
+    f64::from(whole_mib) + f64::from(remainder) / BYTES_PER_MIB
 }
 
 fn safe_file_label(path: &Path) -> &str {
@@ -466,7 +468,7 @@ fn verify_file_integrity(
     }
     validate_download_size(metadata.len(), expected_size)?;
     let mut hasher = Sha256::new();
-    let mut buffer = [0_u8; 64 * 1024];
+    let mut buffer = vec![0_u8; 64 * 1024];
     loop {
         let read = file.read(&mut buffer).map_err(|source| UpdateFailure::Io {
             operation: "Could not rehash downloaded update",
@@ -1044,7 +1046,7 @@ mod tests {
         });
         drop(partial);
 
-        assert!(!progress_events.is_empty());
+        assert_ne!(progress_events.len(), 0);
         assert_eq!(
             progress_events.last().copied(),
             Some((payload.len() as u64, payload.len() as u64, false))

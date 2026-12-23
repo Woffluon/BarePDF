@@ -212,7 +212,7 @@ fn get_prefs_sender() -> Option<&'static mpsc::SyncSender<PrefsSaveRequest>> {
             let (sender, receiver) = mpsc::sync_channel(PREFS_QUEUE_CAPACITY);
             match std::thread::Builder::new()
                 .name("barepdf-prefs-io".into())
-                .spawn(move || run_prefs_worker(receiver))
+                .spawn(move || run_prefs_worker(&receiver))
             {
                 Ok(_) => Some(sender),
                 Err(error) => {
@@ -224,7 +224,7 @@ fn get_prefs_sender() -> Option<&'static mpsc::SyncSender<PrefsSaveRequest>> {
         .as_ref()
 }
 
-fn run_prefs_worker(receiver: mpsc::Receiver<PrefsSaveRequest>) {
+fn run_prefs_worker(receiver: &mpsc::Receiver<PrefsSaveRequest>) {
     while let Ok(mut request) = receiver.recv() {
         let mut done_senders = Vec::new();
         if let Some(done) = request.done.take() {
@@ -247,7 +247,9 @@ fn run_prefs_worker(receiver: mpsc::Receiver<PrefsSaveRequest>) {
                     diagnostics::warn_redacted(DiagnosticEvent::PreferencesSave, error);
                 }
                 for tx in done_senders.drain(..) {
-                    let _ = tx.send(ok);
+                    if tx.send(ok).is_err() {
+                        tracing::debug!("preferences save waiter dropped before completion");
+                    }
                 }
 
                 request = next;
@@ -263,7 +265,9 @@ fn run_prefs_worker(receiver: mpsc::Receiver<PrefsSaveRequest>) {
             diagnostics::warn_redacted(DiagnosticEvent::PreferencesSave, error);
         }
         for tx in done_senders {
-            let _ = tx.send(ok);
+            if tx.send(ok).is_err() {
+                tracing::debug!("preferences save waiter dropped before completion");
+            }
         }
     }
 }
@@ -280,8 +284,20 @@ pub(crate) fn persist_preferences_async(
             seq,
             done: None,
         };
-        if sender.try_send(req).is_ok() {
-            return true;
+        match sender.try_send(req) {
+            Ok(()) => return true,
+            Err(mpsc::TrySendError::Full(_)) => {
+                diagnostics::warn_redacted(
+                    DiagnosticEvent::PreferencesSave,
+                    &"preferences queue full; falling back to direct save",
+                );
+            }
+            Err(mpsc::TrySendError::Disconnected(_)) => {
+                diagnostics::warn_redacted(
+                    DiagnosticEvent::PreferencesSave,
+                    &"preferences worker disconnected; falling back to direct save",
+                );
+            }
         }
     }
 
@@ -327,7 +343,18 @@ pub(crate) fn persist_preferences_sync(
                     }
                 };
             }
-            Err(mpsc::TrySendError::Full(_) | mpsc::TrySendError::Disconnected(_)) => {}
+            Err(mpsc::TrySendError::Full(_)) => {
+                diagnostics::warn_redacted(
+                    DiagnosticEvent::PreferencesSave,
+                    &"preferences queue full; falling back to direct sync save",
+                );
+            }
+            Err(mpsc::TrySendError::Disconnected(_)) => {
+                diagnostics::warn_redacted(
+                    DiagnosticEvent::PreferencesSave,
+                    &"preferences worker disconnected; falling back to direct sync save",
+                );
+            }
         }
     }
 
@@ -598,9 +625,10 @@ mod tests {
         // Exactly MAX_PREFERENCES_FILE_BYTES valid JSON succeeds
         let exact_path = directory.path().join("exact.json");
         let prefix = b"{\"theme\":\"Dark\"}";
-        let mut exact_bytes = Vec::with_capacity(MAX_PREFERENCES_FILE_BYTES as usize);
+        let max_bytes = usize::try_from(MAX_PREFERENCES_FILE_BYTES).expect("fits in usize");
+        let mut exact_bytes = Vec::with_capacity(max_bytes);
         exact_bytes.extend_from_slice(prefix);
-        exact_bytes.resize(MAX_PREFERENCES_FILE_BYTES as usize, b' ');
+        exact_bytes.resize(max_bytes, b' ');
         fs::write(&exact_path, &exact_bytes).expect("write exact-limit file");
         let loaded = try_load_from_file(&exact_path).expect("exact limit should succeed");
         assert_eq!(loaded.theme, ThemeMode::Dark);
