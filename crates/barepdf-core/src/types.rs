@@ -1171,6 +1171,8 @@ fn clip_stroke_at_point(
     (sub_strokes, stroke_modified)
 }
 
+const MAX_ERASE_STEPS: usize = 2_048;
+
 /// Erases ink strokes along the line segment from `from_pt` to `to_pt` using an elliptical eraser footprint.
 ///
 /// Returns `true` if any stroke was modified, split, or deleted.
@@ -1182,13 +1184,25 @@ pub fn erase_ink_strokes_along_segment(
     radius_x: f32,
     radius_y: f32,
 ) -> bool {
-    if radius_x <= 0.0 || radius_y <= 0.0 || strokes.is_empty() {
+    if !radius_x.is_finite()
+        || !radius_y.is_finite()
+        || radius_x <= 0.0
+        || radius_y <= 0.0
+        || !from_pt.0.is_finite()
+        || !from_pt.1.is_finite()
+        || !to_pt.0.is_finite()
+        || !to_pt.1.is_finite()
+        || strokes.is_empty()
+    {
         return false;
     }
 
     let dx = to_pt.0 - from_pt.0;
     let dy = to_pt.1 - from_pt.1;
     let total_dist = dx.hypot(dy);
+    if !total_dist.is_finite() {
+        return false;
+    }
     let min_r = radius_x.min(radius_y);
     let step_dist = (0.5 * min_r).max(1e-5);
     #[allow(
@@ -1196,7 +1210,7 @@ pub fn erase_ink_strokes_along_segment(
         clippy::cast_possible_truncation,
         clippy::cast_sign_loss
     )]
-    let steps = ((total_dist / step_dist).ceil() as usize).max(1);
+    let steps = ((total_dist / step_dist).ceil() as usize).clamp(1, MAX_ERASE_STEPS);
 
     let mut any_modified = false;
 
@@ -1544,6 +1558,57 @@ mod tests {
         assert!(!modified);
         assert_eq!(strokes.len(), 1);
         assert_eq!(strokes[0].points.len(), 2);
+    }
+
+    #[test]
+    fn erase_ink_strokes_rejects_non_finite_and_bounds_steps() {
+        let page = PageIndex::zero();
+        let original = vec![InkStroke {
+            page,
+            points: vec![(0.0, 0.5), (1.0, 0.5)],
+            color: InkColor::Black,
+            width_pts: 2.0,
+        }];
+
+        let mut strokes = original.clone();
+        for (rx, ry) in [
+            (f32::NAN, 0.1),
+            (0.1, f32::NAN),
+            (f32::INFINITY, 0.1),
+            (0.1, f32::NEG_INFINITY),
+            (0.0, 0.1),
+            (0.1, -0.1),
+        ] {
+            assert!(!erase_ink_strokes_along_segment(
+                &mut strokes,
+                page,
+                (0.5, 0.5),
+                (0.5, 0.5),
+                rx,
+                ry,
+            ));
+        }
+        for (from_pt, to_pt) in [
+            ((f32::NAN, 0.5), (0.5, 0.5)),
+            ((0.5, f32::INFINITY), (0.5, 0.5)),
+            ((0.5, 0.5), (f32::NEG_INFINITY, 0.5)),
+            ((-f32::MAX, 0.0), (f32::MAX, 0.0)),
+        ] {
+            assert!(!erase_ink_strokes_along_segment(
+                &mut strokes,
+                page,
+                from_pt,
+                to_pt,
+                0.1,
+                0.1,
+            ));
+        }
+        assert_eq!(strokes.len(), 1);
+        assert_eq!(strokes[0].points, original[0].points);
+
+        // Extreme ratio (1e9 / 1e-5) must terminate promptly because steps are clamped.
+        let _ =
+            erase_ink_strokes_along_segment(&mut strokes, page, (0.0, 0.0), (1e9, 0.0), 1e-5, 1e-5);
     }
 
     #[test]

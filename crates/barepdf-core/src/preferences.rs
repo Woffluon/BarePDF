@@ -821,15 +821,20 @@ fn find_json_field<'a>(entries: &'a [(String, JsonValue)], key: &str) -> Option<
 struct MiniJsonParser<'a> {
     bytes: &'a [u8],
     pos: usize,
+    node_count: usize,
 }
 
 impl<'a> MiniJsonParser<'a> {
     const MAX_DEPTH: usize = 16;
+    const MAX_OBJECT_ENTRIES: usize = 64;
+    const MAX_ARRAY_ITEMS: usize = 64;
+    const MAX_NODES: usize = 256;
 
     const fn new(src: &'a str) -> Self {
         Self {
             bytes: src.as_bytes(),
             pos: 0,
+            node_count: 0,
         }
     }
 
@@ -872,6 +877,12 @@ impl<'a> MiniJsonParser<'a> {
         if depth > Self::MAX_DEPTH {
             return Err(CustomThemeImportError::InvalidJson(
                 "JSON nesting depth limit exceeded".into(),
+            ));
+        }
+        self.node_count = self.node_count.saturating_add(1);
+        if self.node_count > Self::MAX_NODES {
+            return Err(CustomThemeImportError::InvalidJson(
+                "JSON node count limit exceeded".into(),
             ));
         }
         self.skip_ws();
@@ -931,6 +942,11 @@ impl<'a> MiniJsonParser<'a> {
                 ));
             }
             let value = self.parse_value(depth)?;
+            if entries.len() >= Self::MAX_OBJECT_ENTRIES {
+                return Err(CustomThemeImportError::InvalidJson(
+                    "JSON object entry limit exceeded".into(),
+                ));
+            }
             entries.push((key, value));
             self.skip_ws();
             match self.next_byte()? {
@@ -953,8 +969,15 @@ impl<'a> MiniJsonParser<'a> {
             self.pos += 1;
             return Ok(JsonValue::Array);
         }
+        let mut item_count = 0usize;
         loop {
+            if item_count >= Self::MAX_ARRAY_ITEMS {
+                return Err(CustomThemeImportError::InvalidJson(
+                    "JSON array item limit exceeded".into(),
+                ));
+            }
             let _ = self.parse_value(depth)?;
+            item_count += 1;
             self.skip_ws();
             match self.next_byte()? {
                 b',' => {}
@@ -1593,6 +1616,47 @@ mod tests {
             import_custom_theme_json(&bad_color),
             Err(CustomThemeImportError::InvalidColor { field: "accent" })
         );
+    }
+
+    #[test]
+    fn custom_theme_json_rejects_excessive_entries_array_items_and_nodes() {
+        let too_many_keys = format!(
+            "{{{}}}",
+            (0..65)
+                .map(|i| format!("\"k{i}\":0"))
+                .collect::<Vec<_>>()
+                .join(",")
+        );
+        assert!(matches!(
+            import_custom_theme_json(&too_many_keys),
+            Err(CustomThemeImportError::InvalidJson(_))
+        ));
+
+        let too_many_items = format!(
+            "{{\"schema_version\":1,\"a\":[{}]}}",
+            std::iter::repeat_n("0", 65).collect::<Vec<_>>().join(",")
+        );
+        assert!(matches!(
+            import_custom_theme_json(&too_many_items),
+            Err(CustomThemeImportError::InvalidJson(_))
+        ));
+
+        // 10 objects each containing 30 entries -> 300+ total nodes, each object <= 64 entries.
+        let inner = (0..30)
+            .map(|i| format!("\"f{i}\":0"))
+            .collect::<Vec<_>>()
+            .join(",");
+        let too_many_nodes = format!(
+            "{{{}}}",
+            (0..10)
+                .map(|i| format!("\"o{i}\":{{{inner}}}"))
+                .collect::<Vec<_>>()
+                .join(",")
+        );
+        assert!(matches!(
+            import_custom_theme_json(&too_many_nodes),
+            Err(CustomThemeImportError::InvalidJson(_))
+        ));
     }
 
     #[test]

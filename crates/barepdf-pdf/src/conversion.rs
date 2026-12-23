@@ -68,6 +68,7 @@ impl JobPassword {
         self.0.is_empty()
     }
 
+    #[cfg(test)]
     #[must_use]
     pub fn bytes_for_test(&self) -> &[u8] {
         self.0.bytes_for_test()

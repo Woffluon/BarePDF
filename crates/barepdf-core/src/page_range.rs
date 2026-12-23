@@ -23,6 +23,9 @@ pub enum PageRangeError {
     CannotDeleteAllPages,
 }
 
+const MAX_PAGE_RANGE_INPUT_BYTES: usize = 64 * 1024;
+const MAX_PAGE_RANGE_SEGMENTS: usize = crate::limits::MAX_DOCUMENT_PAGES as usize;
+
 pub struct PageRangeSelection;
 
 impl PageRangeSelection {
@@ -30,18 +33,32 @@ impl PageRangeSelection {
     ///
     /// # Errors
     ///
-    /// Returns [`PageRangeError`] if the input is empty, contains invalid range syntax, references
-    /// page 0, specifies a descending range (`start > end`), or requests a page exceeding `total_pages`.
+    /// Returns [`PageRangeError`] if the input is empty, exceeds input/segment bounds, contains
+    /// invalid range syntax, references page 0, specifies a descending range (`start > end`), or
+    /// requests a page exceeding `total_pages`.
     pub fn parse(input: &str, total_pages: PageCount) -> Result<Vec<PageIndex>, PageRangeError> {
         let trimmed = input.trim();
         if trimmed.is_empty() {
             return Err(PageRangeError::EmptyInput);
         }
+        if trimmed.len() > MAX_PAGE_RANGE_INPUT_BYTES {
+            return Err(PageRangeError::InvalidSyntax(
+                "Page range input exceeds maximum length".to_string(),
+            ));
+        }
 
         let max_pages = total_pages.get();
-        let mut page_indices = Vec::new();
+        let effective_max = max_pages.min(crate::limits::MAX_DOCUMENT_PAGES);
+        let mut ranges: Vec<(u32, u32)> = Vec::new();
+        let mut segment_count = 0usize;
 
         for segment in trimmed.split(',') {
+            segment_count += 1;
+            if segment_count > MAX_PAGE_RANGE_SEGMENTS {
+                return Err(PageRangeError::InvalidSyntax(
+                    "Too many page range segments".to_string(),
+                ));
+            }
             let seg = segment.trim();
             if seg.is_empty() {
                 return Err(PageRangeError::InvalidSyntax(
@@ -49,7 +66,7 @@ impl PageRangeSelection {
                 ));
             }
 
-            if let Some((start_raw, end_raw)) = seg.split_once('-') {
+            let (start, end) = if let Some((start_raw, end_raw)) = seg.split_once('-') {
                 if end_raw.contains('-') {
                     return Err(PageRangeError::InvalidSyntax(seg.to_string()));
                 }
@@ -67,29 +84,54 @@ impl PageRangeSelection {
                     return Err(PageRangeError::InvalidRangeOrder { start, end });
                 }
 
-                for page_num in start..=end {
-                    let page = PageIndex::try_from_raw(page_num - 1).map_err(|_| {
-                        PageRangeError::PageOutOfRange {
-                            requested: page_num,
-                            max_pages: max_pages.min(crate::limits::MAX_DOCUMENT_PAGES),
-                        }
-                    })?;
-                    page_indices.push(page);
-                }
+                (start, end)
             } else {
                 let page_num = parse_page_number(seg, max_pages)?;
-                let page = PageIndex::try_from_raw(page_num - 1).map_err(|_| {
+                (page_num, page_num)
+            };
+
+            if start > effective_max {
+                return Err(PageRangeError::PageOutOfRange {
+                    requested: start,
+                    max_pages: effective_max,
+                });
+            }
+            if end > effective_max {
+                return Err(PageRangeError::PageOutOfRange {
+                    requested: effective_max.saturating_add(1),
+                    max_pages: effective_max,
+                });
+            }
+
+            ranges.push((start - 1, end - 1));
+        }
+
+        ranges.sort_unstable();
+        let mut merged: Vec<(u32, u32)> = Vec::with_capacity(ranges.len());
+        for (start, end) in ranges {
+            if let Some(last) = merged.last_mut() {
+                if start <= last.1.saturating_add(1) {
+                    last.1 = last.1.max(end);
+                    continue;
+                }
+            }
+            merged.push((start, end));
+        }
+
+        let unique_count: usize = merged.iter().map(|&(s, e)| (e - s) as usize + 1).sum();
+        let mut page_indices = Vec::with_capacity(unique_count);
+        for (start, end) in merged {
+            for raw_idx in start..=end {
+                let page = PageIndex::try_from_raw(raw_idx).map_err(|_| {
                     PageRangeError::PageOutOfRange {
-                        requested: page_num,
-                        max_pages: max_pages.min(crate::limits::MAX_DOCUMENT_PAGES),
+                        requested: raw_idx.saturating_add(1),
+                        max_pages: effective_max,
                     }
                 })?;
                 page_indices.push(page);
             }
         }
 
-        page_indices.sort_unstable();
-        page_indices.dedup();
         Ok(page_indices)
     }
 }
@@ -470,6 +512,38 @@ mod tests {
                 requested: 10001,
                 ..
             })
+        ));
+    }
+
+    #[test]
+    fn page_range_deduplicates_repeated_large_ranges_without_unbounded_growth() {
+        let total = count(crate::limits::MAX_DOCUMENT_PAGES);
+        let repeated = std::iter::repeat_n("1-10000", 500)
+            .collect::<Vec<_>>()
+            .join(",");
+        let parsed = PageRangeSelection::parse(&repeated, total).expect("valid repeated range");
+        assert_eq!(parsed.len(), crate::limits::MAX_DOCUMENT_PAGES as usize);
+        assert_eq!(parsed.first().copied(), Some(idx(0)));
+        assert_eq!(
+            parsed.last().copied(),
+            Some(idx(crate::limits::MAX_DOCUMENT_PAGES - 1))
+        );
+
+        let oversized_input = std::iter::repeat_n("1-10000", 10_000)
+            .collect::<Vec<_>>()
+            .join(",");
+        assert!(matches!(
+            PageRangeSelection::parse(&oversized_input, total),
+            Err(PageRangeError::InvalidSyntax(_))
+        ));
+
+        let too_many_segments = std::iter::repeat_n("1", MAX_PAGE_RANGE_SEGMENTS + 1)
+            .collect::<Vec<_>>()
+            .join(",");
+        assert!(too_many_segments.len() <= MAX_PAGE_RANGE_INPUT_BYTES);
+        assert!(matches!(
+            PageRangeSelection::parse(&too_many_segments, total),
+            Err(PageRangeError::InvalidSyntax(_))
         ));
     }
 }

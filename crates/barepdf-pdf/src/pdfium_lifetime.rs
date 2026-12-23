@@ -1,7 +1,7 @@
 use barepdf_core::PdfError;
 use pdfium_render::prelude::Pdfium;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Condvar, Mutex, MutexGuard, OnceLock};
 
 static PDFIUM: OnceLock<Pdfium> = OnceLock::new();
@@ -21,6 +21,7 @@ pub enum FfiPriority {
 pub struct PriorityFfiGate {
     state: Mutex<bool>,
     interactive_waiters: AtomicUsize,
+    poisoned: AtomicBool,
     cvar: Condvar,
 }
 
@@ -36,6 +37,7 @@ impl PriorityFfiGate {
         Self {
             state: Mutex::new(false),
             interactive_waiters: AtomicUsize::new(0),
+            poisoned: AtomicBool::new(false),
             cvar: Condvar::new(),
         }
     }
@@ -47,17 +49,17 @@ impl PriorityFfiGate {
         match priority {
             FfiPriority::Interactive => {
                 self.interactive_waiters.fetch_add(1, Ordering::AcqRel);
-                let mut held = lock_unpoison(&self.state);
+                let mut held = self.lock_state();
                 while *held {
-                    held = wait_unpoison(&self.cvar, held);
+                    held = self.wait_state(held);
                 }
                 *held = true;
                 self.interactive_waiters.fetch_sub(1, Ordering::AcqRel);
             }
             FfiPriority::Background => {
-                let mut held = lock_unpoison(&self.state);
+                let mut held = self.lock_state();
                 while *held || self.interactive_waiters.load(Ordering::Acquire) > 0 {
-                    held = wait_unpoison(&self.cvar, held);
+                    held = self.wait_state(held);
                 }
                 *held = true;
             }
@@ -77,6 +79,35 @@ impl PriorityFfiGate {
     pub fn has_interactive_waiters(&self) -> bool {
         self.interactive_waiters.load(Ordering::Acquire) > 0
     }
+
+    /// Returns `true` if a thread panicked while holding this gate or poisoned its internal state.
+    #[must_use]
+    pub fn is_poisoned(&self) -> bool {
+        self.poisoned.load(Ordering::Acquire)
+    }
+
+    fn mark_poisoned(&self, reason: &'static str) {
+        if !self.poisoned.swap(true, Ordering::AcqRel) {
+            tracing::error!(
+                reason,
+                "PDFium FFI gate poisoned; underlying PDFium state may be inconsistent"
+            );
+        }
+    }
+
+    fn lock_state(&self) -> MutexGuard<'_, bool> {
+        self.state.lock().unwrap_or_else(|poisoned| {
+            self.mark_poisoned("FFI gate state mutex poisoned on lock");
+            poisoned.into_inner()
+        })
+    }
+
+    fn wait_state<'a>(&self, guard: MutexGuard<'a, bool>) -> MutexGuard<'a, bool> {
+        self.cvar.wait(guard).unwrap_or_else(|poisoned| {
+            self.mark_poisoned("FFI gate state mutex poisoned on wait");
+            poisoned.into_inner()
+        })
+    }
 }
 
 impl Default for PriorityFfiGate {
@@ -87,21 +118,14 @@ impl Default for PriorityFfiGate {
 
 impl Drop for PriorityFfiGuard<'_> {
     fn drop(&mut self) {
-        let mut held = lock_unpoison(&self.gate.state);
+        if std::thread::panicking() {
+            self.gate
+                .mark_poisoned("thread panicked while holding PDFium FFI guard");
+        }
+        let mut held = self.gate.lock_state();
         *held = false;
         self.gate.cvar.notify_all();
     }
-}
-
-fn lock_unpoison<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-}
-
-fn wait_unpoison<'a, T>(cvar: &Condvar, guard: MutexGuard<'a, T>) -> MutexGuard<'a, T> {
-    cvar.wait(guard)
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 /// Yields the FFI gate between pages when a background operation detects a waiting interactive task.
@@ -137,6 +161,25 @@ pub fn pdfium_ffi_lock() -> PriorityFfiGuard<'static> {
     acquire_pdfium_ffi(FfiPriority::Background)
 }
 
+fn is_safe_regular_library_file(path: &Path) -> bool {
+    let Ok(meta) = std::fs::symlink_metadata(path) else {
+        return false;
+    };
+    let file_type = meta.file_type();
+    if !file_type.is_file() || file_type.is_symlink() {
+        return false;
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0000_0400;
+        if (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0 {
+            return false;
+        }
+    }
+    true
+}
+
 #[doc(hidden)]
 pub fn resolve_pdfium_library_path_with_policy(
     exe: &Path,
@@ -147,7 +190,7 @@ pub fn resolve_pdfium_library_path_with_policy(
     let sibling = exe
         .parent()
         .map(|directory| directory.join(dll_name))
-        .filter(|path| path.exists());
+        .filter(|path| is_safe_regular_library_file(path));
 
     if sibling.is_some() {
         return sibling;
@@ -159,13 +202,13 @@ pub fn resolve_pdfium_library_path_with_policy(
             .parent()
             .and_then(|d| d.parent())
             .map(|d| d.join("lib").join(dll_name))
-            .filter(|path| path.exists());
+            .filter(|path| is_safe_regular_library_file(path));
         if appimage_lib.is_some() {
             return appimage_lib;
         }
 
         let system_path = PathBuf::from("/usr/lib/barepdf").join(dll_name);
-        if system_path.exists() {
+        if is_safe_regular_library_file(&system_path) {
             return Some(system_path);
         }
     }
@@ -180,14 +223,14 @@ pub fn resolve_pdfium_library_path_with_policy(
             .skip(1)
             .take(6)
             .map(|directory| directory.join(dll_name))
-            .find(|path| path.exists())
+            .find(|path| is_safe_regular_library_file(path))
             .or_else(|| {
                 let target_release = PathBuf::from("target/release").join(dll_name);
-                target_release.exists().then_some(target_release)
+                is_safe_regular_library_file(&target_release).then_some(target_release)
             })
             .or_else(|| {
                 let target_debug = PathBuf::from("target/debug").join(dll_name);
-                target_debug.exists().then_some(target_debug)
+                is_safe_regular_library_file(&target_debug).then_some(target_debug)
             })
     }
 
@@ -214,7 +257,7 @@ pub(crate) fn process_pdfium() -> Result<&'static Pdfium, PdfError> {
 
     let _guard = PDFIUM_INIT
         .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
+        .map_err(|_| PdfError::PlatformError("PDFium initialization lock poisoned".into()))?;
     if let Some(pdfium) = PDFIUM.get() {
         return Ok(pdfium);
     }
@@ -223,14 +266,22 @@ pub(crate) fn process_pdfium() -> Result<&'static Pdfium, PdfError> {
         PdfError::PlatformError(format!("Cannot locate application executable: {error}"))
     })?;
     let dll_name = Pdfium::pdfium_platform_library_name();
-    let library_path = resolve_pdfium_library_path(&exe, &dll_name)
-        .ok_or_else(|| {
-            PdfError::PlatformError("Cannot locate sibling PDFium library: file not found".into())
-        })?
-        .canonicalize()
-        .map_err(|error| {
-            PdfError::PlatformError(format!("Cannot locate sibling PDFium library: {error}"))
-        })?;
+    let candidate = resolve_pdfium_library_path(&exe, &dll_name).ok_or_else(|| {
+        PdfError::PlatformError("Cannot locate sibling PDFium library: file not found".into())
+    })?;
+    if !is_safe_regular_library_file(&candidate) {
+        return Err(PdfError::PlatformError(
+            "Sibling PDFium library must be a regular non-symlink file".into(),
+        ));
+    }
+    let library_path = candidate.canonicalize().map_err(|error| {
+        PdfError::PlatformError(format!("Cannot locate sibling PDFium library: {error}"))
+    })?;
+    if !library_path.is_absolute() {
+        return Err(PdfError::PlatformError(
+            "Resolved PDFium library path must be absolute".into(),
+        ));
+    }
     let bindings = Pdfium::bind_to_library(library_path).map_err(|error| {
         PdfError::PlatformError(format!("Failed to bind PDFium library: {error}"))
     })?;
@@ -332,5 +383,54 @@ mod tests {
                 Some(system_candidate)
             );
         }
+    }
+
+    #[test]
+    fn resolve_pdfium_library_path_with_policy_rejects_directories_and_symlinks() {
+        let temp = tempdir().expect("create temp dir");
+        let bin_dir = temp.path().join("bin");
+        fs::create_dir_all(&bin_dir).expect("create bin dir");
+        let fake_exe = bin_dir.join("barepdf.exe");
+        fs::write(&fake_exe, b"").expect("write fake exe");
+
+        let dll_dir = bin_dir.join("pdfium.dll");
+        fs::create_dir_all(&dll_dir).expect("create directory named pdfium.dll");
+        assert_eq!(
+            resolve_pdfium_library_path_with_policy(&fake_exe, "pdfium.dll", false),
+            None
+        );
+        fs::remove_dir_all(&dll_dir).expect("remove dir");
+
+        let target = temp.path().join("real_pdfium.dll");
+        fs::write(&target, b"real").expect("write target");
+        let link_path = bin_dir.join("pdfium.dll");
+
+        #[cfg(unix)]
+        let created_link = std::os::unix::fs::symlink(&target, &link_path).is_ok();
+        #[cfg(windows)]
+        let created_link = std::os::windows::fs::symlink_file(&target, &link_path).is_ok();
+
+        if created_link {
+            assert!(!is_safe_regular_library_file(&link_path));
+            assert_eq!(
+                resolve_pdfium_library_path_with_policy(&fake_exe, "pdfium.dll", false),
+                None
+            );
+        }
+    }
+
+    #[test]
+    fn priority_ffi_gate_records_poison_flag_on_guard_panic() {
+        let gate = std::sync::Arc::new(PriorityFfiGate::new());
+        assert!(!gate.is_poisoned());
+        let g = std::sync::Arc::clone(&gate);
+        let handle = std::thread::spawn(move || {
+            let _guard = g.acquire(FfiPriority::Background);
+            panic!("simulated panic holding gate");
+        });
+        assert!(handle.join().is_err());
+        assert!(gate.is_poisoned());
+        // Recovery remains non-breaking while exposing poisoned state.
+        let _guard = gate.acquire(FfiPriority::Interactive);
     }
 }
