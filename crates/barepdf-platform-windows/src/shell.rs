@@ -13,9 +13,18 @@ pub fn open_url(url: &str) -> Result<(), PlatformError> {
 }
 
 pub fn trigger_virtual_keyboard() {
-    let _ = std::process::Command::new("cmd")
-        .args(["/c", "start", "tabtip.exe"])
-        .spawn();
+    if let Some(tabtip) = resolve_tabtip_path(std::env::var_os("CommonProgramFiles").as_deref()) {
+        let _ = std::process::Command::new(tabtip).spawn();
+    }
+}
+
+fn resolve_tabtip_path(common_files: Option<&std::ffi::OsStr>) -> Option<std::path::PathBuf> {
+    let base = std::path::Path::new(common_files?);
+    if !base.is_absolute() {
+        return None;
+    }
+    let path = base.join("Microsoft Shared").join("ink").join("TabTip.exe");
+    path.is_file().then_some(path)
 }
 
 #[cfg(test)]
@@ -104,5 +113,21 @@ mod tests {
                 "Expected InvalidData for {case:?}, got {res:?}"
             );
         }
+    }
+
+    #[test]
+    fn test_resolve_tabtip_path_requires_absolute_existing_file() {
+        assert!(resolve_tabtip_path(None).is_none());
+        assert!(resolve_tabtip_path(Some(std::ffi::OsStr::new("relative\\dir"))).is_none());
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        assert!(resolve_tabtip_path(Some(dir.path().as_os_str())).is_none());
+
+        let ink_dir = dir.path().join("Microsoft Shared").join("ink");
+        std::fs::create_dir_all(&ink_dir).expect("create ink dir");
+        let exe = ink_dir.join("TabTip.exe");
+        std::fs::write(&exe, b"stub").expect("write stub exe");
+
+        assert_eq!(resolve_tabtip_path(Some(dir.path().as_os_str())), Some(exe));
     }
 }

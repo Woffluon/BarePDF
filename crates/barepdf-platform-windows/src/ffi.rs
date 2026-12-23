@@ -19,8 +19,8 @@ use windows_sys::Win32::UI::Shell::{
     DragAcceptFiles, DragFinish, DragQueryFileW, ShellExecuteW, HDROP,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CallWindowProcW, DefWindowProcW, SetWindowLongPtrW, GWLP_WNDPROC, SW_SHOWNORMAL, WM_DROPFILES,
-    WM_NCDESTROY, WNDPROC,
+    CallWindowProcW, DefWindowProcW, GetWindowLongPtrW, SetWindowLongPtrW, GWLP_WNDPROC,
+    SW_SHOWNORMAL, WM_DROPFILES, WM_NCDESTROY, WNDPROC,
 };
 
 mod printing;
@@ -39,14 +39,38 @@ static DROP_TARGETS: OnceLock<Mutex<HashMap<usize, DropTarget>>> = OnceLock::new
 const MAX_DROP_FILES: u32 = 64;
 const MAX_DROP_PATH_UNITS: usize = 32_768;
 
-struct OwnedDropHandle(HDROP);
+struct HdropGuard<F: FnOnce(HDROP)> {
+    handle: HDROP,
+    finish: Option<F>,
+}
 
-impl Drop for OwnedDropHandle {
-    fn drop(&mut self) {
-        // SAFETY: WM_DROPFILES transferred this non-null HDROP to the window procedure on its
-        // dispatch thread. This owner calls DragFinish exactly once and never uses it afterward.
-        unsafe { DragFinish(self.0) };
+impl<F: FnOnce(HDROP)> HdropGuard<F> {
+    const fn new(handle: HDROP, finish: F) -> Self {
+        Self {
+            handle,
+            finish: Some(finish),
+        }
     }
+
+    const fn as_raw(&self) -> HDROP {
+        self.handle
+    }
+}
+
+impl<F: FnOnce(HDROP)> Drop for HdropGuard<F> {
+    fn drop(&mut self) {
+        if !self.handle.is_null() {
+            if let Some(finish) = self.finish.take() {
+                finish(self.handle);
+            }
+        }
+    }
+}
+
+fn finish_hdrop(hdrop: HDROP) {
+    // SAFETY: WM_DROPFILES transferred this non-null HDROP to the window procedure on its
+    // dispatch thread. HdropGuard calls finish_hdrop at most once and never uses it afterward.
+    unsafe { DragFinish(hdrop) };
 }
 
 pub(crate) fn executable_file_version_words(path: &Path) -> Result<(u32, u32), PlatformError> {
@@ -189,38 +213,60 @@ unsafe fn register_file_drop(hwnd: HWND) -> Option<Receiver<Vec<PathBuf>>> {
         return None;
     }
     let hwnd_key = hwnd as usize;
+    let drop_proc_addr = drop_window_proc as *const () as isize;
     let targets = DROP_TARGETS.get_or_init(|| Mutex::new(HashMap::new()));
 
     // Double registration guard: reject if HWND is already registered.
-    // Release the mutex immediately so SetWindowLongPtrW does not self-deadlock if
-    // Windows synchronously dispatches messages to drop_window_proc on this thread.
-    {
-        let guard = targets.lock().ok()?;
+    // Pre-insert the expected previous procedure before calling SetWindowLongPtrW, then release
+    // the mutex so synchronous messages dispatched during subclass installation both forward to
+    // the real previous procedure and do not self-deadlock.
+    let (sender, receiver) = mpsc::sync_channel(8);
+    let expected_previous_proc = {
+        let mut guard = targets.lock().ok()?;
         if guard.contains_key(&hwnd_key) {
             return None;
         }
-    }
+        // SAFETY: Caller supplies a live owner-thread HWND. GetWindowLongPtrW only reads the
+        // window's current procedure pointer without dispatching messages.
+        let current_proc = unsafe { GetWindowLongPtrW(hwnd, GWLP_WNDPROC) };
+        if current_proc == 0 || current_proc == drop_proc_addr {
+            return None;
+        }
+        guard.insert(
+            hwnd_key,
+            DropTarget {
+                sender,
+                previous_window_proc: current_proc,
+                processing: false,
+            },
+        );
+        current_proc
+    };
 
-    let (sender, receiver) = mpsc::sync_channel(8);
     // SAFETY: Caller supplies a live owner-thread HWND. Callback uses the system ABI and remains
     // linked for the process lifetime. Stored previous procedure is restored if registration fails
     // and otherwise forwarded until WM_NCDESTROY removes registry state.
-    let previous_window_proc =
-        unsafe { SetWindowLongPtrW(hwnd, GWLP_WNDPROC, drop_window_proc as *const () as isize) };
-    if previous_window_proc == 0 || previous_window_proc == drop_window_proc as *const () as isize {
+    let previous_window_proc = unsafe { SetWindowLongPtrW(hwnd, GWLP_WNDPROC, drop_proc_addr) };
+    if previous_window_proc == 0 || previous_window_proc == drop_proc_addr {
+        let _ = take_previous_window_proc(hwnd);
         return None;
     }
 
-    let mut guard = targets.lock().ok()?;
-    guard.insert(
-        hwnd_key,
-        DropTarget {
-            sender,
-            previous_window_proc,
-            processing: false,
-        },
-    );
-    drop(guard);
+    if previous_window_proc != expected_previous_proc {
+        let Ok(mut guard) = targets.lock() else {
+            // SAFETY: Restoring the original procedure on the owner thread after registry failure.
+            unsafe { SetWindowLongPtrW(hwnd, GWLP_WNDPROC, previous_window_proc) };
+            return None;
+        };
+        if let Some(target) = guard.get_mut(&hwnd_key) {
+            target.previous_window_proc = previous_window_proc;
+        } else {
+            drop(guard);
+            // SAFETY: Registry entry disappeared unexpectedly; restore the original procedure.
+            unsafe { SetWindowLongPtrW(hwnd, GWLP_WNDPROC, previous_window_proc) };
+            return None;
+        }
+    }
 
     // SAFETY: Caller guarantees the HWND remains live and this runs on its owner thread. Passing
     // TRUE only changes shell drop acceptance; no borrowed pointer escapes.
@@ -269,6 +315,17 @@ unsafe fn drop_window_proc_impl(
 }
 
 fn handle_drop_message_guarded(hwnd: HWND, wparam: WPARAM) {
+    handle_drop_message_guarded_with(hwnd, wparam, finish_hdrop, |target_hwnd, drop_handle| {
+        handle_drop_message(target_hwnd, WM_DROPFILES, drop_handle)
+    });
+}
+
+fn handle_drop_message_guarded_with<F, H>(hwnd: HWND, wparam: WPARAM, finish: F, handler: H)
+where
+    F: FnOnce(HDROP),
+    H: FnOnce(HWND, HDROP) -> Result<(), ()>,
+{
+    let drop_guard = HdropGuard::new(wparam as HDROP, finish);
     let hwnd_key = hwnd as usize;
     // Reentrancy guard: prevent concurrent or reentrant drop processing on the same HWND
     {
@@ -296,18 +353,17 @@ fn handle_drop_message_guarded(hwnd: HWND, wparam: WPARAM) {
     }
     let _guard = ReentrancyGuard(hwnd_key);
 
-    let _ = handle_drop_message(hwnd, WM_DROPFILES, wparam);
+    let _ = handler(hwnd, drop_guard.as_raw());
 }
 
-fn handle_drop_message(hwnd: HWND, message: u32, wparam: WPARAM) -> Result<(), ()> {
+fn handle_drop_message(hwnd: HWND, message: u32, drop_handle: HDROP) -> Result<(), ()> {
     if message != WM_DROPFILES {
         return Err(());
     }
 
-    let drop_handle = OwnedDropHandle(wparam as HDROP);
-    // SAFETY: For WM_DROPFILES, Windows supplies a live HDROP owned by this callback. Null output
-    // buffer with size zero requests only item count and writes through no pointer.
-    let count = unsafe { DragQueryFileW(drop_handle.0, u32::MAX, std::ptr::null_mut(), 0) };
+    // SAFETY: For WM_DROPFILES, Windows supplies a live HDROP owned by the caller's HdropGuard.
+    // Null output buffer with size zero requests only item count and writes through no pointer.
+    let count = unsafe { DragQueryFileW(drop_handle, u32::MAX, std::ptr::null_mut(), 0) };
     if count > MAX_DROP_FILES {
         return Err(());
     }
@@ -317,7 +373,7 @@ fn handle_drop_message(hwnd: HWND, message: u32, wparam: WPARAM) -> Result<(), (
     for index in 0..count {
         // SAFETY: `index` is below count reported for this still-live HDROP. Null output buffer and
         // zero size request length only; no pointer is written and callback thread is unchanged.
-        let length = unsafe { DragQueryFileW(drop_handle.0, index, std::ptr::null_mut(), 0) };
+        let length = unsafe { DragQueryFileW(drop_handle, index, std::ptr::null_mut(), 0) };
         let length = usize::try_from(length).map_err(|_| ())?;
         let buffer_len = length
             .checked_add(1)
@@ -330,7 +386,7 @@ fn handle_drop_message(hwnd: HWND, message: u32, wparam: WPARAM) -> Result<(), (
         // SAFETY: `buffer` is live and writable for exactly `buffer_len_u32` UTF-16 units. `index`
         // belongs to this live HDROP; no alias accesses the buffer during the owner-thread call.
         let copied =
-            unsafe { DragQueryFileW(drop_handle.0, index, buffer.as_mut_ptr(), buffer_len_u32) };
+            unsafe { DragQueryFileW(drop_handle, index, buffer.as_mut_ptr(), buffer_len_u32) };
         if usize::try_from(copied).map_err(|_| ())? != length {
             return Err(());
         }
@@ -554,5 +610,94 @@ mod tests {
         let bad_sig_res =
             unsafe { super::read_fixed_file_info(bad_ptr, size_of::<VS_FIXEDFILEINFO>()) };
         assert!(bad_sig_res.is_err());
+    }
+
+    #[test]
+    fn hdrop_guard_finishes_on_missing_reentrant_and_normal_paths() {
+        use std::cell::Cell;
+
+        const TEST_HWND: usize = 0x7777;
+        const FAKE_HDROP: usize = 0x1234;
+
+        // 1. Missing target path still calls finish exactly once.
+        let finished = Cell::new(0usize);
+        let handled = Cell::new(false);
+        super::handle_drop_message_guarded_with(
+            TEST_HWND as _,
+            FAKE_HDROP,
+            |_| finished.set(finished.get() + 1),
+            |_, _| {
+                handled.set(true);
+                Ok(())
+            },
+        );
+        assert_eq!(finished.get(), 1);
+        assert!(!handled.get());
+
+        // 2. Reentrant (`processing == true`) path still calls finish exactly once.
+        let (sender, _receiver) = mpsc::sync_channel(1);
+        let targets = DROP_TARGETS.get_or_init(Default::default);
+        targets.lock().unwrap().insert(
+            TEST_HWND,
+            DropTarget {
+                sender,
+                previous_window_proc: 123,
+                processing: true,
+            },
+        );
+        let finished = Cell::new(0usize);
+        let handled = Cell::new(false);
+        super::handle_drop_message_guarded_with(
+            TEST_HWND as _,
+            FAKE_HDROP,
+            |_| finished.set(finished.get() + 1),
+            |_, _| {
+                handled.set(true);
+                Ok(())
+            },
+        );
+        assert_eq!(finished.get(), 1);
+        assert!(!handled.get());
+
+        // 3. Normal path runs handler and finishes exactly once, clearing `processing`.
+        targets
+            .lock()
+            .unwrap()
+            .get_mut(&TEST_HWND)
+            .expect("entry present")
+            .processing = false;
+        let finished = Cell::new(0usize);
+        let handled = Cell::new(false);
+        super::handle_drop_message_guarded_with(
+            TEST_HWND as _,
+            FAKE_HDROP,
+            |_| finished.set(finished.get() + 1),
+            |_, _| {
+                handled.set(true);
+                Ok(())
+            },
+        );
+        assert_eq!(finished.get(), 1);
+        assert!(handled.get());
+        assert!(
+            !targets
+                .lock()
+                .unwrap()
+                .get(&TEST_HWND)
+                .expect("entry present")
+                .processing
+        );
+
+        // 4. Null HDROP never invokes finish.
+        let finished = Cell::new(0usize);
+        super::handle_drop_message_guarded_with(
+            TEST_HWND as _,
+            0,
+            |_| finished.set(finished.get() + 1),
+            |_, _| Ok(()),
+        );
+        assert_eq!(finished.get(), 0);
+
+        take_previous_window_proc(TEST_HWND as _);
     }
 }

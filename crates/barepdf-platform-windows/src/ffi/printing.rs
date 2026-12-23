@@ -23,6 +23,7 @@ const DMDUP_VERTICAL: i16 = 2;
 const DMDUP_HORIZONTAL: i16 = 3;
 const DM_IN_BUFFER: u32 = 8;
 const DM_OUT_BUFFER: u32 = 2;
+const MAX_DEVMODE_BYTES: usize = 4 * 1024 * 1024;
 
 pub(crate) struct DialogPrinter {
     pub(crate) device: PrinterDevice,
@@ -320,7 +321,15 @@ fn apply_duplex(dev_mode: HGLOBAL, duplex: PrintDuplex) {
 
 #[inline]
 pub(crate) fn is_valid_devmode_size(size: i32) -> bool {
-    size > 0 && (size as usize) >= std::mem::size_of::<DEVMODEW>()
+    usize::try_from(size)
+        .is_ok_and(|bytes| (std::mem::size_of::<DEVMODEW>()..=MAX_DEVMODE_BYTES).contains(&bytes))
+}
+
+fn alloc_devmode_buffer(u64_len: usize) -> Option<Vec<u64>> {
+    let mut buf = Vec::new();
+    buf.try_reserve_exact(u64_len).ok()?;
+    buf.resize(u64_len, 0u64);
+    Some(buf)
 }
 
 pub(crate) fn create_direct_printer_device(
@@ -329,6 +338,9 @@ pub(crate) fn create_direct_printer_device(
     duplex: PrintDuplex,
     copies: u16,
 ) -> Result<PrinterDevice, PrintError> {
+    if copies == 0 {
+        return Err(PrintError::InvalidCopies(copies));
+    }
     let copies_i16 = i16::try_from(copies).map_err(|_| PrintError::InvalidCopies(copies))?;
     if printer_name.trim().is_empty() {
         return Err(PrintError::Platform {
@@ -337,17 +349,13 @@ pub(crate) fn create_direct_printer_device(
         });
     }
 
-    let wide_name = wide_null(OsStr::new(printer_name));
+    let mut wide_name = wide_null(OsStr::new(printer_name));
     let mut hprinter: HANDLE = std::ptr::null_mut();
 
-    // SAFETY: OpenPrinterW initializes hprinter handle on success.
-    let opened = unsafe {
-        OpenPrinterW(
-            wide_name.as_ptr() as *mut u16,
-            &raw mut hprinter,
-            std::ptr::null(),
-        )
-    };
+    // SAFETY: `wide_name` is a live mutable NUL-terminated UTF-16 buffer for the duration of the
+    // call and `hprinter` is a valid out-pointer initialized on success.
+    let opened =
+        unsafe { OpenPrinterW(wide_name.as_mut_ptr(), &raw mut hprinter, std::ptr::null()) };
 
     let devmode_buf = if opened != 0 && !hprinter.is_null() {
         struct PrinterGuard(HANDLE);
@@ -362,12 +370,13 @@ pub(crate) fn create_direct_printer_device(
         let _guard = PrinterGuard(hprinter);
 
         // Query required DEVMODE buffer size
-        // SAFETY: Passing NULL for output DEVMODE returns required buffer size in bytes.
+        // SAFETY: `wide_name` is a live mutable NUL-terminated UTF-16 buffer. Passing NULL for
+        // output DEVMODE returns the required buffer size in bytes.
         let devmode_size = unsafe {
             DocumentPropertiesW(
                 std::ptr::null_mut(),
                 hprinter,
-                wide_name.as_ptr() as *mut u16,
+                wide_name.as_mut_ptr(),
                 std::ptr::null_mut(),
                 std::ptr::null_mut(),
                 0,
@@ -376,79 +385,84 @@ pub(crate) fn create_direct_printer_device(
 
         if is_valid_devmode_size(devmode_size) {
             let u64_len = (devmode_size as usize).div_ceil(std::mem::size_of::<u64>());
-            let mut in_buf = vec![0u64; u64_len];
+            if let Some(mut in_buf) = alloc_devmode_buffer(u64_len) {
+                // Retrieve current devmode
+                // SAFETY: `wide_name` is a live mutable NUL-terminated UTF-16 buffer and `in_buf`
+                // is allocated with at least `devmode_size` bytes and 8-byte aligned.
+                let get_res = unsafe {
+                    DocumentPropertiesW(
+                        std::ptr::null_mut(),
+                        hprinter,
+                        wide_name.as_mut_ptr(),
+                        in_buf.as_mut_ptr().cast(),
+                        std::ptr::null_mut(),
+                        DM_OUT_BUFFER,
+                    )
+                };
 
-            // Retrieve current devmode
-            // SAFETY: Buffer is allocated with `devmode_size` bytes and 8-byte aligned.
-            let get_res = unsafe {
-                DocumentPropertiesW(
-                    std::ptr::null_mut(),
-                    hprinter,
-                    wide_name.as_ptr() as *mut u16,
-                    in_buf.as_mut_ptr().cast(),
-                    std::ptr::null_mut(),
-                    DM_OUT_BUFFER,
-                )
-            };
-
-            if get_res >= 0 {
-                let devmode = in_buf.as_mut_ptr().cast::<DEVMODEW>();
-                if copies > 0 {
-                    // SAFETY: Pointer is within allocated devmode buffer.
+                if get_res >= 0 {
+                    let devmode = in_buf.as_mut_ptr().cast::<DEVMODEW>();
+                    // SAFETY: Pointer is within allocated devmode buffer (`copies > 0` validated above).
                     unsafe {
                         (*devmode).dmFields |= DM_COPIES;
                         (*devmode).Anonymous1.Anonymous1.dmCopies = copies_i16;
                     }
-                }
-                match orientation {
-                    PrintOrientation::Portrait => {
-                        if let Ok(portrait) = i16::try_from(DMORIENT_PORTRAIT) {
-                            // SAFETY: Pointer is within allocated devmode buffer.
-                            unsafe {
-                                (*devmode).dmFields |= DM_ORIENTATION;
-                                (*devmode).Anonymous1.Anonymous1.dmOrientation = portrait;
+                    match orientation {
+                        PrintOrientation::Portrait => {
+                            if let Ok(portrait) = i16::try_from(DMORIENT_PORTRAIT) {
+                                // SAFETY: Pointer is within allocated devmode buffer.
+                                unsafe {
+                                    (*devmode).dmFields |= DM_ORIENTATION;
+                                    (*devmode).Anonymous1.Anonymous1.dmOrientation = portrait;
+                                }
                             }
                         }
-                    }
-                    PrintOrientation::Landscape => {
-                        if let Ok(landscape) = i16::try_from(DMORIENT_LANDSCAPE) {
-                            // SAFETY: Pointer is within allocated devmode buffer.
-                            unsafe {
-                                (*devmode).dmFields |= DM_ORIENTATION;
-                                (*devmode).Anonymous1.Anonymous1.dmOrientation = landscape;
+                        PrintOrientation::Landscape => {
+                            if let Ok(landscape) = i16::try_from(DMORIENT_LANDSCAPE) {
+                                // SAFETY: Pointer is within allocated devmode buffer.
+                                unsafe {
+                                    (*devmode).dmFields |= DM_ORIENTATION;
+                                    (*devmode).Anonymous1.Anonymous1.dmOrientation = landscape;
+                                }
                             }
                         }
+                        PrintOrientation::Auto => {}
                     }
-                    PrintOrientation::Auto => {}
-                }
-                let duplex_val = match duplex {
-                    PrintDuplex::OneSided => DMDUP_SIMPLEX,
-                    PrintDuplex::TwoSidedLongEdge => DMDUP_VERTICAL,
-                    PrintDuplex::TwoSidedShortEdge => DMDUP_HORIZONTAL,
-                };
-                // SAFETY: Pointer is within allocated devmode buffer.
-                unsafe {
-                    (*devmode).dmFields |= DM_DUPLEX;
-                    (*devmode).dmDuplex = duplex_val;
-                }
+                    let duplex_val = match duplex {
+                        PrintDuplex::OneSided => DMDUP_SIMPLEX,
+                        PrintDuplex::TwoSidedLongEdge => DMDUP_VERTICAL,
+                        PrintDuplex::TwoSidedShortEdge => DMDUP_HORIZONTAL,
+                    };
+                    // SAFETY: Pointer is within allocated devmode buffer.
+                    unsafe {
+                        (*devmode).dmFields |= DM_DUPLEX;
+                        (*devmode).dmDuplex = duplex_val;
+                    }
 
-                // Merge and validate with driver (without displaying any dialog)
-                let mut out_buf = vec![0u64; u64_len];
-                // SAFETY: in_buf and out_buf are distinct non-overlapping 8-byte aligned buffers.
-                let merge_res = unsafe {
-                    DocumentPropertiesW(
-                        std::ptr::null_mut(),
-                        hprinter,
-                        wide_name.as_ptr() as *mut u16,
-                        out_buf.as_mut_ptr().cast(),
-                        in_buf.as_ptr().cast(),
-                        DM_IN_BUFFER | DM_OUT_BUFFER,
-                    )
-                };
-                if merge_res >= 0 {
-                    Some(out_buf)
+                    // Merge and validate with driver (without displaying any dialog)
+                    if let Some(mut out_buf) = alloc_devmode_buffer(u64_len) {
+                        // SAFETY: `wide_name` is a live mutable NUL-terminated UTF-16 buffer;
+                        // `in_buf` and `out_buf` are distinct non-overlapping 8-byte aligned buffers.
+                        let merge_res = unsafe {
+                            DocumentPropertiesW(
+                                std::ptr::null_mut(),
+                                hprinter,
+                                wide_name.as_mut_ptr(),
+                                out_buf.as_mut_ptr().cast(),
+                                in_buf.as_ptr().cast(),
+                                DM_IN_BUFFER | DM_OUT_BUFFER,
+                            )
+                        };
+                        if merge_res >= 0 {
+                            Some(out_buf)
+                        } else {
+                            Some(in_buf)
+                        }
+                    } else {
+                        Some(in_buf)
+                    }
                 } else {
-                    Some(in_buf)
+                    None
                 }
             } else {
                 None
@@ -794,8 +808,8 @@ mod tests {
     }
 
     #[test]
-    fn devmode_size_validation_enforces_minimum_struct_size() {
-        use super::is_valid_devmode_size;
+    fn devmode_size_validation_enforces_minimum_and_maximum_bounds() {
+        use super::{is_valid_devmode_size, MAX_DEVMODE_BYTES};
         use windows_sys::Win32::Graphics::Gdi::DEVMODEW;
 
         assert!(!is_valid_devmode_size(-1));
@@ -807,6 +821,9 @@ mod tests {
         assert!(is_valid_devmode_size(
             (std::mem::size_of::<DEVMODEW>() + 128) as i32
         ));
+        assert!(is_valid_devmode_size(MAX_DEVMODE_BYTES as i32));
+        assert!(!is_valid_devmode_size((MAX_DEVMODE_BYTES + 1) as i32));
+        assert!(!is_valid_devmode_size(i32::MAX));
     }
 
     #[test]
@@ -888,10 +905,18 @@ mod tests {
     }
 
     #[test]
-    fn create_direct_printer_device_rejects_copies_exceeding_i16_max() {
+    fn create_direct_printer_device_rejects_zero_and_oversized_copies() {
         use super::create_direct_printer_device;
         use crate::printing::PrintOrientation;
         use barepdf_platform::printing::{PrintDuplex, PrintError};
+
+        let zero_result = create_direct_printer_device(
+            "AnyPrinter",
+            PrintOrientation::Auto,
+            PrintDuplex::OneSided,
+            0,
+        );
+        assert!(matches!(zero_result, Err(PrintError::InvalidCopies(0))));
 
         let result = create_direct_printer_device(
             "AnyPrinter",

@@ -5,12 +5,13 @@ use barepdf_platform::PlatformError;
 use std::ffi::OsStr;
 use std::os::windows::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 use windows_sys::Win32::Foundation::{
-    CloseHandle, GetLastError, HANDLE, INVALID_HANDLE_VALUE, WAIT_TIMEOUT,
+    CloseHandle, GetLastError, HANDLE, INVALID_HANDLE_VALUE, WAIT_FAILED, WAIT_TIMEOUT,
 };
 use windows_sys::Win32::Storage::FileSystem::{
     FindCloseChangeNotification, FindFirstChangeNotificationW, FindNextChangeNotification,
@@ -157,6 +158,7 @@ fn wide_null(value: &OsStr) -> Vec<u16> {
 pub struct WindowsDocumentFileWatcher {
     watched_path: Arc<Mutex<Option<PathBuf>>>,
     debounce: Duration,
+    shutdown: Arc<AtomicBool>,
     stop_event: Mutex<Option<Arc<OwnedEventHandle>>>,
     thread_handle: Mutex<Option<JoinHandle<()>>>,
     notify_callback: Arc<dyn Fn(FileChangeEvent) + Send + Sync + 'static>,
@@ -218,6 +220,7 @@ impl WindowsDocumentFileWatcher {
         let watcher = Self {
             watched_path: Arc::new(Mutex::new(None)),
             debounce,
+            shutdown: Arc::new(AtomicBool::new(false)),
             stop_event: Mutex::new(None),
             thread_handle: Mutex::new(None),
             notify_callback: callback,
@@ -256,9 +259,11 @@ impl WindowsDocumentFileWatcher {
 
         let change_handle = OwnedChangeNotificationHandle::open(&dir_wide, notify_filter)?;
         let stop_event = Arc::new(OwnedEventHandle::new_manual_reset()?);
+        self.shutdown.store(false, Ordering::Release);
 
         let debounce = self.debounce;
         let thread_target = target_path.clone();
+        let thread_shutdown = Arc::clone(&self.shutdown);
         let thread_stop = Arc::clone(&stop_event);
         let thread_callback = Arc::clone(&self.notify_callback);
         let initial_snapshot = FileSnapshot::capture(&target_path);
@@ -268,6 +273,7 @@ impl WindowsDocumentFileWatcher {
             .spawn(move || {
                 run_watcher_loop(
                     thread_target,
+                    &thread_shutdown,
                     &thread_stop,
                     &change_handle,
                     debounce,
@@ -280,15 +286,18 @@ impl WindowsDocumentFileWatcher {
                 source,
             })?;
 
-        if let Ok(mut wp) = self.watched_path.lock() {
-            *wp = Some(target_path);
-        }
-        if let Ok(mut se) = self.stop_event.lock() {
-            *se = Some(stop_event);
-        }
-        if let Ok(mut th) = self.thread_handle.lock() {
-            *th = Some(handle);
-        }
+        *self
+            .watched_path
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(target_path);
+        *self
+            .stop_event
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(stop_event);
+        *self
+            .thread_handle
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(handle);
 
         Ok(())
     }
@@ -305,33 +314,42 @@ impl WindowsDocumentFileWatcher {
 
     /// Stops watching the current file.
     pub fn stop(&self) {
-        if let Ok(mut wp) = self.watched_path.lock() {
-            *wp = None;
-        }
+        self.shutdown.store(true, Ordering::Release);
+        *self
+            .watched_path
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = None;
 
         let stop_handle = self
             .stop_event
             .lock()
-            .ok()
-            .and_then(|mut guard| guard.take());
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
         let thread = self
             .thread_handle
             .lock()
-            .ok()
-            .and_then(|mut guard| guard.take());
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
 
-        if let Some(event) = stop_handle {
+        if let Some(event) = &stop_handle {
             event.signal();
-            if let Some(th) = thread {
-                let _ = th.join();
-            }
-            drop(event);
         }
+        if let Some(th) = thread {
+            let _ = th.join();
+        }
+        drop(stop_handle);
     }
+}
+
+fn debounce_wait_ms(remaining: Duration) -> u32 {
+    u32::try_from(remaining.as_millis())
+        .unwrap_or(u32::MAX - 1)
+        .clamp(1, u32::MAX - 1)
 }
 
 fn run_watcher_loop(
     target_path: PathBuf,
+    shutdown: &AtomicBool,
     stop_event: &OwnedEventHandle,
     change_handle: &OwnedChangeNotificationHandle,
     debounce_duration: Duration,
@@ -341,15 +359,28 @@ fn run_watcher_loop(
     let handles = [stop_event.as_raw(), change_handle.as_raw()];
 
     loop {
+        if shutdown.load(Ordering::Acquire) {
+            break;
+        }
+
         // SAFETY: `handles` contains 2 valid kernel handles. INFINITE wait sleeps with 0% CPU.
         let wait_res = unsafe { WaitForMultipleObjects(2, handles.as_ptr(), 0, INFINITE) };
 
-        if wait_res == WAIT_OBJECT_0 {
+        if wait_res == WAIT_OBJECT_0 || shutdown.load(Ordering::Acquire) {
             // stop_event signaled
             break;
         }
+        if wait_res == WAIT_FAILED {
+            // SAFETY: `GetLastError` has no preconditions and is read immediately upon failure.
+            let code = unsafe { GetLastError() };
+            tracing::warn!(error_code = code, "Windows file watcher wait failed");
+            break;
+        }
         if wait_res != WAIT_OBJECT_0 + 1 {
-            // Error, handle closed, or WAIT_FAILED
+            tracing::warn!(
+                wait_result = wait_res,
+                "Windows file watcher exited unexpectedly"
+            );
             break;
         }
 
@@ -364,13 +395,18 @@ fn run_watcher_loop(
         let mut stop_signaled = false;
 
         while Instant::now() < quiet_deadline && Instant::now() < max_debounce_deadline {
+            if shutdown.load(Ordering::Acquire) {
+                stop_signaled = true;
+                break;
+            }
+
             let remaining = quiet_deadline.saturating_duration_since(Instant::now());
-            let wait_ms = (remaining.as_millis() as u32).max(1);
+            let wait_ms = debounce_wait_ms(remaining);
 
             // SAFETY: `handles` contains 2 valid kernel handles.
             let debounce_res = unsafe { WaitForMultipleObjects(2, handles.as_ptr(), 0, wait_ms) };
 
-            if debounce_res == WAIT_OBJECT_0 {
+            if debounce_res == WAIT_OBJECT_0 || shutdown.load(Ordering::Acquire) {
                 stop_signaled = true;
                 break;
             } else if debounce_res == WAIT_OBJECT_0 + 1 {
@@ -380,13 +416,26 @@ fn run_watcher_loop(
             } else if debounce_res == WAIT_TIMEOUT {
                 // Quiet window elapsed without further changes
                 break;
+            } else if debounce_res == WAIT_FAILED {
+                // SAFETY: `GetLastError` has no preconditions and is read immediately upon failure.
+                let code = unsafe { GetLastError() };
+                tracing::warn!(
+                    error_code = code,
+                    "Windows file watcher debounce wait failed"
+                );
+                stop_signaled = true;
+                break;
             } else {
-                // WAIT_FAILED or error
+                tracing::warn!(
+                    wait_result = debounce_res,
+                    "Windows file watcher debounce exited unexpectedly"
+                );
+                stop_signaled = true;
                 break;
             }
         }
 
-        if stop_signaled {
+        if stop_signaled || shutdown.load(Ordering::Acquire) {
             break;
         }
 
@@ -394,6 +443,9 @@ fn run_watcher_loop(
         let mut current_snapshot = FileSnapshot::capture(&target_path);
         if current_snapshot.exists {
             for _ in 0..6 {
+                if shutdown.load(Ordering::Acquire) {
+                    return;
+                }
                 if std::fs::File::open(&target_path).is_ok() {
                     break;
                 }
@@ -633,5 +685,58 @@ mod tests {
         std::thread::sleep(Duration::from_millis(200));
 
         assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn debounce_wait_ms_never_truncates_or_returns_infinite() {
+        assert_eq!(debounce_wait_ms(Duration::ZERO), 1);
+        assert_eq!(debounce_wait_ms(Duration::from_millis(1)), 1);
+        assert_eq!(debounce_wait_ms(Duration::from_millis(250)), 250);
+        assert_eq!(
+            debounce_wait_ms(Duration::from_millis(u64::from(u32::MAX))),
+            u32::MAX - 1
+        );
+        assert_eq!(debounce_wait_ms(Duration::MAX), u32::MAX - 1);
+    }
+
+    #[test]
+    fn watcher_stop_joins_thread_when_mutexes_are_poisoned() {
+        let dir = tempdir().expect("tempdir");
+        let file_path = dir.path().join("poison_stop.pdf");
+        fs::write(&file_path, b"%PDF-1.4 initial").expect("write");
+
+        let (watcher, _rx) =
+            WindowsDocumentFileWatcher::with_debounce(&file_path, Duration::from_millis(50))
+                .expect("watcher");
+
+        std::thread::scope(|s| {
+            let _ = s
+                .spawn(|| {
+                    let _g = watcher.stop_event.lock().expect("lock stop_event");
+                    panic!("poison stop_event");
+                })
+                .join();
+            let _ = s
+                .spawn(|| {
+                    let _g = watcher.thread_handle.lock().expect("lock thread_handle");
+                    panic!("poison thread_handle");
+                })
+                .join();
+        });
+        assert!(watcher.stop_event.is_poisoned());
+        assert!(watcher.thread_handle.is_poisoned());
+
+        watcher.stop();
+        assert!(watcher.shutdown.load(Ordering::Acquire));
+        assert!(watcher
+            .stop_event
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .is_none());
+        assert!(watcher
+            .thread_handle
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .is_none());
     }
 }
