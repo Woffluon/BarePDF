@@ -31,7 +31,7 @@ barepdf-platform-linux = { path = "crates/barepdf-platform-linux" }
 barepdf-i18n = { path = "crates/barepdf-i18n" }
 barepdf-ui = { path = "crates/barepdf-ui" }
 arboard = { version = "3.4", default-features = false }
-criterion = { version = "0.5", default-features = false }
+criterion = { version = "0.8", default-features = false }
 crossbeam-channel = "0.5"
 dhat = "0.3.3"
 ed25519-dalek = "3.0"
