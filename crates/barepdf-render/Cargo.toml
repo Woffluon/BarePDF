@@ -6,6 +6,7 @@ rust-version.workspace = true
 authors.workspace = true
 license.workspace = true
 repository.workspace = true
+publish = false
 description = "Demand-driven render scheduler, PDFium actor, and LRU bitmap cache for BarePDF"
 
 [dependencies]

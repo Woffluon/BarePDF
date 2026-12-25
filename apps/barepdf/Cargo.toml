@@ -6,6 +6,7 @@ rust-version.workspace = true
 authors.workspace = true
 license.workspace = true
 repository.workspace = true
+publish = false
 description = "BarePDF: Local, memory-bounded PDF reader and editor built with Rust, Slint, and PDFium"
 
 [dependencies]
@@ -29,7 +30,7 @@ thiserror.workspace = true
 tracing.workspace = true
 tempfile.workspace = true
 ureq.workspace = true
-uuid = { workspace = true, features = ["v4"] }
+uuid.workspace = true
 i-slint-backend-winit.workspace = true
 winit.workspace = true
 
