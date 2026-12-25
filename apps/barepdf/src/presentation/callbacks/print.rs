@@ -597,14 +597,10 @@ fn submit_print_job(
     };
     let target_dpi = 300;
     let sink = DeferredPrinterSink::new(job_id, target_dpi, move || {
-        let sink = PlatformPrinterSink::direct(
-            job_id,
-            target_dpi,
-            &printer_name,
-            orientation,
-            duplex,
-            copies_num,
-        )?;
+        // `print_worker` spools collated copies itself (and caches rendered pages once per copy set).
+        // Passing `1` here prevents drivers from multiplying copies (`dmCopies` / `-n`) into `copies^2`.
+        let sink =
+            PlatformPrinterSink::direct(job_id, target_dpi, &printer_name, orientation, duplex, 1)?;
         Ok(Box::new(sink))
     });
     close_print_preview(&mut state.borrow_mut(), window);
