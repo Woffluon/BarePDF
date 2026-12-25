@@ -80,7 +80,7 @@ pub(super) fn get_with_redirects_with_tag(
             .call()
             .map_err(|source| UpdateFailure::Transport {
                 operation: "Update request failed",
-                source,
+                source: Box::new(source),
             })?;
         check_cancelled(cancelled)?;
         if !response.status().is_redirection() {

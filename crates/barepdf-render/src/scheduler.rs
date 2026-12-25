@@ -12,7 +12,9 @@ use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 pub use crate::protocol::{
-    PageRange, Priority, RenderCommand, RenderEvent, RenderJob, RenderKind, SearchMatchRecord,
+    OpenDocumentCommand, PageRange, Priority, RenderCommand, RenderErrorEvent, RenderEvent,
+    RenderJob, RenderKind, SearchDocumentCommand, SearchMatchRecord, SearchResultsEvent,
+    TextExtractedEvent, TextGeometryFetchedEvent,
 };
 
 const SHUTDOWN_JOIN_TIMEOUT: Duration = Duration::from_millis(250);
@@ -21,6 +23,31 @@ const VISIBLE_CMD_QUEUE_CAPACITY: usize = 32;
 const LOW_CMD_QUEUE_CAPACITY: usize = 512;
 const CRITICAL_EVENT_QUEUE_CAPACITY: usize = 32;
 const EVENT_QUEUE_CAPACITY: usize = 512;
+
+fn report_worker_terminated(critical_tx: &Sender<RenderEvent>, document_id: DocumentId) {
+    match critical_tx.try_send(RenderEvent::Error(Box::new(RenderErrorEvent {
+        request_id: None,
+        document_id,
+        generation: None,
+        error: RenderError::WorkerTerminated,
+    }))) {
+        Ok(()) => {}
+        Err(TrySendError::Full(_)) => {
+            tracing::warn!(
+                target: "barepdf_render::scheduler",
+                document_id = document_id.get(),
+                "critical event channel full; RenderWorker panic event dropped"
+            );
+        }
+        Err(TrySendError::Disconnected(_)) => {
+            tracing::warn!(
+                target: "barepdf_render::scheduler",
+                document_id = document_id.get(),
+                "critical event channel disconnected; RenderWorker panic event dropped"
+            );
+        }
+    }
+}
 
 pub struct RenderScheduler {
     worker: Mutex<Option<JoinHandle<()>>>,
@@ -98,28 +125,7 @@ impl RenderScheduler {
                         document_id = document_id.get(),
                         "RenderWorker panicked; pending renders cleared and error emitted"
                     );
-                    match panic_critical_tx.try_send(RenderEvent::Error {
-                        request_id: None,
-                        document_id,
-                        generation: None,
-                        error: RenderError::WorkerTerminated,
-                    }) {
-                        Ok(()) => {}
-                        Err(TrySendError::Full(_)) => {
-                            tracing::warn!(
-                                target: "barepdf_render::scheduler",
-                                document_id = document_id.get(),
-                                "critical event channel full; RenderWorker panic event dropped"
-                            );
-                        }
-                        Err(TrySendError::Disconnected(_)) => {
-                            tracing::warn!(
-                                target: "barepdf_render::scheduler",
-                                document_id = document_id.get(),
-                                "critical event channel disconnected; RenderWorker panic event dropped"
-                            );
-                        }
-                    }
+                    report_worker_terminated(&panic_critical_tx, document_id);
                 }
                 drop(panic_critical_tx);
                 let _ = done_tx.try_send(());
@@ -248,7 +254,7 @@ impl RenderScheduler {
         }
         let mut pending_guard = match &cmd {
             RenderCommand::RenderPage(job) => {
-                let key = RenderRequestKey::from(job);
+                let key = RenderRequestKey::from(job.as_ref());
                 let pending = self
                     .pending_renders
                     .lock()
@@ -263,16 +269,13 @@ impl RenderScheduler {
 
         let control_command = matches!(
             &cmd,
-            RenderCommand::OpenDocument { .. }
+            RenderCommand::OpenDocument(_)
                 | RenderCommand::CloseDocument(_)
                 | RenderCommand::Shutdown
         );
         let visible_render = matches!(
             &cmd,
-            RenderCommand::RenderPage(RenderJob {
-                priority: Priority::Visible,
-                ..
-            })
+            RenderCommand::RenderPage(job) if matches!(job.priority, Priority::Visible)
         );
 
         let (queue, result) = if control_command {
@@ -497,11 +500,13 @@ mod tests {
     }
 
     fn open_document(scheduler: &RenderScheduler, id: DocumentId) {
-        assert!(scheduler.send_command(RenderCommand::OpenDocument {
-            document_id: id,
-            path: PathBuf::from("mock.pdf"),
-            password: None,
-        }));
+        assert!(scheduler.send_command(RenderCommand::OpenDocument(Box::new(
+            OpenDocumentCommand {
+                document_id: id,
+                path: PathBuf::from("mock.pdf"),
+                password: None,
+            }
+        ))));
         match recv_event_timeout(scheduler, Duration::from_secs(1)) {
             Ok(RenderEvent::DocumentOpened { document_id, .. }) if document_id == id => {}
             other => panic!("document did not open: {other:?}"),
@@ -557,11 +562,11 @@ mod tests {
         );
         open_document(&scheduler, DocumentId::new(7));
         let request = job(scheduler.current_generation(), RenderKind::Page);
-        assert!(scheduler.send_command(RenderCommand::RenderPage(request.clone())));
+        assert!(scheduler.send_command(RenderCommand::RenderPage(Box::new(request.clone()))));
         started_rx
             .recv_timeout(Duration::from_secs(1))
             .expect("first render starts");
-        assert!(!scheduler.send_command(RenderCommand::RenderPage(request)));
+        assert!(!scheduler.send_command(RenderCommand::RenderPage(Box::new(request))));
         let _ = release_tx.try_send(());
     }
 
@@ -570,10 +575,12 @@ mod tests {
         let scheduler = scheduler();
         let document_id = DocumentId::new(7);
         open_document(&scheduler, document_id);
-        assert!(scheduler.send_command(RenderCommand::RenderPage(job(
-            scheduler.current_generation(),
-            RenderKind::Page,
-        ))));
+        assert!(
+            scheduler.send_command(RenderCommand::RenderPage(Box::new(job(
+                scheduler.current_generation(),
+                RenderKind::Page,
+            ))))
+        );
         let rendered = scheduler
             .event_receiver
             .recv_timeout(Duration::from_secs(1))
@@ -613,11 +620,13 @@ mod tests {
         let scheduler = scheduler();
         assert!(scheduler.shutdown().is_ok());
         assert!(scheduler.shutdown().is_ok());
-        assert!(!scheduler.send_command(RenderCommand::OpenDocument {
-            document_id: DocumentId::new(7),
-            path: PathBuf::from("mock.pdf"),
-            password: None,
-        }));
+        assert!(
+            !scheduler.send_command(RenderCommand::OpenDocument(Box::new(OpenDocumentCommand {
+                document_id: DocumentId::new(7),
+                path: PathBuf::from("mock.pdf"),
+                password: None,
+            })))
+        );
     }
 
     #[test]
@@ -714,10 +723,12 @@ mod tests {
             MemoryBudget::new(1024 * 1024),
         );
         open_document(&scheduler, DocumentId::new(7));
-        assert!(scheduler.send_command(RenderCommand::RenderPage(job(
-            scheduler.current_generation(),
-            RenderKind::Page,
-        ))));
+        assert!(
+            scheduler.send_command(RenderCommand::RenderPage(Box::new(job(
+                scheduler.current_generation(),
+                RenderKind::Page,
+            ))))
+        );
         started_receiver
             .recv_timeout(Duration::from_secs(1))
             .expect("mock render starts before shutdown");
@@ -755,13 +766,15 @@ mod tests {
         open_document(&scheduler, document_id);
         let stale_generation = scheduler.current_generation();
         let fresh_generation = scheduler.bump_generation();
-        assert!(scheduler.send_command(RenderCommand::RenderPage(job(
-            stale_generation,
-            RenderKind::Page,
-        ))));
+        assert!(
+            scheduler.send_command(RenderCommand::RenderPage(Box::new(job(
+                stale_generation,
+                RenderKind::Page,
+            ))))
+        );
         let mut fresh_job = job(fresh_generation, RenderKind::Page);
         fresh_job.request_id = RequestId::new(2);
-        assert!(scheduler.send_command(RenderCommand::RenderPage(fresh_job)));
+        assert!(scheduler.send_command(RenderCommand::RenderPage(Box::new(fresh_job))));
         match recv_event_timeout(&scheduler, Duration::from_secs(1)) {
             Ok(RenderEvent::PageRendered {
                 request_id,
@@ -782,7 +795,7 @@ mod tests {
         assert!(scheduler.send_command(RenderCommand::CloseDocument(DocumentId::new(7))));
         let mut request = job(scheduler.current_generation(), RenderKind::Page);
         request.document_id = DocumentId::new(7);
-        assert!(scheduler.send_command(RenderCommand::RenderPage(request)));
+        assert!(scheduler.send_command(RenderCommand::RenderPage(Box::new(request))));
 
         open_document(&scheduler, DocumentId::new(8));
         assert!(!matches!(
@@ -803,10 +816,12 @@ mod tests {
             MemoryBudget::new(1024 * 1024),
         );
         open_document(&scheduler, DocumentId::new(7));
-        assert!(scheduler.send_command(RenderCommand::RenderPage(job(
-            scheduler.current_generation(),
-            RenderKind::Page,
-        ))));
+        assert!(
+            scheduler.send_command(RenderCommand::RenderPage(Box::new(job(
+                scheduler.current_generation(),
+                RenderKind::Page,
+            ))))
+        );
         started_rx
             .recv_timeout(Duration::from_secs(1))
             .expect("render started before saturating low-priority queue");
@@ -831,7 +846,7 @@ mod tests {
         assert!(start.elapsed() < Duration::from_millis(100));
         let mut visible_job = job(scheduler.current_generation(), RenderKind::Page);
         visible_job.page_index = PageIndex::from_raw(3);
-        assert!(scheduler.send_command(RenderCommand::RenderPage(visible_job)));
+        assert!(scheduler.send_command(RenderCommand::RenderPage(Box::new(visible_job))));
         assert!(scheduler.send_command(RenderCommand::CloseDocument(DocumentId::new(7))));
         let _ = release_tx.try_send(());
     }
@@ -857,8 +872,10 @@ mod tests {
                 // delays cannot cause a spurious TrySendError::Full failure.
                 for _ in 0..7 {
                     let gen = sched.bump_generation();
-                    let _ =
-                        sched.send_command(RenderCommand::RenderPage(job(gen, RenderKind::Page)));
+                    let _ = sched.send_command(RenderCommand::RenderPage(Box::new(job(
+                        gen,
+                        RenderKind::Page,
+                    ))));
                 }
             }));
         }
@@ -869,7 +886,10 @@ mod tests {
 
         let final_gen = scheduler.bump_generation();
         assert!(
-            scheduler.send_command(RenderCommand::RenderPage(job(final_gen, RenderKind::Page))),
+            scheduler.send_command(RenderCommand::RenderPage(Box::new(job(
+                final_gen,
+                RenderKind::Page
+            )))),
             "final generation render must not be blocked by stale pending entries"
         );
     }
@@ -883,10 +903,12 @@ mod tests {
         scheduler.set_invert_colors(true);
         assert!(scheduler.invert_colors());
 
-        assert!(scheduler.send_command(RenderCommand::RenderPage(job(
-            scheduler.current_generation(),
-            RenderKind::Page,
-        ))));
+        assert!(
+            scheduler.send_command(RenderCommand::RenderPage(Box::new(job(
+                scheduler.current_generation(),
+                RenderKind::Page,
+            ))))
+        );
         match recv_event_timeout(&scheduler, Duration::from_secs(1)) {
             Ok(RenderEvent::PageRendered { bitmap, .. }) => {
                 assert_eq!(bitmap.pixels(), &[255, 255, 255, 0]);
@@ -918,7 +940,7 @@ mod tests {
         let page_total = 200u32;
         for page in 0..page_total {
             assert!(
-                scheduler.send_command(RenderCommand::RenderPage(RenderJob {
+                scheduler.send_command(RenderCommand::RenderPage(Box::new(RenderJob {
                     request_id: RequestId::new(u64::from(page) + 1),
                     generation,
                     document_id,
@@ -928,7 +950,7 @@ mod tests {
                     rotation: Rotation::Degrees0,
                     priority: Priority::Thumbnail,
                     kind: RenderKind::Thumbnail,
-                })),
+                }))),
                 "thumbnail command for page {page} must not be rejected by low queue"
             );
         }
@@ -1065,32 +1087,36 @@ mod tests {
         let generation = scheduler.current_generation();
 
         // Block the worker inside an initial render while queuing both thumbnails and a visible page.
-        assert!(scheduler
-            .send_command(RenderCommand::RenderPage(
-                job(generation, RenderKind::Page,)
-            )));
+        assert!(
+            scheduler.send_command(RenderCommand::RenderPage(Box::new(job(
+                generation,
+                RenderKind::Page,
+            ))))
+        );
         started_rx
             .recv_timeout(Duration::from_secs(1))
             .expect("initial render started");
 
         for page in 0..256u32 {
-            assert!(scheduler.send_command(RenderCommand::RenderPage(RenderJob {
-                request_id: RequestId::new(u64::from(page) + 10),
-                generation,
-                document_id,
-                page_index: PageIndex::from_raw(page),
-                target_width: 140,
-                target_height: 200,
-                rotation: Rotation::Degrees0,
-                priority: Priority::Thumbnail,
-                kind: RenderKind::Thumbnail,
-            })));
+            assert!(
+                scheduler.send_command(RenderCommand::RenderPage(Box::new(RenderJob {
+                    request_id: RequestId::new(u64::from(page) + 10),
+                    generation,
+                    document_id,
+                    page_index: PageIndex::from_raw(page),
+                    target_width: 140,
+                    target_height: 200,
+                    rotation: Rotation::Degrees0,
+                    priority: Priority::Thumbnail,
+                    kind: RenderKind::Thumbnail,
+                })))
+            );
         }
 
         let mut visible_job = job(generation, RenderKind::Page);
         visible_job.request_id = RequestId::new(999);
         visible_job.page_index = PageIndex::from_raw(3);
-        assert!(scheduler.send_command(RenderCommand::RenderPage(visible_job)));
+        assert!(scheduler.send_command(RenderCommand::RenderPage(Box::new(visible_job))));
 
         release_tx.send(()).expect("release initial render");
 
@@ -1129,10 +1155,12 @@ mod tests {
         );
         let document_id = DocumentId::new(7);
         open_document(&scheduler, document_id);
-        assert!(scheduler.send_command(RenderCommand::RenderPage(job(
-            scheduler.current_generation(),
-            RenderKind::Page,
-        ))));
+        assert!(
+            scheduler.send_command(RenderCommand::RenderPage(Box::new(job(
+                scheduler.current_generation(),
+                RenderKind::Page,
+            ))))
+        );
         started_rx
             .recv_timeout(Duration::from_secs(1))
             .expect("render started before saturating control queue");
@@ -1164,10 +1192,12 @@ mod tests {
             MemoryBudget::new(1024 * 1024),
         ));
         open_document(&scheduler, DocumentId::new(7));
-        assert!(scheduler.send_command(RenderCommand::RenderPage(job(
-            scheduler.current_generation(),
-            RenderKind::Page,
-        ))));
+        assert!(
+            scheduler.send_command(RenderCommand::RenderPage(Box::new(job(
+                scheduler.current_generation(),
+                RenderKind::Page,
+            ))))
+        );
         started_rx
             .recv_timeout(Duration::from_secs(1))
             .expect("render started before shutdown");
@@ -1276,18 +1306,21 @@ mod tests {
         let document_id = DocumentId::new(7);
         open_document(&scheduler, document_id);
 
-        assert!(scheduler.send_command(RenderCommand::RenderPage(job(
-            scheduler.current_generation(),
-            RenderKind::Page,
-        ))));
+        assert!(
+            scheduler.send_command(RenderCommand::RenderPage(Box::new(job(
+                scheduler.current_generation(),
+                RenderKind::Page,
+            ))))
+        );
 
         match recv_event_timeout(&scheduler, Duration::from_secs(1)) {
-            Ok(RenderEvent::Error {
-                request_id: None,
-                document_id: error_doc,
-                generation: None,
-                error: RenderError::WorkerTerminated,
-            }) => assert_eq!(error_doc, document_id),
+            Ok(RenderEvent::Error(err))
+                if err.request_id.is_none()
+                    && err.generation.is_none()
+                    && matches!(err.error, RenderError::WorkerTerminated) =>
+            {
+                assert_eq!(err.document_id, document_id);
+            }
             other => panic!("expected WorkerTerminated error event, got {other:?}"),
         }
 

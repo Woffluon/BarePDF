@@ -1,3 +1,4 @@
+use barepdf_platform::FileDialogProvider;
 use rfd::{FileDialog, MessageButtons, MessageDialog, MessageDialogResult, MessageLevel};
 use std::path::PathBuf;
 
@@ -72,5 +73,35 @@ impl WindowsFileDialogs {
             .add_filter("BarePDF Theme JSON", &["json"])
             .set_file_name(default_name)
             .save_file()
+    }
+}
+
+impl FileDialogProvider for WindowsFileDialogs {
+    fn pick_file(&self) -> Option<PathBuf> {
+        WindowsFileDialogs::pick_file(self)
+    }
+
+    fn pick_multiple_files(&self) -> Vec<PathBuf> {
+        WindowsFileDialogs::pick_multiple_files(self)
+    }
+
+    fn save_file(&self, default_name: &str) -> Option<PathBuf> {
+        WindowsFileDialogs::save_file(self, default_name)
+    }
+
+    fn pick_directory(&self) -> Option<PathBuf> {
+        WindowsFileDialogs::pick_directory(self)
+    }
+
+    fn pick_image_file(&self) -> Option<PathBuf> {
+        WindowsFileDialogs::pick_image_file(self)
+    }
+
+    fn pick_json_file(&self) -> Option<PathBuf> {
+        WindowsFileDialogs::pick_json_file(self)
+    }
+
+    fn save_json_file(&self, default_name: &str) -> Option<PathBuf> {
+        WindowsFileDialogs::save_json_file(self, default_name)
     }
 }

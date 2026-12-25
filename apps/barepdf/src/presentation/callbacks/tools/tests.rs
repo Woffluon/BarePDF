@@ -3,11 +3,12 @@ use super::crop_reorder::{
     margins_to_points, pt_to_px, px_to_pt,
 };
 use super::events::{append_tool_log, handle_tool_event, push_bounded_log, TOOL_LOG_LIMIT};
+use crate::application::ActiveToolJob;
 use crate::infrastructure::pdf_runtime::{OutlineNode, PdfBackend, PdfDocument, TextSpan};
 use crate::infrastructure::{
     PdfOperationStage, ToolEvent, ToolJobKey, ToolOperation, ToolOutcome, ToolWorker,
 };
-use crate::presentation::state::{ActiveToolJob, AppState};
+use crate::presentation::state::AppState;
 use barepdf_core::{
     PageCount, PageIndex, PageTextGeometry, PdfError, RawBitmap, Rotation, UserPreferences,
 };
@@ -123,6 +124,29 @@ fn crop_boxes_convert_pixel_margins_to_points_when_px_unit_selected() {
 }
 
 #[test]
+fn crop_unit_px_round_trips_end_to_end_through_window_and_crop_boxes() {
+    crate::presentation::test_support::run_on_ui_thread(|| {
+        let window = AppWindow::new().expect("headless AppWindow constructs");
+        window.set_crop_unit_px(true);
+        let is_px = window.get_crop_unit_px();
+        assert!(is_px);
+
+        let displayed = format_margin_value(36.0, is_px);
+        assert_eq!(displayed, "48");
+        let parsed = displayed.parse::<f32>().expect("formatted px parses");
+        let margins_pt = margins_to_points((parsed, parsed, parsed, parsed), is_px);
+        let dims = vec![(612.0, 792.0)];
+        let crops = compute_crop_boxes("1", margins_pt, &dims, (612.0, 792.0), 1)
+            .expect("valid px margins produce crop boxes");
+        assert_eq!(crops.len(), 1);
+        assert!((crops[0].left - 36.0).abs() < 1e-4);
+        assert!((crops[0].bottom - 36.0).abs() < 1e-4);
+        assert!((crops[0].right - (612.0 - 36.0)).abs() < 1e-4);
+        assert!((crops[0].top - (792.0 - 36.0)).abs() < 1e-4);
+    });
+}
+
+#[test]
 fn append_tool_log_mutates_vec_model_in_place_and_caps_entries() {
     use slint::{Model, VecModel};
 
@@ -202,11 +226,13 @@ fn tool_event_progress_updates_modal_and_background_completion_preserves_tab() {
                     ToolOperation::Test,
                 ))
                 .expect("test op submits");
-            app.tools.active_tool_job = Some(ActiveToolJob {
-                key,
-                cancellation: cancel,
-            });
-            app.tools.tool_worker = Some(worker);
+            app.tool_controller.install_worker_for_test(
+                worker,
+                ActiveToolJob {
+                    key,
+                    cancellation: cancel,
+                },
+            );
             app.tools.tool_thumbnail_window = Some((0, 4));
             key
         };

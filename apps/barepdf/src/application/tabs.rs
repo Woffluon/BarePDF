@@ -1,7 +1,8 @@
 use super::DocumentState;
 pub(crate) use barepdf_core::TabId;
-use barepdf_core::{PageIndex, Rotation, SidebarTab, ZoomFactor, ZoomMode, MAX_OPEN_TABS};
-use barepdf_pdf::OutlineNode;
+use barepdf_core::{
+    OutlineNode, PageIndex, Rotation, SidebarTab, ZoomFactor, ZoomMode, MAX_OPEN_TABS,
+};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -125,6 +126,7 @@ impl TabSet {
             tab.path = Some(path);
             tab.title = title;
             tab.document = None;
+            tab.view = ViewState::default();
             tab.layout = TabDocumentLayout::default();
             return OpenTab::Existing(tab.id);
         }

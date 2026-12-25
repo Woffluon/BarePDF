@@ -239,7 +239,7 @@ fn handle_tool_completed(
     let running_in_bg = window.get_tools_running_in_background();
     {
         let mut app = state.borrow_mut();
-        app.tools.active_tool_job = None;
+        app.tool_controller.clear_active();
         app.tools.tool_password_source = None;
         app.tools.tool_thumbnail_window = None;
         refresh_thumbnail_model(&mut app, window);
@@ -277,14 +277,16 @@ fn handle_tool_completed(
             file_count,
         } => {
             let msg = format!(
-                "Created {file_count} PDF files in {}.",
+                "{} ({file_count} PDF, {})",
+                t(lang, "tools.log.completed"),
                 output_directory.display()
             );
             show_tool_directory_outcome(window, lang, running_in_bg, &msg, &output_directory);
         }
         ToolOutcome::Conversion(report) => {
             let msg = format!(
-                "Converted {} file(s) in {}.",
+                "{} ({}, {})",
+                t(lang, "tools.log.completed"),
                 report.files.len(),
                 report.output_directory.display()
             );
@@ -324,7 +326,7 @@ fn handle_tool_cancelled(window: &AppWindow, state: &Rc<RefCell<AppState>>) {
     let running_in_bg = window.get_tools_running_in_background();
     {
         let mut app = state.borrow_mut();
-        app.tools.active_tool_job = None;
+        app.tool_controller.clear_active();
         app.tools.tool_password_source = None;
         app.tools.tool_thumbnail_window = None;
     }
@@ -346,7 +348,7 @@ fn handle_tool_failed(window: &AppWindow, state: &Rc<RefCell<AppState>>, message
     let running_in_bg = window.get_tools_running_in_background();
     {
         let mut app = state.borrow_mut();
-        app.tools.active_tool_job = None;
+        app.tool_controller.clear_active();
         app.tools.tool_password_source = None;
         app.tools.tool_thumbnail_window = None;
     }
@@ -381,20 +383,15 @@ pub(crate) fn handle_tool_event(
     let key = event.key();
     let current = {
         let app = state.borrow();
-        app.tools.active_tool_job.as_ref().is_some_and(|active| {
-            active.key == key && key.is_current(app.generation, app.tools.tool_source_token)
+        app.tool_controller.active_key().is_some_and(|active_key| {
+            active_key == key && key.is_current(app.generation, app.tools.tool_source_token)
         })
     };
     if !current {
         if event.is_terminal() {
             let mut app = state.borrow_mut();
-            if app
-                .tools
-                .active_tool_job
-                .as_ref()
-                .is_some_and(|active| active.key == key)
-            {
-                app.tools.active_tool_job = None;
+            if app.tool_controller.active_key() == Some(key) {
+                app.tool_controller.clear_active();
                 app.tools.tool_thumbnail_window = None;
                 window.set_tools_working(false);
                 window.set_tools_running_in_background(false);

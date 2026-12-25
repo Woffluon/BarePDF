@@ -922,6 +922,13 @@ impl FormFieldRecord {
     }
 }
 
+#[derive(Debug, Clone, PartialEq)]
+pub struct OutlineNode {
+    pub title: String,
+    pub page_index: Option<u32>,
+    pub children: Vec<OutlineNode>,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct DocumentAnnotations {
     pub strokes: Vec<InkStroke>,

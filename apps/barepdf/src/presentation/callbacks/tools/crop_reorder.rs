@@ -206,11 +206,19 @@ pub(super) fn reset_reorder_model(window: &AppWindow, app: &mut AppState) {
     window.set_reorder_hover_index(-1);
 }
 
-pub(super) fn refresh_compress_source_size(window: &AppWindow, app: &AppState) {
-    let size_text = current_tool_source(app)
-        .and_then(|path| std::fs::metadata(path).ok())
-        .map_or_else(String::new, |meta| format_byte_size(meta.len()));
-    window.set_compress_source_size(SharedString::from(size_text));
+pub(super) fn refresh_compress_source_size(window: &AppWindow, app: &mut AppState) {
+    let Some(path) = current_tool_source(app) else {
+        window.set_compress_source_size(SharedString::default());
+        return;
+    };
+    let token = app.tools.tool_source_token;
+    window.set_compress_source_size(SharedString::default());
+    let _ = app.spawn_background_io(move || {
+        let size_text = std::fs::metadata(&path)
+            .ok()
+            .map_or_else(String::new, |meta| format_byte_size(meta.len()));
+        crate::presentation::state::BackgroundUiEvent::CompressSourceSizeReady { token, size_text }
+    });
 }
 
 pub(super) fn initialize_tool_panel(
@@ -221,7 +229,7 @@ pub(super) fn initialize_tool_panel(
 ) {
     window.set_current_tool(tool_id);
     window.set_tools_error(SharedString::new());
-    window.set_tools_working(app.tools.active_tool_job.is_some());
+    window.set_tools_working(app.tool_controller.is_busy());
     refresh_compress_source_size(window, app);
     if tool_id != 5 {
         reset_crop_preview(app, window);

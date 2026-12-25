@@ -43,6 +43,14 @@ pub fn run_entry() -> std::process::ExitCode {
     match run_cli() {
         Ok(()) => std::process::ExitCode::SUCCESS,
         Err(error) => {
+            if matches!(error, AppError::Slint(_)) {
+                let message = error.to_string();
+                tracing::error!(error = %message, "Slint platform initialization failed");
+                infrastructure::platform::show_fatal_error(
+                    "BarePDF",
+                    &format!("UI initialization failed.\n\n{message}"),
+                );
+            }
             eprintln!("barepdf: {error}");
             error.exit_code()
         }

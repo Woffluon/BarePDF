@@ -8,7 +8,6 @@ use super::ui::{
     show_banner, EventPumpChannels,
 };
 use super::update_ui::handle_update_event;
-use crate::infrastructure::ToolWorker;
 use barepdf_i18n::LanguageExt as _;
 use barepdf_render::RenderScheduler;
 use barepdf_ui::AppWindow;
@@ -175,12 +174,7 @@ fn process_worker_events(
         }
     }
     for _ in 0..EVENTS_PER_TICK {
-        let event = state
-            .borrow()
-            .tools
-            .tool_worker
-            .as_ref()
-            .and_then(ToolWorker::try_recv_event);
+        let event = state.borrow().tool_controller.try_recv_event();
         let Some(event) = event else {
             break;
         };

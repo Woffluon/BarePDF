@@ -3,7 +3,8 @@ use crate::error::RenderError;
 use crate::memory_budget::{calculate_adaptive_memory_budget, SystemHardwareProfile};
 use crate::observability::RenderObservability;
 use crate::protocol::{
-    PageRange, RenderCommand, RenderEvent, RenderJob, RenderKind, RenderRequestKey,
+    PageRange, RenderCommand, RenderErrorEvent, RenderEvent, RenderJob, RenderKind,
+    RenderRequestKey, SearchResultsEvent, TextExtractedEvent, TextGeometryFetchedEvent,
 };
 use crate::queue::receive_command;
 use barepdf_core::{DocumentId, MemoryBudget, PageIndex, PdfError, RequestId, MAX_OPEN_TABS};
@@ -231,14 +232,12 @@ impl<B: PdfBackend> RenderWorker<B> {
                 .store(document_id.get(), Ordering::Release);
         }
         match command {
-            RenderCommand::OpenDocument {
-                document_id,
-                path,
-                password,
-            } => self.open_document(
-                document_id,
-                &path,
-                password.as_ref().map(barepdf_core::SecretPassword::expose),
+            RenderCommand::OpenDocument(cmd) => self.open_document(
+                cmd.document_id,
+                &cmd.path,
+                cmd.password
+                    .as_ref()
+                    .map(barepdf_core::SecretPassword::expose),
             ),
             RenderCommand::RenderPage(job) => self.render_page(&job),
             RenderCommand::ExtractText {
@@ -257,11 +256,9 @@ impl<B: PdfBackend> RenderWorker<B> {
                 start,
                 count,
             } => self.fetch_page_dimensions(document_id, start, count),
-            RenderCommand::SearchDocument {
-                document_id,
-                query,
-                range,
-            } => self.search_document(document_id, query, range),
+            RenderCommand::SearchDocument(cmd) => {
+                self.search_document(cmd.document_id, cmd.query, cmd.range)
+            }
             RenderCommand::TrimCache {
                 document_id,
                 keep_start,
@@ -490,13 +487,13 @@ impl<B: PdfBackend> RenderWorker<B> {
                 &self.shutdown_receiver,
                 &self.event_sender,
                 &self.observability,
-                RenderEvent::TextExtracted {
+                RenderEvent::TextExtracted(Box::new(TextExtractedEvent {
                     document_id,
                     generation,
                     page_index,
                     text,
                     spans,
-                },
+                })),
             ),
             Err(error) => self.emit_error(None, document_id, Some(generation), error),
         }
@@ -530,12 +527,12 @@ impl<B: PdfBackend> RenderWorker<B> {
                 &self.shutdown_receiver,
                 &self.event_sender,
                 &self.observability,
-                RenderEvent::TextGeometryFetched {
+                RenderEvent::TextGeometryFetched(Box::new(TextGeometryFetchedEvent {
                     document_id,
                     generation,
                     page_index,
                     geometry,
-                },
+                })),
             ),
             Err(error) => self.emit_error(None, document_id, Some(generation), error),
         }
@@ -625,11 +622,11 @@ impl<B: PdfBackend> RenderWorker<B> {
             return emit_critical(
                 &self.shutdown_receiver,
                 &self.critical_event_sender,
-                RenderEvent::SearchResults {
+                RenderEvent::SearchResults(Box::new(SearchResultsEvent {
                     document_id,
                     query,
                     matches: Vec::new(),
-                },
+                })),
             );
         };
 
@@ -696,11 +693,11 @@ impl<B: PdfBackend> RenderWorker<B> {
         emit_critical(
             &self.shutdown_receiver,
             &self.critical_event_sender,
-            RenderEvent::SearchResults {
+            RenderEvent::SearchResults(Box::new(SearchResultsEvent {
                 document_id,
                 query,
                 matches,
-            },
+            })),
         )
     }
 
@@ -746,24 +743,24 @@ impl<B: PdfBackend> RenderWorker<B> {
         emit_critical(
             &self.shutdown_receiver,
             &self.critical_event_sender,
-            RenderEvent::Error {
+            RenderEvent::Error(Box::new(RenderErrorEvent {
                 request_id,
                 document_id,
                 generation,
                 error: RenderError::from(error),
-            },
+            })),
         )
     }
 }
 
 fn command_document_id(command: &RenderCommand) -> Option<DocumentId> {
     match command {
-        RenderCommand::OpenDocument { document_id, .. }
-        | RenderCommand::ExtractText { document_id, .. }
+        RenderCommand::OpenDocument(cmd) => Some(cmd.document_id),
+        RenderCommand::SearchDocument(cmd) => Some(cmd.document_id),
+        RenderCommand::ExtractText { document_id, .. }
         | RenderCommand::FetchTextGeometry { document_id, .. }
         | RenderCommand::FetchOutline { document_id }
         | RenderCommand::FetchPageDimensions { document_id, .. }
-        | RenderCommand::SearchDocument { document_id, .. }
         | RenderCommand::TrimCache { document_id, .. }
         | RenderCommand::CloseDocument(document_id) => Some(*document_id),
         RenderCommand::RenderPage(job) => Some(job.document_id),
@@ -1040,13 +1037,13 @@ mod tests {
 
         // Saturate the lossy event channel
         event_tx
-            .try_send(RenderEvent::TextExtracted {
+            .try_send(RenderEvent::TextExtracted(Box::new(TextExtractedEvent {
                 document_id: doc_id,
                 generation: 1,
                 page_index: PageIndex::zero(),
                 text: "saturated".into(),
                 spans: Vec::new(),
-            })
+            })))
             .expect("saturate event_tx");
 
         // Render a visible page while event_tx is full
@@ -1484,13 +1481,13 @@ mod tests {
 
     fn saturate_event_channel(event_tx: &Sender<RenderEvent>, document_id: DocumentId) {
         event_tx
-            .try_send(RenderEvent::TextExtracted {
+            .try_send(RenderEvent::TextExtracted(Box::new(TextExtractedEvent {
                 document_id,
                 generation: 1,
                 page_index: PageIndex::zero(),
                 text: "saturated".into(),
                 spans: Vec::new(),
-            })
+            })))
             .expect("saturate event_tx");
     }
 
@@ -1548,7 +1545,7 @@ mod tests {
             let drained = event_rx
                 .recv_timeout(Duration::from_secs(2))
                 .expect("drain saturated pre-existing event");
-            assert!(matches!(drained, RenderEvent::TextExtracted { .. }));
+            assert!(matches!(drained, RenderEvent::TextExtracted(_)));
             event_rx
                 .recv_timeout(Duration::from_secs(2))
                 .expect("thumbnail event arrives after backoff retry")
@@ -1715,7 +1712,7 @@ mod tests {
             let drained = event_rx
                 .recv_timeout(Duration::from_secs(2))
                 .expect("drain saturated pre-existing event");
-            assert!(matches!(drained, RenderEvent::TextExtracted { .. }));
+            assert!(matches!(drained, RenderEvent::TextExtracted(_)));
             event_rx
         });
 
@@ -1854,7 +1851,7 @@ mod tests {
         assert!(worker.search_document(doc_id, "needle".to_string(), None));
         assert!(matches!(
             critical_rx.try_recv(),
-            Ok(RenderEvent::SearchResults { .. })
+            Ok(RenderEvent::SearchResults(_))
         ));
         assert_eq!(background_calls.load(Ordering::SeqCst), 2);
         assert_eq!(interactive_calls.load(Ordering::SeqCst), 0);
@@ -1863,7 +1860,7 @@ mod tests {
         assert!(worker.fetch_text_geometry(doc_id, 1, PageIndex::zero()));
         assert!(matches!(
             event_rx.try_recv(),
-            Ok(RenderEvent::TextGeometryFetched { .. })
+            Ok(RenderEvent::TextGeometryFetched(_))
         ));
         assert_eq!(interactive_calls.load(Ordering::SeqCst), 1);
         assert_eq!(background_calls.load(Ordering::SeqCst), 2);

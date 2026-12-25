@@ -12,7 +12,7 @@ use barepdf_core::{
     DocumentId, DocumentSession, SecretPassword, MAX_OPEN_TABS, MAX_OUTLINE_DEPTH,
     MAX_OUTLINE_ITEMS,
 };
-use barepdf_render::{RenderCommand, RenderScheduler};
+use barepdf_render::{OpenDocumentCommand, RenderCommand, RenderScheduler};
 use barepdf_ui::{AppWindow, OutlineItem, RecentFileItem};
 use slint::{ModelRc, SharedString, VecModel};
 use std::cell::RefCell;
@@ -138,11 +138,11 @@ pub(crate) fn begin_open(
     if !send_render_command(
         &mut app,
         scheduler,
-        RenderCommand::OpenDocument {
+        RenderCommand::OpenDocument(Box::new(OpenDocumentCommand {
             document_id,
             path,
             password,
-        },
+        })),
     ) {
         DocumentController::cancel_open(&mut app.application, document_id);
         app.clear_pending_document_password(document_id);

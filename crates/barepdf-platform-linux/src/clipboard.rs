@@ -1,5 +1,5 @@
 use arboard::Clipboard;
-use barepdf_platform::PlatformError;
+use barepdf_platform::{ClipboardProvider, PlatformError};
 use std::sync::Mutex;
 
 pub struct LinuxClipboard {
@@ -62,6 +62,16 @@ impl LinuxClipboard {
 impl Default for LinuxClipboard {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+impl ClipboardProvider for LinuxClipboard {
+    fn set_text(&self, text: &str) -> Result<(), PlatformError> {
+        LinuxClipboard::set_text(self, text)
+    }
+
+    fn get_text(&self) -> Result<String, PlatformError> {
+        LinuxClipboard::get_text(self)
     }
 }
 

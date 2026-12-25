@@ -155,7 +155,7 @@ pub(crate) fn request_crop_preview_render(
     app.tools.crop_preview.expect_render(request_id, page);
     window.set_crop_preview_has_image(false);
     window.set_crop_preview_image(Image::default());
-    let command = RenderCommand::RenderPage(RenderJob {
+    let command = RenderCommand::RenderPage(Box::new(RenderJob {
         request_id,
         generation: app.generation,
         document_id,
@@ -165,7 +165,7 @@ pub(crate) fn request_crop_preview_render(
         rotation: barepdf_core::Rotation::Degrees0,
         priority: Priority::Visible,
         kind: RenderKind::Page,
-    });
+    }));
     if !send_render_command(app, scheduler, command)
         && app
             .tools

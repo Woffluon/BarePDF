@@ -142,14 +142,31 @@ pub const HUD_COMMAND_DEFS: &[HudCommandDef] = &[
     },
 ];
 
-fn contains_ignore_ascii_case(haystack: &str, needle: &str) -> bool {
+fn contains_ignore_case(haystack: &str, needle: &str) -> bool {
     if needle.is_empty() {
         return true;
     }
-    haystack
-        .as_bytes()
-        .windows(needle.len())
-        .any(|window| window.eq_ignore_ascii_case(needle.as_bytes()))
+    if haystack.is_ascii() && needle.is_ascii() {
+        return haystack
+            .as_bytes()
+            .windows(needle.len())
+            .any(|window| window.eq_ignore_ascii_case(needle.as_bytes()));
+    }
+    let normalized_haystack = lowercase_turkish_unicode(haystack);
+    let normalized_needle = lowercase_turkish_unicode(needle);
+    normalized_haystack.contains(&normalized_needle)
+}
+
+fn lowercase_turkish_unicode(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for ch in input.chars() {
+        match ch {
+            'İ' => out.push('i'),
+            'I' => out.push('ı'),
+            _ => out.extend(ch.to_lowercase()),
+        }
+    }
+    out
 }
 
 #[must_use]
@@ -160,9 +177,9 @@ pub fn filter_hud_commands(lang: ResolvedLanguage, query: &str) -> Vec<HudComman
         .map(|def| def.resolve(lang))
         .filter(|item| {
             q.is_empty()
-                || contains_ignore_ascii_case(item.title, q)
-                || contains_ignore_ascii_case(item.subtitle, q)
-                || contains_ignore_ascii_case(item.id, q)
+                || contains_ignore_case(item.title, q)
+                || contains_ignore_case(item.subtitle, q)
+                || contains_ignore_case(item.id, q)
         })
         .collect()
 }

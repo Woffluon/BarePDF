@@ -208,11 +208,17 @@ fn connect_bookmark_selection_and_toggle(
         let Some(bookmark_page) = barepdf_core::types::PageIndex::checked_new(current_page) else {
             return;
         };
+        let language = app.preferences.language.resolve();
+        let default_title = format!(
+            "{} {}",
+            barepdf_i18n::t(language, "page.thumbnail"),
+            bookmark_page.get() + 1
+        );
         let session = ensure_active_session_mut(&mut app, &path, bookmark_page);
         let added = crate::application::bookmark_controller::toggle_bookmark(
             &mut session.bookmarks,
             bookmark_page,
-            None,
+            Some(default_title),
         );
         refresh_bookmark_model(&app, &window);
         persist_preferences(&app.preferences, &preferences_path_bm, Some(&window));

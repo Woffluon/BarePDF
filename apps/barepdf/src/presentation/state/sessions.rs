@@ -1,12 +1,10 @@
 use crate::infrastructure::platform::InstalledPrinter;
-use crate::infrastructure::ToolWorker;
 use barepdf_core::{DocumentId, PageCount, PageIndex, RequestId};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use super::caches::{CommittedOverlayCache, PageOverlayCache};
-use super::ActiveToolJob;
 
 pub(crate) const PRINT_PREVIEW_REQUEST_MASK: u64 = 1 << 63;
 pub(crate) const PRINT_PREVIEW_MAX_EDGE: u32 = 960;
@@ -318,8 +316,6 @@ pub(crate) struct ToolsSession {
     pub(crate) tool_password_source: Option<PathBuf>,
     pub(crate) tool_source_token: u64,
     pub(crate) next_tool_job_id: u64,
-    pub(crate) active_tool_job: Option<ActiveToolJob>,
-    pub(crate) tool_worker: Option<ToolWorker>,
     pub(crate) sidebar_thumbnail_window: Option<(u32, u32)>,
     pub(crate) tool_thumbnail_window: Option<(u32, u32)>,
     pub(crate) last_tool_thumbnail_scroll_y: f32,
@@ -338,8 +334,6 @@ impl Default for ToolsSession {
             tool_password_source: None,
             tool_source_token: 1,
             next_tool_job_id: 1,
-            active_tool_job: None,
-            tool_worker: None,
             sidebar_thumbnail_window: None,
             tool_thumbnail_window: None,
             last_tool_thumbnail_scroll_y: 0.0,

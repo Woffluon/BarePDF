@@ -1,11 +1,8 @@
 use super::format_error_with_source;
 use barepdf_core::{PdfError, Rotation, SecretPassword};
 use barepdf_pdf::{PdfBackend, PdfiumEngine};
-use barepdf_platform::printing::{
-    Copies, PrintError, PrintJobId, PrintPage, PrintRange, PrinterSink,
-};
+use barepdf_platform::printing::{PrintError, PrintJobId, PrintPage, PrinterSink};
 use crossbeam_channel::{bounded, Receiver, RecvTimeoutError, Sender, TryRecvError, TrySendError};
-use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::thread::JoinHandle;
@@ -20,78 +17,14 @@ const MAX_TARGET_DPI: u16 = 600;
 const MAX_PRINT_BITMAP_BYTES: u64 = 256 * 1024 * 1024;
 const MAX_MULTI_COPY_CACHE_BYTES: usize = 128 * 1024 * 1024;
 
-pub(crate) struct PrintRequest {
-    pub(crate) id: PrintJobId,
-    pub(crate) path: PathBuf,
-    pub(crate) password: Option<SecretPassword>,
-    pub(crate) title: String,
-    pub(crate) range: PrintRange,
-    pub(crate) copies: Copies,
-    pub(crate) sink: Option<Box<dyn PrinterSink>>,
-    pub(crate) cancel: Arc<AtomicBool>,
-}
-
-impl Drop for PrintRequest {
-    fn drop(&mut self) {
-        if let Some(password) = self.password.as_mut() {
-            password.clear();
-        }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum PrintEvent {
-    Progress {
-        job_id: PrintJobId,
-        completed: u32,
-        total: u32,
-    },
-    Finished {
-        job_id: PrintJobId,
-    },
-    Cancelled {
-        job_id: PrintJobId,
-    },
-    Failed {
-        job_id: PrintJobId,
-        message: String,
-    },
-}
-
-impl PrintEvent {
-    #[must_use]
-    pub(crate) const fn job_id(&self) -> PrintJobId {
-        match self {
-            Self::Progress { job_id, .. }
-            | Self::Finished { job_id }
-            | Self::Cancelled { job_id }
-            | Self::Failed { job_id, .. } => *job_id,
-        }
-    }
-
-    #[must_use]
-    pub(crate) const fn is_terminal(&self) -> bool {
-        !matches!(self, Self::Progress { .. })
-    }
-}
+pub(crate) use crate::application::ports::{
+    PrintJobEvent as PrintEvent, PrintJobRequest as PrintRequest, PrintService,
+    PrintServiceError as PrintWorkerError,
+};
 
 enum PrintCommand {
     Start(PrintRequest),
     Shutdown,
-}
-
-#[derive(Debug, thiserror::Error)]
-pub(crate) enum PrintWorkerError {
-    #[error("could not start print worker: {0}")]
-    Spawn(#[source] std::io::Error),
-    #[error("print worker command queue is busy")]
-    Busy,
-    #[error("print worker is unavailable")]
-    Disconnected,
-    #[error("print worker did not stop within 250 ms")]
-    ShutdownTimeout,
-    #[error("print worker panicked")]
-    Panicked,
 }
 
 pub(crate) struct PrintWorker {
@@ -215,6 +148,20 @@ impl PrintWorker {
         Self::spawn_with_factory(|| -> Result<PdfiumEngine, String> {
             Err("unused fake backend".into())
         })
+    }
+}
+
+impl PrintService for PrintWorker {
+    fn submit(&self, request: PrintRequest) -> Result<(), PrintWorkerError> {
+        Self::submit(self, request)
+    }
+
+    fn try_recv_event(&mut self) -> Option<PrintEvent> {
+        Self::try_recv_event(self)
+    }
+
+    fn shutdown(&mut self) -> Result<(), PrintWorkerError> {
+        Self::shutdown(self)
     }
 }
 
@@ -568,7 +515,8 @@ mod tests {
     use super::*;
     use barepdf_core::{PageCount, PageIndex, PageTextGeometry, Rotation};
     use barepdf_pdf::{OutlineNode, PdfDocument, RawBitmap, TextSpan};
-    use std::path::Path;
+    use barepdf_platform::printing::{Copies, PrintRange};
+    use std::path::{Path, PathBuf};
     use std::sync::Mutex;
     use std::time::Instant;
 

@@ -24,10 +24,25 @@ impl DocumentController {
             .and_then(|name| name.to_str())
             .unwrap_or("document.pdf")
             .to_string();
-        if application.tabs.active().and_then(|tab| tab.path.as_ref()) != Some(&path) {
-            let _ = application.tabs.open(path.clone(), title);
-        }
-        if let Some(tab) = application.tabs.active_mut() {
+        let target_tab_id = if application.tabs.active().and_then(|tab| tab.path.as_ref())
+            == Some(&path)
+        {
+            application.tabs.active_id()
+        } else {
+            match application.tabs.open(path.clone(), title) {
+                super::OpenTab::Existing(tab_id) | super::OpenTab::Created(tab_id) => Some(tab_id),
+                super::OpenTab::Full => return,
+            }
+        };
+        let Some(tab_id) = target_tab_id else {
+            return;
+        };
+        if let Some(tab) = application
+            .tabs
+            .tabs_mut()
+            .iter_mut()
+            .find(|tab| tab.id == tab_id)
+        {
             let active = Self::take_active_for_tab(tab);
             tab.document = Some(DocumentState::Opening {
                 id,

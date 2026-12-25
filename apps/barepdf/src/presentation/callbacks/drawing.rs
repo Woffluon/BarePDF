@@ -155,6 +155,18 @@ pub(crate) fn handle_background_ui_event(
                 msg,
             );
         }
+        BackgroundUiEvent::CompressSourceSizeReady { token, size_text } => {
+            if state.borrow().tools.tool_source_token == token {
+                window.set_compress_source_size(SharedString::from(size_text));
+            }
+        }
+        BackgroundUiEvent::WelcomeDocumentReady(path) => {
+            if let Some(path) = path {
+                if state.borrow().application.tabs.tabs().is_empty() {
+                    super::super::ui::begin_open(path, None, state, scheduler, window);
+                }
+            }
+        }
     }
 }
 
@@ -574,17 +586,25 @@ fn erase_at_pointer_down(
     let mut modified = false;
     let mut before = None;
     if let Some(ann) = app.drawing.annotations.get_mut(&doc_id) {
-        let snapshot = ann.clone();
-        modified = barepdf_core::erase_ink_strokes_along_segment(
-            &mut ann.strokes,
-            page_idx,
-            pt.as_tuple(),
-            pt.as_tuple(),
-            radius,
-            radius,
-        );
-        if modified {
-            before = Some(snapshot);
+        if ann.strokes.iter().any(|stroke| stroke.page == page_idx) {
+            let mut updated_strokes = ann.strokes.clone();
+            modified = barepdf_core::erase_ink_strokes_along_segment(
+                &mut updated_strokes,
+                page_idx,
+                pt.as_tuple(),
+                pt.as_tuple(),
+                radius,
+                radius,
+            );
+            if modified {
+                let old_strokes = std::mem::replace(&mut ann.strokes, updated_strokes);
+                before = Some(barepdf_core::DocumentAnnotations {
+                    strokes: old_strokes,
+                    highlights: ann.highlights.clone(),
+                    signatures: ann.signatures.clone(),
+                    free_texts: ann.free_texts.clone(),
+                });
+            }
         }
     }
     if let Some(before) = before {
@@ -1231,7 +1251,7 @@ fn save_active_annotations(
             &source_path,
             &annotations,
             &output_path,
-            password,
+            password.as_ref(),
         );
         BackgroundUiEvent::AnnotationsSaved {
             doc_id,

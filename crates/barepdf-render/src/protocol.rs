@@ -85,13 +85,21 @@ impl From<&RenderJob> for RenderRequestKey {
     }
 }
 
+pub struct OpenDocumentCommand {
+    pub document_id: DocumentId,
+    pub path: PathBuf,
+    pub password: Option<SecretPassword>,
+}
+
+pub struct SearchDocumentCommand {
+    pub document_id: DocumentId,
+    pub query: String,
+    pub range: Option<PageRange>,
+}
+
 pub enum RenderCommand {
-    OpenDocument {
-        document_id: DocumentId,
-        path: PathBuf,
-        password: Option<SecretPassword>,
-    },
-    RenderPage(RenderJob),
+    OpenDocument(Box<OpenDocumentCommand>),
+    RenderPage(Box<RenderJob>),
     ExtractText {
         document_id: DocumentId,
         generation: u64,
@@ -110,11 +118,7 @@ pub enum RenderCommand {
         start: u32,
         count: u32,
     },
-    SearchDocument {
-        document_id: DocumentId,
-        query: String,
-        range: Option<PageRange>,
-    },
+    SearchDocument(Box<SearchDocumentCommand>),
     TrimCache {
         document_id: DocumentId,
         keep_start: u32,
@@ -123,6 +127,38 @@ pub enum RenderCommand {
     },
     CloseDocument(DocumentId),
     Shutdown,
+}
+
+#[derive(Debug)]
+pub struct TextExtractedEvent {
+    pub document_id: DocumentId,
+    pub generation: u64,
+    pub page_index: PageIndex,
+    pub text: String,
+    pub spans: Vec<TextSpan>,
+}
+
+#[derive(Debug)]
+pub struct TextGeometryFetchedEvent {
+    pub document_id: DocumentId,
+    pub generation: u64,
+    pub page_index: PageIndex,
+    pub geometry: barepdf_core::PageTextGeometry,
+}
+
+#[derive(Debug)]
+pub struct SearchResultsEvent {
+    pub document_id: DocumentId,
+    pub query: String,
+    pub matches: Vec<SearchMatchRecord>,
+}
+
+#[derive(Debug)]
+pub struct RenderErrorEvent {
+    pub request_id: Option<RequestId>,
+    pub document_id: DocumentId,
+    pub generation: Option<u64>,
+    pub error: RenderError,
 }
 
 #[derive(Debug)]
@@ -140,19 +176,8 @@ pub enum RenderEvent {
         kind: RenderKind,
         bitmap: Arc<RawBitmap>,
     },
-    TextExtracted {
-        document_id: DocumentId,
-        generation: u64,
-        page_index: PageIndex,
-        text: String,
-        spans: Vec<TextSpan>,
-    },
-    TextGeometryFetched {
-        document_id: DocumentId,
-        generation: u64,
-        page_index: PageIndex,
-        geometry: barepdf_core::PageTextGeometry,
-    },
+    TextExtracted(Box<TextExtractedEvent>),
+    TextGeometryFetched(Box<TextGeometryFetchedEvent>),
     OutlineFetched {
         document_id: DocumentId,
         outline: Vec<OutlineNode>,
@@ -162,17 +187,8 @@ pub enum RenderEvent {
         start: u32,
         dimensions: Vec<(f32, f32)>,
     },
-    SearchResults {
-        document_id: DocumentId,
-        query: String,
-        matches: Vec<SearchMatchRecord>,
-    },
-    Error {
-        request_id: Option<RequestId>,
-        document_id: DocumentId,
-        generation: Option<u64>,
-        error: RenderError,
-    },
+    SearchResults(Box<SearchResultsEvent>),
+    Error(Box<RenderErrorEvent>),
 }
 
 #[cfg(test)]
@@ -208,13 +224,13 @@ mod tests {
     #[test]
     fn protocol_enum_sizes_stay_within_measured_bounds() {
         assert!(
-            std::mem::size_of::<RenderCommand>() <= 64,
-            "RenderCommand grew beyond 64 bytes (got {})",
+            std::mem::size_of::<RenderCommand>() <= 24,
+            "RenderCommand grew beyond 24 bytes (got {})",
             std::mem::size_of::<RenderCommand>()
         );
         assert!(
-            std::mem::size_of::<RenderEvent>() <= 80,
-            "RenderEvent grew beyond 80 bytes (got {})",
+            std::mem::size_of::<RenderEvent>() <= 40,
+            "RenderEvent grew beyond 40 bytes (got {})",
             std::mem::size_of::<RenderEvent>()
         );
     }

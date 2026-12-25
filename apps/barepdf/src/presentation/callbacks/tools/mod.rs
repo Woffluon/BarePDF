@@ -8,9 +8,7 @@ pub(crate) use events::handle_tool_event;
 pub(crate) use i18n::sync_tools_i18n;
 
 use crate::infrastructure::platform::{open_url, PlatformFileDialogs};
-use crate::infrastructure::{
-    ConversionDpi, ConversionFormat, ToolJobKey, ToolOperation, ToolRequest, ToolWorker,
-};
+use crate::infrastructure::{ConversionDpi, ConversionFormat, ToolJobKey, ToolOperation};
 use barepdf_core::{page_range::PageRangeSelection, CompressionMode, PageCount, Rotation};
 use barepdf_i18n::{t, LanguageExt as _, ResolvedLanguage};
 use barepdf_render::{RenderKind, RenderScheduler};
@@ -22,7 +20,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use super::super::models::{refresh_thumbnail_model, refresh_tool_thumbnails};
-use super::super::state::{ActiveToolJob, AppState};
+use super::super::state::AppState;
 use super::super::ui::{
     begin_open, queue_thumbnail_render, request_crop_preview_render, reset_crop_preview,
     sync_crop_preview_after_source_change, update_crop_preview_metrics,
@@ -154,20 +152,17 @@ fn queue_tool_operation(
     let result = (|| -> Result<ResolvedLanguage, String> {
         let mut app = state.borrow_mut();
         let language = app.preferences.language.resolve();
-        if app.tools.active_tool_job.is_some() {
+        if app.tool_controller.is_busy() {
             Err(barepdf_i18n::t(language, "tools.error.busy").to_owned())
         } else {
-            if app.tools.tool_worker.is_none() {
-                app.tools.tool_worker =
-                    Some(ToolWorker::spawn().map_err(|error| error.to_string())?);
-            }
             let key = next_tool_job_key(&mut app);
-            let request = ToolRequest::new(key, operation);
-            let Some(worker) = app.tools.tool_worker.as_ref() else {
-                return Err("PDF tool worker is unavailable".to_owned());
-            };
-            let cancellation = worker.submit(request).map_err(|error| error.to_string())?;
-            app.tools.active_tool_job = Some(ActiveToolJob { key, cancellation });
+            app.tool_controller.submit(key, operation).map_err(|err| {
+                if err == "busy" {
+                    barepdf_i18n::t(language, "tools.error.busy").to_owned()
+                } else {
+                    err
+                }
+            })?;
             app.tools.tool_password_source = None;
             app.wake_pump();
             Ok(language)
@@ -192,11 +187,8 @@ fn queue_tool_operation(
 
 fn cancel_active_tool(state: &Rc<RefCell<AppState>>, window: &AppWindow) {
     let mut app = state.borrow_mut();
-    let Some(active) = app.tools.active_tool_job.as_ref() else {
+    if !app.tool_controller.cancel() {
         return;
-    };
-    if let Some(worker) = app.tools.tool_worker.as_ref() {
-        worker.cancel(active.key, &active.cancellation);
     }
     clear_tool_password_ui(window);
     window.set_tool_password_prompt_open(false);
@@ -261,7 +253,7 @@ fn connect_tool_visibility_callbacks(
             reset_crop_preview(&mut app, &window);
             let lang = app.preferences.language.resolve();
             window.set_tools_open(false);
-            if app.tools.active_tool_job.is_some() {
+            if app.tool_controller.is_busy() {
                 window.set_tools_running_in_background(true);
                 let status = window.get_tools_progress_status().to_string();
                 let msg = if status.is_empty() {
@@ -289,7 +281,7 @@ fn connect_tool_visibility_callbacks(
             let next_open = !window.get_tools_open();
             if next_open {
                 let mut app = state_toggle_tools.borrow_mut();
-                if app.tools.active_tool_job.is_some() {
+                if app.tool_controller.is_busy() {
                     window.set_tools_running_in_background(false);
                     window.set_toast_visible(false);
                     window.set_tools_open(true);
@@ -342,7 +334,7 @@ fn connect_tool_lifecycle_callbacks(
     window.on_request_open_tool(move |tool_id| {
         if let Some(window) = weak.upgrade() {
             let mut app = state_open_tool.borrow_mut();
-            if app.tools.active_tool_job.is_none() {
+            if !app.tool_controller.is_busy() {
                 app.tools.tools_source_path = None;
                 app.tools.tool_source_token = app.tools.tool_source_token.wrapping_add(1).max(1);
             }
@@ -1092,7 +1084,7 @@ fn connect_tool_drop_callback(
             return;
         }
         let mut app = state_drop.borrow_mut();
-        if app.tools.active_tool_job.is_some() {
+        if app.tool_controller.is_busy() {
             window.set_tools_error(SharedString::from(barepdf_i18n::t(
                 window_language(&window),
                 "tools.error.busy",
@@ -1109,7 +1101,7 @@ fn connect_tool_drop_callback(
                 if let [source] = paths.as_slice() {
                     set_tool_source(&mut app, source.clone());
                     sync_crop_preview_after_source_change(&mut app, &scheduler_drop, &window);
-                    refresh_compress_source_size(&window, &app);
+                    refresh_compress_source_size(&window, &mut app);
                     window.set_compress_has_result(false);
                     window.set_tools_error(SharedString::default());
                 } else {
@@ -1366,10 +1358,6 @@ fn connect_tool_password_callbacks(window: &AppWindow, state: &Rc<RefCell<AppSta
         clear_tool_password_ui(&window);
         let result = {
             let app = state_password.borrow();
-            let Some(active) = app.tools.active_tool_job.as_ref() else {
-                password.clear();
-                return;
-            };
             let Some(source) = app
                 .tools
                 .tool_password_source
@@ -1379,19 +1367,16 @@ fn connect_tool_password_callbacks(window: &AppWindow, state: &Rc<RefCell<AppSta
                 password.clear();
                 return;
             };
-            let Some(worker) = app.tools.tool_worker.as_ref() else {
-                password.clear();
-                return;
-            };
-            worker.provide_password(active.key, source, password)
+            app.tool_controller.provide_password(source, password)
         };
         match result {
-            Ok(()) => {
+            Ok(true) => {
                 window.set_tool_password_error(SharedString::default());
                 window.set_tool_password_prompt_open(false);
                 state_password.borrow_mut().wake_pump();
             }
-            Err(error) => window.set_tool_password_error(SharedString::from(error.to_string())),
+            Ok(false) => {}
+            Err(error) => window.set_tool_password_error(SharedString::from(error)),
         }
     });
 

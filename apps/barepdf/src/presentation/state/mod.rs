@@ -18,9 +18,9 @@ pub(crate) use sessions::{
 };
 
 use super::ui::{normalize_viewing_mode, THUMB_IMAGE_BUDGET};
-use crate::application::{Application, DocumentController, UpdateController};
+use crate::application::{Application, DocumentController, ToolController, UpdateController};
 use crate::infrastructure::platform::{InstalledPrinter, PlatformFileWatcher};
-use crate::infrastructure::{CancellationToken, OutlineNode, ToolJobKey};
+use crate::infrastructure::OutlineNode;
 use barepdf_core::{
     ContinuousLayout, DocumentId, PageIndex, RequestId, Rotation, SecretPassword, TextSelection,
     UserPreferences, ViewingMode, WindowMode, ZoomFactor, ZoomMode,
@@ -194,6 +194,7 @@ pub(crate) struct AppState {
     pub(crate) search: SearchSession,
     pub(crate) print: PrintSession,
     pub(crate) tools: ToolsSession,
+    pub(crate) tool_controller: ToolController,
     pub(crate) drawing: DrawingSession,
     pub(crate) pending_close_tab_id: Option<barepdf_core::DocumentId>,
     pending_document_passwords: HashMap<DocumentId, SecretPassword>,
@@ -269,6 +270,7 @@ impl AppState {
             search: SearchSession::default(),
             print: PrintSession::default(),
             tools: ToolsSession::default(),
+            tool_controller: ToolController::default(),
             drawing: DrawingSession::default(),
             pending_close_tab_id: None,
             pending_document_passwords: HashMap::new(),
@@ -489,7 +491,7 @@ impl AppState {
     pub(crate) fn pump_requires_active(&self, now: Instant) -> bool {
         self.kinetic_scroll.active
             || self.update.is_busy()
-            || self.tools.active_tool_job.is_some()
+            || self.tool_controller.is_busy()
             || self
                 .background_io_in_flight
                 .load(std::sync::atomic::Ordering::Acquire)
@@ -642,8 +644,18 @@ impl BackgroundIoPool {
                 .spawn(move || {
                     while let Ok(task) = rx.recv() {
                         let _guard = BackgroundIoGuard(counter.clone());
-                        if let Err(err) = tx.try_send(task()) {
-                            tracing::warn!(error = %err, "dropped background I/O result event");
+                        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(task)) {
+                            Ok(event) => {
+                                if let Err(err) = tx.try_send(event) {
+                                    tracing::warn!(
+                                        error = %err,
+                                        "dropped background I/O result event"
+                                    );
+                                }
+                            }
+                            Err(_) => {
+                                tracing::error!("background I/O worker task panicked");
+                            }
                         }
                     }
                 }) {
@@ -698,6 +710,11 @@ pub(crate) enum BackgroundUiEvent {
         raw: Option<String>,
         preferences_path: PathBuf,
     },
+    CompressSourceSizeReady {
+        token: u64,
+        size_text: String,
+    },
+    WelcomeDocumentReady(Option<PathBuf>),
 }
 
 struct BackgroundIoGuard(std::sync::Arc<std::sync::atomic::AtomicUsize>);
@@ -706,9 +723,4 @@ impl Drop for BackgroundIoGuard {
     fn drop(&mut self) {
         self.0.fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
     }
-}
-
-pub(crate) struct ActiveToolJob {
-    pub(crate) key: ToolJobKey,
-    pub(crate) cancellation: CancellationToken,
 }

@@ -4,7 +4,10 @@ use std::time::Duration;
 use barepdf_core::types::{GlyphRect, PageCount, PageIndex, PageTextGeometry, Rotation};
 use barepdf_core::{DocumentId, MemoryBudget, PdfError};
 use barepdf_pdf::{OutlineNode, PdfBackend, PdfDocument, RawBitmap, TextSpan};
-use barepdf_render::protocol::{PageRange, RenderCommand, RenderEvent, SearchMatchRecord};
+use barepdf_render::protocol::{
+    OpenDocumentCommand, PageRange, RenderCommand, RenderEvent, SearchDocumentCommand,
+    SearchMatchRecord,
+};
 use barepdf_render::RenderScheduler;
 
 struct MockSearchBackend;
@@ -99,11 +102,13 @@ fn search_document_flow_across_entire_document() {
     let scheduler = RenderScheduler::spawn(MockSearchBackend, MemoryBudget::new(1024 * 1024));
     let doc_id = DocumentId::new(42);
 
-    assert!(scheduler.send_command(RenderCommand::OpenDocument {
-        document_id: doc_id,
-        path: "mock.pdf".into(),
-        password: None,
-    }));
+    assert!(
+        scheduler.send_command(RenderCommand::OpenDocument(Box::new(OpenDocumentCommand {
+            document_id: doc_id,
+            path: "mock.pdf".into(),
+            password: None,
+        })))
+    );
 
     let mut opened = false;
     for _ in 0..100 {
@@ -120,22 +125,21 @@ fn search_document_flow_across_entire_document() {
     assert!(opened, "document should be opened");
 
     // Search for "World" across all pages
-    assert!(scheduler.send_command(RenderCommand::SearchDocument {
-        document_id: doc_id,
-        query: "World".to_string(),
-        range: None,
-    }));
+    assert!(
+        scheduler.send_command(RenderCommand::SearchDocument(Box::new(
+            SearchDocumentCommand {
+                document_id: doc_id,
+                query: "World".to_string(),
+                range: None,
+            }
+        )))
+    );
 
     let mut results: Option<Vec<SearchMatchRecord>> = None;
     for _ in 0..100 {
-        if let Ok(Some(RenderEvent::SearchResults {
-            document_id,
-            query,
-            matches,
-        })) = scheduler.try_recv_event()
-        {
-            if document_id == doc_id && query == "World" {
-                results = Some(matches);
+        if let Ok(Some(RenderEvent::SearchResults(res))) = scheduler.try_recv_event() {
+            if res.document_id == doc_id && res.query == "World" {
+                results = Some(res.matches);
                 break;
             }
         }
@@ -157,11 +161,13 @@ fn search_document_flow_with_page_range() {
     let scheduler = RenderScheduler::spawn(MockSearchBackend, MemoryBudget::new(1024 * 1024));
     let doc_id = DocumentId::new(43);
 
-    assert!(scheduler.send_command(RenderCommand::OpenDocument {
-        document_id: doc_id,
-        path: "mock.pdf".into(),
-        password: None,
-    }));
+    assert!(
+        scheduler.send_command(RenderCommand::OpenDocument(Box::new(OpenDocumentCommand {
+            document_id: doc_id,
+            path: "mock.pdf".into(),
+            password: None,
+        })))
+    );
 
     for _ in 0..100 {
         if let Ok(Some(RenderEvent::DocumentOpened { document_id, .. })) =
@@ -175,22 +181,21 @@ fn search_document_flow_with_page_range() {
     }
 
     // Search only page 0
-    assert!(scheduler.send_command(RenderCommand::SearchDocument {
-        document_id: doc_id,
-        query: "World".to_string(),
-        range: Some(PageRange::new(0, 1)),
-    }));
+    assert!(
+        scheduler.send_command(RenderCommand::SearchDocument(Box::new(
+            SearchDocumentCommand {
+                document_id: doc_id,
+                query: "World".to_string(),
+                range: Some(PageRange::new(0, 1)),
+            }
+        )))
+    );
 
     let mut results: Option<Vec<SearchMatchRecord>> = None;
     for _ in 0..100 {
-        if let Ok(Some(RenderEvent::SearchResults {
-            document_id,
-            query,
-            matches,
-        })) = scheduler.try_recv_event()
-        {
-            if document_id == doc_id && query == "World" {
-                results = Some(matches);
+        if let Ok(Some(RenderEvent::SearchResults(res))) = scheduler.try_recv_event() {
+            if res.document_id == doc_id && res.query == "World" {
+                results = Some(res.matches);
                 break;
             }
         }
@@ -207,11 +212,13 @@ fn search_document_flow_empty_query_returns_empty_results() {
     let scheduler = RenderScheduler::spawn(MockSearchBackend, MemoryBudget::new(1024 * 1024));
     let doc_id = DocumentId::new(44);
 
-    assert!(scheduler.send_command(RenderCommand::OpenDocument {
-        document_id: doc_id,
-        path: "mock.pdf".into(),
-        password: None,
-    }));
+    assert!(
+        scheduler.send_command(RenderCommand::OpenDocument(Box::new(OpenDocumentCommand {
+            document_id: doc_id,
+            path: "mock.pdf".into(),
+            password: None,
+        })))
+    );
 
     for _ in 0..100 {
         if let Ok(Some(RenderEvent::DocumentOpened { document_id, .. })) =
@@ -224,22 +231,21 @@ fn search_document_flow_empty_query_returns_empty_results() {
         std::thread::sleep(Duration::from_millis(5));
     }
 
-    assert!(scheduler.send_command(RenderCommand::SearchDocument {
-        document_id: doc_id,
-        query: String::new(),
-        range: None,
-    }));
+    assert!(
+        scheduler.send_command(RenderCommand::SearchDocument(Box::new(
+            SearchDocumentCommand {
+                document_id: doc_id,
+                query: String::new(),
+                range: None,
+            }
+        )))
+    );
 
     let mut results: Option<Vec<SearchMatchRecord>> = None;
     for _ in 0..100 {
-        if let Ok(Some(RenderEvent::SearchResults {
-            document_id,
-            query,
-            matches,
-        })) = scheduler.try_recv_event()
-        {
-            if document_id == doc_id && query.is_empty() {
-                results = Some(matches);
+        if let Ok(Some(RenderEvent::SearchResults(res))) = scheduler.try_recv_event() {
+            if res.document_id == doc_id && res.query.is_empty() {
+                results = Some(res.matches);
                 break;
             }
         }
@@ -255,11 +261,13 @@ fn search_document_flow_no_matches_found() {
     let scheduler = RenderScheduler::spawn(MockSearchBackend, MemoryBudget::new(1024 * 1024));
     let doc_id = DocumentId::new(45);
 
-    assert!(scheduler.send_command(RenderCommand::OpenDocument {
-        document_id: doc_id,
-        path: "mock.pdf".into(),
-        password: None,
-    }));
+    assert!(
+        scheduler.send_command(RenderCommand::OpenDocument(Box::new(OpenDocumentCommand {
+            document_id: doc_id,
+            path: "mock.pdf".into(),
+            password: None,
+        })))
+    );
 
     for _ in 0..100 {
         if let Ok(Some(RenderEvent::DocumentOpened { document_id, .. })) =
@@ -272,22 +280,21 @@ fn search_document_flow_no_matches_found() {
         std::thread::sleep(Duration::from_millis(5));
     }
 
-    assert!(scheduler.send_command(RenderCommand::SearchDocument {
-        document_id: doc_id,
-        query: "NonExistentTerm".to_string(),
-        range: None,
-    }));
+    assert!(
+        scheduler.send_command(RenderCommand::SearchDocument(Box::new(
+            SearchDocumentCommand {
+                document_id: doc_id,
+                query: "NonExistentTerm".to_string(),
+                range: None,
+            }
+        )))
+    );
 
     let mut results: Option<Vec<SearchMatchRecord>> = None;
     for _ in 0..100 {
-        if let Ok(Some(RenderEvent::SearchResults {
-            document_id,
-            query,
-            matches,
-        })) = scheduler.try_recv_event()
-        {
-            if document_id == doc_id && query == "NonExistentTerm" {
-                results = Some(matches);
+        if let Ok(Some(RenderEvent::SearchResults(res))) = scheduler.try_recv_event() {
+            if res.document_id == doc_id && res.query == "NonExistentTerm" {
+                results = Some(res.matches);
                 break;
             }
         }

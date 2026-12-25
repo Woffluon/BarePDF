@@ -1,3 +1,4 @@
+use barepdf_platform::FileDialogProvider;
 use rfd::{FileDialog, MessageButtons, MessageDialog, MessageDialogResult, MessageLevel};
 use std::path::PathBuf;
 
@@ -73,6 +74,36 @@ impl LinuxFileDialogs {
             .add_filter("BarePDF Theme JSON", &["json"])
             .set_file_name(default_name)
             .save_file()
+    }
+}
+
+impl FileDialogProvider for LinuxFileDialogs {
+    fn pick_file(&self) -> Option<PathBuf> {
+        LinuxFileDialogs::pick_file(self)
+    }
+
+    fn pick_multiple_files(&self) -> Vec<PathBuf> {
+        LinuxFileDialogs::pick_multiple_files(self)
+    }
+
+    fn save_file(&self, default_name: &str) -> Option<PathBuf> {
+        LinuxFileDialogs::save_file(self, default_name)
+    }
+
+    fn pick_directory(&self) -> Option<PathBuf> {
+        LinuxFileDialogs::pick_directory(self)
+    }
+
+    fn pick_image_file(&self) -> Option<PathBuf> {
+        LinuxFileDialogs::pick_image_file(self)
+    }
+
+    fn pick_json_file(&self) -> Option<PathBuf> {
+        LinuxFileDialogs::pick_json_file(self)
+    }
+
+    fn save_json_file(&self, default_name: &str) -> Option<PathBuf> {
+        LinuxFileDialogs::save_json_file(self, default_name)
     }
 }
 

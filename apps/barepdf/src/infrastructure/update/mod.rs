@@ -12,7 +12,14 @@ use std::time::Duration;
 
 pub(crate) use manifest::{check_not_rollback, VerifiedUpdate};
 
+impl crate::application::ports::UpdateService for VerifiedUpdate {
+    fn release_url(&self) -> &str {
+        Self::release_url(self)
+    }
+}
+
 pub const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
+#[cfg(test)]
 pub const AUTO_CHECK_INTERVAL_SECONDS: u64 = 24 * 60 * 60;
 
 const COMMAND_CAPACITY: usize = 16;
@@ -31,7 +38,7 @@ pub(crate) enum UpdateFailure {
     Transport {
         operation: &'static str,
         #[source]
-        source: ureq::Error,
+        source: Box<ureq::Error>,
     },
     #[error("{operation}: {source}")]
     Io {
@@ -941,10 +948,14 @@ mod tests {
             "SIZEOF VerifiedUpdate={verified_size} UpdateEvent={event_size} UpdateCommand={command_size} UpdateFailure={failure_size} ureq={ureq_err_size} io={io_err_size} json={json_err_size} semver={semver_err_size} platform={platform_err_size}"
         );
         assert_eq!(verified_size, std::mem::size_of::<Arc<()>>());
-        assert!(event_size <= 80, "UpdateEvent grew to {event_size} bytes");
+        assert!(event_size <= 56, "UpdateEvent grew to {event_size} bytes");
         assert!(
-            command_size <= 48,
+            command_size <= 40,
             "UpdateCommand grew to {command_size} bytes"
+        );
+        assert!(
+            failure_size <= 56,
+            "UpdateFailure grew to {failure_size} bytes"
         );
     }
 }

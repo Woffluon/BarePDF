@@ -1,4 +1,4 @@
-use crate::infrastructure::{PrintEvent, PrintRequest, PrintWorker, PrintWorkerError};
+use super::ports::{PrintJobEvent, PrintJobRequest, PrintService, PrintServiceError};
 use barepdf_core::SecretPassword;
 use barepdf_platform::printing::{Copies, PrintJobId, PrintRange, PrinterSink};
 use std::path::PathBuf;
@@ -13,8 +13,10 @@ pub(crate) enum PrintControllerError {
     IdExhausted,
     #[error("print job is no longer active")]
     NotActive,
+    #[error("print worker is stopped")]
+    Stopped,
     #[error(transparent)]
-    Worker(#[from] PrintWorkerError),
+    Worker(#[from] PrintServiceError),
 }
 
 struct ActivePrint {
@@ -23,21 +25,26 @@ struct ActivePrint {
 }
 
 pub(crate) struct PrintController {
-    worker: PrintWorker,
+    worker: Box<dyn PrintService>,
     active: Option<ActivePrint>,
     next_id: u64,
+    stopped: bool,
 }
 
 impl PrintController {
-    pub(crate) fn spawn() -> Result<Self, PrintWorkerError> {
-        Ok(Self {
-            worker: PrintWorker::spawn()?,
+    pub(crate) fn new(worker: Box<dyn PrintService>) -> Self {
+        Self {
+            worker,
             active: None,
             next_id: 0,
-        })
+            stopped: false,
+        }
     }
 
     pub(crate) fn reserve_job(&mut self) -> Result<PrintJobId, PrintControllerError> {
+        if self.stopped {
+            return Err(PrintControllerError::Stopped);
+        }
         if self.active.is_some() {
             return Err(PrintControllerError::Busy);
         }
@@ -88,7 +95,7 @@ impl PrintController {
             .filter(|active| active.id == id)
             .map(|active| active.cancel.clone())
             .ok_or(PrintControllerError::NotActive)?;
-        let result = self.worker.submit(PrintRequest {
+        let result = self.worker.submit(PrintJobRequest {
             id,
             path,
             password,
@@ -116,7 +123,7 @@ impl PrintController {
         self.active.is_some()
     }
 
-    pub(crate) fn try_recv_event(&mut self) -> Option<PrintEvent> {
+    pub(crate) fn try_recv_event(&mut self) -> Option<PrintJobEvent> {
         loop {
             let event = self.worker.try_recv_event()?;
             let is_active = self
@@ -133,9 +140,10 @@ impl PrintController {
         }
     }
 
-    pub(crate) fn shutdown(&mut self) -> Result<(), PrintWorkerError> {
+    pub(crate) fn shutdown(&mut self) -> Result<(), PrintServiceError> {
         let _ = self.cancel();
         self.active = None;
+        self.stopped = true;
         self.worker.shutdown()
     }
 }
@@ -148,11 +156,7 @@ mod tests {
     #[test]
     fn concurrent_reservation_is_rejected_and_release_is_idempotent() {
         let worker = PrintWorker::spawn_fake_idle().expect("test worker should start");
-        let mut controller = PrintController {
-            worker,
-            active: None,
-            next_id: 0,
-        };
+        let mut controller = PrintController::new(Box::new(worker));
         let first = controller.reserve_job().expect("first job should reserve");
 
         assert!(matches!(
@@ -163,6 +167,10 @@ mod tests {
         controller.release_reservation(first);
         assert!(controller.reserve_job().is_ok());
         assert!(controller.shutdown().is_ok());
+        assert!(matches!(
+            controller.reserve_job(),
+            Err(PrintControllerError::Stopped)
+        ));
         assert!(controller.shutdown().is_ok());
     }
 
@@ -190,11 +198,7 @@ mod tests {
         }
 
         let worker = PrintWorker::spawn_fake_idle().expect("test worker should start");
-        let mut controller = PrintController {
-            worker,
-            active: None,
-            next_id: 0,
-        };
+        let mut controller = PrintController::new(Box::new(worker));
         let id = controller.reserve_job().expect("job should reserve");
         let range = PrintRange::all(barepdf_core::PageCount::ONE);
         let result = controller.submit_with_password(

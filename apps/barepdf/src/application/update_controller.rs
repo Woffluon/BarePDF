@@ -1,3 +1,4 @@
+use super::ports::UpdateService;
 use crate::infrastructure::VerifiedUpdate;
 use std::path::PathBuf;
 
@@ -125,19 +126,34 @@ impl UpdateController {
     }
 
     pub(crate) fn mark_current(&mut self) {
-        self.lifecycle = UpdateLifecycle::Current;
+        if matches!(self.lifecycle, UpdateLifecycle::Checking) {
+            self.lifecycle = UpdateLifecycle::Current;
+        }
     }
 
     pub(crate) fn mark_available(&mut self, update: VerifiedUpdate) {
-        self.lifecycle = UpdateLifecycle::Available(update);
+        if matches!(self.lifecycle, UpdateLifecycle::Checking) {
+            self.lifecycle = UpdateLifecycle::Available(update);
+        }
     }
 
     pub(crate) fn mark_downloaded(&mut self, path: PathBuf, update: VerifiedUpdate) {
-        self.lifecycle = UpdateLifecycle::Verified { path, update };
+        if matches!(self.lifecycle, UpdateLifecycle::Downloading { .. }) {
+            self.lifecycle = UpdateLifecycle::Verified { path, update };
+        }
     }
 
     pub(crate) fn mark_failed(&mut self) {
-        self.lifecycle = UpdateLifecycle::Error;
+        if matches!(
+            self.lifecycle,
+            UpdateLifecycle::Checking
+                | UpdateLifecycle::Available(_)
+                | UpdateLifecycle::Downloading { .. }
+                | UpdateLifecycle::Installing(_)
+                | UpdateLifecycle::Verified { .. }
+        ) {
+            self.lifecycle = UpdateLifecycle::Error;
+        }
     }
 
     pub(crate) fn available_update(&self) -> Option<&VerifiedUpdate> {
@@ -156,7 +172,7 @@ impl UpdateController {
             UpdateLifecycle::Available(update)
             | UpdateLifecycle::Downloading { update, .. }
             | UpdateLifecycle::Installing(update)
-            | UpdateLifecycle::Verified { update, .. } => Some(update.release_url()),
+            | UpdateLifecycle::Verified { update, .. } => Some(UpdateService::release_url(update)),
             UpdateLifecycle::Ready
             | UpdateLifecycle::Checking
             | UpdateLifecycle::Current
@@ -263,6 +279,7 @@ mod tests {
         assert!(updates.downloading_progress().is_none());
 
         let available = VerifiedUpdate::for_test("2.0.0", "a".repeat(64), 1024);
+        assert!(updates.begin_check());
         updates.mark_available(available);
         assert!(updates.begin_download().is_some());
         assert_eq!(updates.ui_state(), UpdateUiState::Downloading);

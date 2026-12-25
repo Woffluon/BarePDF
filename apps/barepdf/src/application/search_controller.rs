@@ -81,17 +81,13 @@ pub fn get_scroll_target_for_match(
     match_item: &SearchMatch,
     layout: &ContinuousLayout,
 ) -> Option<f32> {
-    if let Some(first_glyph) = match_item.glyph_boxes.first() {
-        let page_offset = layout
-            .pages
-            .iter()
-            .find(|p| p.page_index == match_item.page_index)
-            .map_or(0.0, |p| p.y_offset);
-
-        Some(page_offset + first_glyph.y)
-    } else {
-        None
-    }
+    let first_glyph = match_item.glyph_boxes.first()?;
+    let page_offset = layout
+        .pages
+        .iter()
+        .find(|p| p.page_index == match_item.page_index)?
+        .y_offset;
+    Some(page_offset + first_glyph.y)
 }
 
 #[cfg(test)]

@@ -27,7 +27,8 @@ use barepdf_core::{
 };
 use barepdf_i18n::LanguageExt as _;
 use barepdf_render::{
-    Priority, RenderCommand, RenderError, RenderEvent, RenderJob, RenderKind, RenderScheduler,
+    Priority, RenderCommand, RenderError, RenderErrorEvent, RenderEvent, RenderJob, RenderKind,
+    RenderScheduler, TextGeometryFetchedEvent,
 };
 use barepdf_ui::AppWindow;
 use slint::{Image, Rgba8Pixel, SharedPixelBuffer, SharedString};
@@ -331,12 +332,13 @@ pub(crate) fn handle_render_event(
                 }
             }
         }
-        RenderEvent::TextGeometryFetched {
-            document_id,
-            generation,
-            page_index,
-            geometry,
-        } => {
+        RenderEvent::TextGeometryFetched(event) => {
+            let TextGeometryFetchedEvent {
+                document_id,
+                generation,
+                page_index,
+                geometry,
+            } = *event;
             let mut app = state.borrow_mut();
             if RenderController::accepts(
                 &app.application,
@@ -394,12 +396,13 @@ pub(crate) fn handle_render_event(
             app.generation = scheduler.bump_generation();
             refresh_generation_bound_views(&mut app, scheduler, window);
         }
-        RenderEvent::Error {
-            request_id,
-            document_id,
-            generation,
-            error,
-        } => {
+        RenderEvent::Error(event) => {
+            let RenderErrorEvent {
+                request_id,
+                document_id,
+                generation,
+                error,
+            } = *event;
             let mut app = state.borrow_mut();
             if DocumentController::is_pending(&app.application, document_id) {
                 match error {
@@ -472,7 +475,7 @@ pub(crate) fn handle_render_event(
             }
             refresh_tab_model(&app, window);
         }
-        RenderEvent::TextExtracted { .. } | RenderEvent::SearchResults { .. } => {}
+        RenderEvent::TextExtracted(_) | RenderEvent::SearchResults(_) => {}
     }
 }
 
@@ -648,7 +651,7 @@ pub(crate) fn render_visible_pages(
             if !send_render_command(
                 app,
                 scheduler,
-                RenderCommand::RenderPage(RenderJob {
+                RenderCommand::RenderPage(Box::new(RenderJob {
                     request_id: RequestId::new(unique_id()),
                     generation: app.generation,
                     document_id,
@@ -662,7 +665,7 @@ pub(crate) fn render_visible_pages(
                         Priority::Prefetch
                     },
                     kind: RenderKind::Page,
-                }),
+                })),
             ) {
                 tracing::debug!(
                     document_id = document_id.get(),
@@ -903,7 +906,7 @@ fn queue_thumbnail_render_at(
     let sent = send_render_command(
         app,
         scheduler,
-        RenderCommand::RenderPage(RenderJob {
+        RenderCommand::RenderPage(Box::new(RenderJob {
             request_id,
             generation: app.generation,
             document_id,
@@ -913,7 +916,7 @@ fn queue_thumbnail_render_at(
             rotation: app.rotation,
             priority: Priority::Thumbnail,
             kind: RenderKind::Thumbnail,
-        }),
+        })),
     );
     let entry = app
         .thumbnail_attempts

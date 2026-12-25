@@ -23,7 +23,7 @@ use barepdf_core::{
     ZoomFactor, ZoomMode, MAX_DOCUMENT_PAGES, MAX_OUTLINE_ITEMS,
 };
 use barepdf_i18n::ResolvedLanguage;
-use barepdf_render::{RenderError, RenderEvent, RenderKind, RenderScheduler};
+use barepdf_render::{RenderError, RenderErrorEvent, RenderEvent, RenderKind, RenderScheduler};
 use barepdf_ui::{AppWindow, ThemeTokens};
 use slint::{ComponentHandle, Image, Rgba8Pixel, SharedPixelBuffer};
 use std::cell::RefCell;
@@ -747,12 +747,12 @@ fn assert_failed_opens_clear_passwords(
     let doc2 = active_doc_id(state);
     assert_ne!(doc1, doc2);
     handle_render_event(
-        RenderEvent::Error {
+        RenderEvent::Error(Box::new(RenderErrorEvent {
             request_id: None,
             document_id: doc2,
             generation: None,
             error: RenderError::Pdf(PdfError::InvalidPdfReason("corrupt".into())),
-        },
+        })),
         window,
         state,
         scheduler,
@@ -835,12 +835,12 @@ fn begin_open_and_render_events_manage_secret_password_lifecycle() {
         assert!(state.borrow().document_password(doc1).is_none());
 
         handle_render_event(
-            RenderEvent::Error {
+            RenderEvent::Error(Box::new(RenderErrorEvent {
                 request_id: None,
                 document_id: doc1,
                 generation: None,
                 error: RenderError::Pdf(PdfError::IncorrectPassword),
-            },
+            })),
             &window,
             &state,
             &scheduler,

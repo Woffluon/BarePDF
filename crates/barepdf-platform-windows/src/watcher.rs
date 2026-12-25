@@ -480,7 +480,6 @@ impl DocumentFileWatcherTrait for WindowsDocumentFileWatcher {
 }
 
 pub use WindowsDocumentFileWatcher as DocumentFileWatcher;
-pub use WindowsDocumentFileWatcher as FileChangeWatcher;
 
 #[cfg(test)]
 mod tests {

@@ -45,7 +45,7 @@ pub use printing::{PrintOrientation, WindowsPrinterDialog, WindowsPrinterSink};
 #[cfg(windows)]
 pub use shell::{enable_safe_dll_search_order, open_url, trigger_virtual_keyboard};
 #[cfg(windows)]
-pub use watcher::{DocumentFileWatcher, FileChangeWatcher, WindowsDocumentFileWatcher};
+pub use watcher::{DocumentFileWatcher, WindowsDocumentFileWatcher};
 #[cfg(windows)]
 pub use window_chrome::{
     apply_frameless_style, apply_window_placement, begin_native_drag, capture_window_placement,

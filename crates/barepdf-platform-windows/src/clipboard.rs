@@ -1,5 +1,5 @@
 use arboard::Clipboard;
-use barepdf_platform::PlatformError;
+use barepdf_platform::{ClipboardProvider, PlatformError};
 use std::sync::Mutex;
 
 pub struct WindowsClipboard {
@@ -84,6 +84,16 @@ impl WindowsClipboard {
             operation,
             source: Box::new(source),
         })
+    }
+}
+
+impl ClipboardProvider for WindowsClipboard {
+    fn set_text(&self, text: &str) -> Result<(), PlatformError> {
+        WindowsClipboard::set_text(self, text)
+    }
+
+    fn get_text(&self) -> Result<String, PlatformError> {
+        WindowsClipboard::get_text(self)
     }
 }
 

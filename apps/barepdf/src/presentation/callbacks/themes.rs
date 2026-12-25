@@ -361,6 +361,7 @@ pub(super) fn connect_theme_callbacks(
     let weak = window.as_weak();
     let state_hsv = state.clone();
     let prefs_hsv = preferences_path.to_path_buf();
+    let hsv_persist_timer = Rc::new(slint::Timer::default());
     window.on_request_studio_hsv_changed(move |h, s, v| {
         let Some(window) = weak.upgrade() else {
             return;
@@ -395,7 +396,19 @@ pub(super) fn connect_theme_callbacks(
         window.set_studio_status_message(SharedString::default());
         apply_active_theme(&window, &app.preferences);
         refresh_custom_theme_models(&app, &window, false);
-        persist_preferences(&app.preferences, &prefs_hsv, Some(&window));
+        drop(app);
+        let state_debounced = state_hsv.clone();
+        let prefs_debounced = prefs_hsv.clone();
+        let weak_debounced = window.as_weak();
+        hsv_persist_timer.start(
+            slint::TimerMode::SingleShot,
+            std::time::Duration::from_millis(150),
+            move || {
+                let app = state_debounced.borrow();
+                let win = weak_debounced.upgrade();
+                persist_preferences(&app.preferences, &prefs_debounced, win.as_ref());
+            },
+        );
     });
 
     let weak = window.as_weak();

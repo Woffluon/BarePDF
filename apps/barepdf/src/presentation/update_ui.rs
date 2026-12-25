@@ -4,10 +4,8 @@ use crate::application::UpdateUiState;
 use crate::diagnostics::{self, DiagnosticEvent};
 use crate::infrastructure::platform::is_installed_build;
 use crate::infrastructure::{
-    check_not_rollback, UpdateCheckCanceller, UpdateCommand, UpdateEvent,
-    AUTO_CHECK_INTERVAL_SECONDS, CURRENT_VERSION,
+    check_not_rollback, UpdateCheckCanceller, UpdateCommand, UpdateEvent, CURRENT_VERSION,
 };
-use barepdf_core::UserPreferences;
 use barepdf_i18n::{LanguageExt as _, ResolvedLanguage};
 use barepdf_ui::AppWindow;
 use slint::SharedString;
@@ -295,13 +293,6 @@ fn downloading_update_ui(
     (msg.to_string(), 0.0, version_diff, title)
 }
 
-#[allow(dead_code)]
-pub(crate) fn update_check_is_due(preferences: &UserPreferences, now: u64) -> bool {
-    preferences
-        .last_update_check_unix
-        .is_none_or(|last| last > now || now - last >= AUTO_CHECK_INTERVAL_SECONDS)
-}
-
 pub(crate) fn startup_update_check_should_run(app: &AppState) -> bool {
     app.update
         .allows_automatic_checks(app.preferences.update_checks_enabled)
@@ -316,7 +307,14 @@ pub(crate) fn unix_timestamp() -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::infrastructure::{UpdateFailure, VerifiedUpdate};
+    use crate::infrastructure::{UpdateFailure, VerifiedUpdate, AUTO_CHECK_INTERVAL_SECONDS};
+    use barepdf_core::UserPreferences;
+
+    fn update_check_is_due(preferences: &UserPreferences, now: u64) -> bool {
+        preferences
+            .last_update_check_unix
+            .is_none_or(|last| last > now || now - last >= AUTO_CHECK_INTERVAL_SECONDS)
+    }
 
     #[test]
     fn startup_update_check_runs_when_enabled_regardless_of_last_check_timestamp() {
@@ -391,24 +389,28 @@ mod tests {
             let state = Rc::new(RefCell::new(AppState::new(preferences)));
 
             // 1. Error does NOT record timestamp
+            assert!(state.borrow_mut().update.begin_check());
             let err = UpdateFailure::Rejected("test failure");
             handle_update_event(UpdateEvent::Error(err), &window, &state, &prefs_path);
             assert_eq!(state.borrow().preferences.last_update_check_unix, None);
             assert_eq!(state.borrow().update.ui_state(), UpdateUiState::Error);
 
             // 2. UpToDate records timestamp
+            assert!(state.borrow_mut().update.begin_check());
             handle_update_event(UpdateEvent::UpToDate, &window, &state, &prefs_path);
             let first_ts = state.borrow().preferences.last_update_check_unix;
             assert!(first_ts.is_some());
             assert_eq!(state.borrow().update.ui_state(), UpdateUiState::Current);
 
             // 3. Error afterwards does not erase or overwrite the timestamp
+            assert!(state.borrow_mut().update.begin_check());
             let err2 = UpdateFailure::Rejected("subsequent failure");
             handle_update_event(UpdateEvent::Error(err2), &window, &state, &prefs_path);
             assert_eq!(state.borrow().preferences.last_update_check_unix, first_ts);
             assert_eq!(state.borrow().update.ui_state(), UpdateUiState::Error);
 
             // 4. Available records new timestamp
+            assert!(state.borrow_mut().update.begin_check());
             let update = VerifiedUpdate::for_test("2.0.0", "a".repeat(64), 1024);
             handle_update_event(
                 UpdateEvent::Available(update.clone()),
@@ -420,6 +422,7 @@ mod tests {
             assert_eq!(state.borrow().update.ui_state(), UpdateUiState::Available);
 
             // 5. Downloaded transitions to Verified state
+            assert!(state.borrow_mut().update.begin_download().is_some());
             let path = std::path::PathBuf::from("/tmp/barepdf_2.0.0_amd64.deb");
             let lang = state.borrow().preferences.language.resolve();
             handle_update_event(
@@ -449,6 +452,7 @@ mod tests {
             };
             let state = Rc::new(RefCell::new(AppState::new(preferences)));
 
+            assert!(state.borrow_mut().update.begin_check());
             let update = VerifiedUpdate::for_test("2.0.0", "a".repeat(64), 10 * 1024 * 1024);
             handle_update_event(
                 UpdateEvent::Available(update.clone()),
@@ -529,6 +533,7 @@ mod tests {
             let state = Rc::new(RefCell::new(AppState::new(preferences)));
 
             // Downgrade must be rejected without lowering last_seen_update_version.
+            assert!(state.borrow_mut().update.begin_check());
             let older = VerifiedUpdate::for_test("1.9.0", "a".repeat(64), 1024);
             handle_update_event(UpdateEvent::Available(older), &window, &state, &prefs_path);
             assert_eq!(state.borrow().update.ui_state(), UpdateUiState::Error);
@@ -544,6 +549,7 @@ mod tests {
             assert!(window.get_banner_text().as_str().contains("rollback"));
 
             // Equal version is accepted without changing the high-water mark.
+            assert!(state.borrow_mut().update.begin_check());
             let equal = VerifiedUpdate::for_test("2.0.0", "b".repeat(64), 1024);
             handle_update_event(UpdateEvent::Available(equal), &window, &state, &prefs_path);
             assert_eq!(state.borrow().update.ui_state(), UpdateUiState::Available);
@@ -557,6 +563,7 @@ mod tests {
             );
 
             // Newer version advances the high-water mark.
+            assert!(state.borrow_mut().update.begin_check());
             let newer = VerifiedUpdate::for_test("2.1.0", "c".repeat(64), 1024);
             handle_update_event(UpdateEvent::Available(newer), &window, &state, &prefs_path);
             assert_eq!(state.borrow().update.ui_state(), UpdateUiState::Available);

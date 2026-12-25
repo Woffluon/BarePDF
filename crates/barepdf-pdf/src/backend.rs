@@ -2,7 +2,7 @@ use barepdf_core::{
     AnnotationRecord, DocumentAnnotations, PageCount, PageIndex, PageTextGeometry, PdfError,
     Rotation,
 };
-pub use barepdf_core::{FormFieldRecord, FormFieldType, InvalidBitmap, RawBitmap};
+pub use barepdf_core::{FormFieldRecord, FormFieldType, InvalidBitmap, OutlineNode, RawBitmap};
 use std::path::Path;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -12,13 +12,6 @@ pub struct TextSpan {
     pub y: f32,
     pub width: f32,
     pub height: f32,
-}
-
-#[derive(Debug, Clone, PartialEq)]
-pub struct OutlineNode {
-    pub title: String,
-    pub page_index: Option<u32>,
-    pub children: Vec<OutlineNode>,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]

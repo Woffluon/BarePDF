@@ -3,6 +3,8 @@
 use super::caches::PageOverlayCache;
 use super::sessions::{CropPreviewState, CROP_PREVIEW_REQUEST_MASK, PRINT_PREVIEW_REQUEST_MASK};
 use super::*;
+use crate::application::ActiveToolJob;
+use crate::infrastructure::{CancellationToken, ToolJobKey};
 use barepdf_core::{PageIndex, PageTextGeometry};
 use slint::Image;
 use std::path::PathBuf;
@@ -73,12 +75,12 @@ fn active_tool_job_and_background_io_keep_unified_pump_active_without_250ms_lag(
     let now = Instant::now();
     assert!(!app.pump_requires_active(now));
 
-    app.tools.active_tool_job = Some(ActiveToolJob {
+    app.tool_controller.set_active_for_test(Some(ActiveToolJob {
         key: ToolJobKey::new(1, 1, 1),
         cancellation: CancellationToken::new(),
-    });
+    }));
     assert!(app.pump_requires_active(now));
-    app.tools.active_tool_job = None;
+    app.tool_controller.clear_active();
     assert!(!app.pump_requires_active(now));
 }
 
@@ -695,7 +697,7 @@ fn modular_sessions_defaults() {
     assert_eq!(app.tools.tools_merge_files, Vec::<PathBuf>::new());
     assert_eq!(app.tools.next_tool_job_id, 1);
     assert_eq!(app.tools.tool_source_token, 1);
-    assert!(app.tools.active_tool_job.is_none());
+    assert!(!app.tool_controller.is_busy());
 
     assert!(app.drawing.is_pan());
     assert_eq!(app.drawing.drawing_width_pts, 4.0);

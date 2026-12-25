@@ -154,7 +154,7 @@ pub(super) fn request_print_preview_render(
     app.print
         .print_preview
         .expect_render(request_id, page_index);
-    let command = RenderCommand::RenderPage(RenderJob {
+    let command = RenderCommand::RenderPage(Box::new(RenderJob {
         request_id,
         generation: app.generation,
         document_id,
@@ -164,7 +164,7 @@ pub(super) fn request_print_preview_render(
         rotation: render_rotation,
         priority: Priority::Visible,
         kind: RenderKind::Page,
-    });
+    }));
     window.set_print_preview_has_image(false);
     if !send_render_command(app, scheduler, command)
         && app
@@ -209,11 +209,13 @@ pub(super) fn populate_print_preview_printers(window: &AppWindow, installed: &[I
             default_idx = i;
         }
     }
-    if names.is_empty() {
-        names.push(SharedString::from("Microsoft Print to PDF"));
-    }
     window.set_print_preview_printers(ModelRc::new(VecModel::from(names)));
-    window.set_print_preview_selected_printer(i32::try_from(default_idx).unwrap_or(0));
+    let selected = if installed.is_empty() {
+        -1
+    } else {
+        i32::try_from(default_idx).unwrap_or(0)
+    };
+    window.set_print_preview_selected_printer(selected);
 }
 
 pub(super) struct DeferredPrinterSink<F> {
@@ -567,12 +569,20 @@ fn submit_print_job(
     else {
         return;
     };
-    let selected_printer_idx =
-        usize::try_from(window.get_print_preview_selected_printer().max(0)).unwrap_or(0);
-    let printer_name = window
-        .get_print_preview_printers()
-        .row_data(selected_printer_idx)
-        .map_or_else(|| "Microsoft Print to PDF".to_string(), |s| s.to_string());
+    let selected_printer_raw = window.get_print_preview_selected_printer();
+    let Some(printer_name) = usize::try_from(selected_printer_raw)
+        .ok()
+        .and_then(|idx| window.get_print_preview_printers().row_data(idx))
+        .map(|s| s.to_string())
+        .filter(|s| !s.trim().is_empty())
+    else {
+        show_banner(
+            window,
+            barepdf_i18n::t(language, "print.unavailable"),
+            false,
+        );
+        return;
+    };
     let Some(range) = resolve_print_range(window, state, &range_input, page_count, language) else {
         return;
     };
@@ -726,13 +736,14 @@ pub(crate) fn handle_print_event(event: PrintEvent, window: &AppWindow) {
         PrintEvent::Failed { job_id, message } => {
             window.set_print_active(false);
             window.set_print_progress(0.0);
+            let safe_message = crate::diagnostics::redact_sensitive_info(&message);
             tracing::error!(
                 job_id = %job_id.get(),
-                error = %message,
+                error = %safe_message,
                 "Print failed in event handler"
             );
             let formatted_error = format!(
-                "{}: {message}",
+                "{}: {safe_message}",
                 barepdf_i18n::t(window_language(window), "print.status.failed")
             );
             window.set_print_status(SharedString::from(&formatted_error));

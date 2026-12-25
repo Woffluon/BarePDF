@@ -7,27 +7,23 @@ pub(crate) fn save_annotations_with_mode_and_secret_password(
     annotations: &DocumentAnnotations,
     output_path: &Path,
     mode: AnnotationSaveMode,
-    mut password: Option<SecretPassword>,
+    password: Option<&SecretPassword>,
 ) -> Result<(), String> {
-    let result = PdfOperations::save_annotations_with_mode(
+    PdfOperations::save_annotations_with_mode(
         source_path,
         annotations,
         output_path,
-        password.as_ref().map(SecretPassword::expose),
+        password.map(SecretPassword::expose),
         mode,
     )
-    .map_err(|err| super::format_error_with_source(&err));
-    if let Some(ref mut secret) = password {
-        secret.clear();
-    }
-    result
+    .map_err(|err| super::format_error_with_source(&err))
 }
 
 pub(crate) fn save_annotations_with_secret_password(
     source_path: &Path,
     annotations: &DocumentAnnotations,
     output_path: &Path,
-    password: Option<SecretPassword>,
+    password: Option<&SecretPassword>,
 ) -> Result<(), String> {
     save_annotations_with_mode_and_secret_password(
         source_path,
@@ -110,7 +106,7 @@ mod tests {
             &source,
             &annotations,
             &output_wrong,
-            Some(SecretPassword::new("wrong-password".into())),
+            Some(&SecretPassword::new("wrong-password".into())),
         )
         .is_err());
         assert!(!output_wrong.exists());
@@ -119,7 +115,7 @@ mod tests {
             &source,
             &annotations,
             &output_ok,
-            Some(SecretPassword::new("right-password".into())),
+            Some(&SecretPassword::new("right-password".into())),
         )
         .expect("encrypted annotation save succeeds with active secret password");
         assert!(output_ok.exists());
@@ -150,7 +146,7 @@ mod tests {
             &annotations,
             &output_flat,
             AnnotationSaveMode::Flatten,
-            Some(SecretPassword::new("right-password".into())),
+            Some(&SecretPassword::new("right-password".into())),
         )
         .expect("encrypted flattened annotation save succeeds");
         let flat_doc = engine

@@ -17,15 +17,17 @@ pub(crate) use preferences_store::{
     default_config_path, load, persist_preferences_async, persist_preferences_sync,
     PreferencesLoadError,
 };
-pub(crate) use print_worker::{PrintEvent, PrintRequest, PrintWorker, PrintWorkerError};
+pub(crate) use print_worker::{PrintEvent, PrintWorker};
 pub(crate) use tool_worker::{
     ToolEvent, ToolJobKey, ToolOperation, ToolOutcome, ToolRequest, ToolWorker,
 };
 #[cfg(test)]
 pub(crate) use update::UpdateFailure;
+#[cfg(test)]
+pub(crate) use update::AUTO_CHECK_INTERVAL_SECONDS;
 pub(crate) use update::{
     check_not_rollback, start_worker as start_update_worker, UpdateCheckCanceller, UpdateCommand,
-    UpdateEvent, UpdateWorker, VerifiedUpdate, AUTO_CHECK_INTERVAL_SECONDS, CURRENT_VERSION,
+    UpdateEvent, UpdateWorker, VerifiedUpdate, CURRENT_VERSION,
 };
 
 /// Formats an error along with its `source()` chain without duplicating substrings.

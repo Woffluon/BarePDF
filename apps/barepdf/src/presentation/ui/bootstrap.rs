@@ -112,8 +112,10 @@ impl RuntimeHandles {
 
         let state = Rc::new(RefCell::new(AppState::new(preferences)));
         scheduler.set_invert_colors(state.borrow().preferences.invert_colors);
-        let print_controller = match PrintController::spawn() {
-            Ok(controller) => Some(Rc::new(RefCell::new(controller))),
+        let print_controller = match crate::infrastructure::PrintWorker::spawn() {
+            Ok(worker) => Some(Rc::new(RefCell::new(PrintController::new(Box::new(
+                worker,
+            ))))),
             Err(error) => {
                 diagnostics::warn_redacted(DiagnosticEvent::PrintWorkerStart, &error);
                 None
@@ -154,8 +156,13 @@ fn restore_initial_documents(runtime: &RuntimeHandles) {
     } else if has_saved_tabs {
         let saved_tabs = runtime.state.borrow().preferences.open_tabs.clone();
         let active_index = runtime.state.borrow().preferences.active_tab_index;
-        for session in saved_tabs {
+        let mut remapped_active_index = None;
+        let mut opened_count = 0usize;
+        for (original_index, session) in saved_tabs.into_iter().enumerate() {
             if session.path.is_file() {
+                if original_index == active_index {
+                    remapped_active_index = Some(opened_count);
+                }
                 begin_open(
                     session.path,
                     None,
@@ -163,11 +170,13 @@ fn restore_initial_documents(runtime: &RuntimeHandles) {
                     &runtime.scheduler,
                     &runtime.window,
                 );
+                opened_count = opened_count.saturating_add(1);
             }
         }
         let tabs_len = runtime.state.borrow().application.tabs.tabs().len();
-        if tabs_len > 0 && active_index < tabs_len {
-            let tab_id = runtime.state.borrow().application.tabs.tabs()[active_index].id;
+        if tabs_len > 0 {
+            let target_index = remapped_active_index.unwrap_or(0).min(tabs_len - 1);
+            let tab_id = runtime.state.borrow().application.tabs.tabs()[target_index].id;
             runtime.state.borrow_mut().application.tabs.activate(tab_id);
             crate::presentation::models::refresh_tab_model(
                 &runtime.state.borrow(),
@@ -175,15 +184,11 @@ fn restore_initial_documents(runtime: &RuntimeHandles) {
             );
         }
     } else if should_open_welcome {
-        if let Some(path) = ensure_welcome_document() {
-            begin_open(
-                path,
-                None,
-                &runtime.state,
-                &runtime.scheduler,
-                &runtime.window,
-            );
-        }
+        let _ = runtime.state.borrow_mut().spawn_background_io(|| {
+            crate::presentation::state::BackgroundUiEvent::WelcomeDocumentReady(
+                ensure_welcome_document(),
+            )
+        });
     }
 }
 
