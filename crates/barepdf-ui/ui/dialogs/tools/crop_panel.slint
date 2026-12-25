@@ -1,0 +1,874 @@
+import { LineEdit } from "std-widgets.slint";
+import { ThemeTokens } from "../../tokens.slint";
+import { ThumbnailItem } from "../../types.slint";
+import {
+    CropDragHandle,
+    PageRangeBar,
+    PageSelectionGrid,
+    SegmentedItem,
+    SegmentedTrack,
+    ToolDropZone,
+} from "./primitives.slint";
+
+export component CropPanel inherits VerticalLayout {
+    in property <bool> wide-layout: true;
+    in property <bool> is-working: false;
+    in property <float> px-per-pt: 96.0 / 72.0;
+    in-out property <int> crop-preset: 1;
+    in-out property <string> crop-left-input: "36";
+    in-out property <string> crop-bottom-input: "36";
+    in-out property <string> crop-right-input: "36";
+    in-out property <string> crop-top-input: "36";
+    in property <float> crop-page-width: 612.0;
+    in property <float> crop-page-height: 792.0;
+    in-out property <int> crop-preview-page-index: 0;
+    in property <image> crop-preview-image;
+    in property <bool> crop-preview-has-image: false;
+    in property <bool> crop-unit-px: false;
+    in property <float> crop-left-pt: 36.0;
+    in property <float> crop-right-pt: 36.0;
+    in property <float> crop-top-pt: 36.0;
+    in property <float> crop-bottom-pt: 36.0;
+    in-out property <string> page-range-input: "";
+    in property <[ThumbnailItem]> page-thumbnails: [];
+    in-out property <length> tool-thumbnail-scroll-y: 0px;
+    in-out property <length> tool-thumbnail-viewport-height: 240px;
+    in-out property <int> tool-thumbnail-cols: 4;
+
+    in property <string> text-drop-crop: "";
+    in property <string> text-crop-preset: "";
+    in property <string> text-crop-unit-pt: "pt";
+    in property <string> text-crop-unit-px: "px";
+    in property <string> text-crop-preset-narrow: "";
+    in property <string> text-crop-preset-normal: "";
+    in property <string> text-crop-preset-wide: "";
+    in property <string> text-crop-preset-custom: "";
+    in property <string> text-crop-left: "";
+    in property <string> text-crop-right: "";
+    in property <string> text-crop-top: "";
+    in property <string> text-crop-bottom: "";
+    in property <string> text-crop-placeholder: "";
+    in property <string> text-pages-select-all: "";
+    in property <string> text-pages-clear-selection: "";
+    in property <string> text-pages-empty-hint: "";
+    in property <string> text-crop-preview: "";
+    in property <string> text-crop-preview-prev: "";
+    in property <string> text-crop-preview-next: "";
+    in property <string> text-crop-canvas-hint: "";
+
+    callback drop-files(data-transfer, int);
+    callback toggle-crop-unit(bool);
+    callback apply-crop-pts(float, float, float, float, bool, bool);
+    callback crop-preset-selected(int);
+    callback crop-input-edited(int, string);
+    callback crop-input-committed(int);
+    callback crop-input-focused(int, bool);
+    callback crop-preview-page-changed(int);
+    callback select-all-pages();
+    callback clear-pages();
+    callback select-page(int, bool, bool);
+    callback visible-range-changed(int, int);
+
+    private property <float> drag-start-left-pt: 36.0;
+    private property <float> drag-start-right-pt: 36.0;
+    private property <float> drag-start-top-pt: 36.0;
+    private property <float> drag-start-bottom-pt: 36.0;
+
+    function snapshot-crop-drag-start() {
+        root.drag-start-left-pt = root.crop-left-pt;
+        root.drag-start-right-pt = root.crop-right-pt;
+        root.drag-start-top-pt = root.crop-top-pt;
+        root.drag-start-bottom-pt = root.crop-bottom-pt;
+    }
+
+    vertical-stretch: 1;
+    spacing: 8px;
+
+    ToolDropZone {
+        label: root.text-drop-crop;
+        dropped(data) => { root.drop-files(data, 5); }
+    }
+
+    HorizontalLayout {
+        vertical-stretch: 1;
+        spacing: 14px;
+
+        // Left: Preset + Unit Toggle + Synchronized Margin Inputs + Page Selector
+        VerticalLayout {
+            horizontal-stretch: 1;
+            min-width: 220px;
+            spacing: 6px;
+
+            VerticalLayout {
+                spacing: 4px;
+                HorizontalLayout {
+                    alignment: space-between;
+                    spacing: 8px;
+                    Text {
+                        text: root.text-crop-preset;
+                        color: ThemeTokens.text-muted;
+                        font-size: 11px;
+                        font-weight: 600;
+                        vertical-alignment: center;
+                        overflow: elide;
+                        horizontal-stretch: 1;
+                        min-width: 0px;
+                    }
+                    SegmentedTrack {
+                        width: 96px;
+                        height: 24px;
+                        SegmentedItem {
+                            label: root.text-crop-unit-pt;
+                            active: !root.crop-unit-px;
+                            enabled: !root.is-working;
+                            clicked => { root.toggle-crop-unit(false); }
+                        }
+                        SegmentedItem {
+                            label: root.text-crop-unit-px;
+                            active: root.crop-unit-px;
+                            enabled: !root.is-working;
+                            clicked => { root.toggle-crop-unit(true); }
+                        }
+                    }
+                }
+                SegmentedTrack {
+                    height: 30px;
+                    SegmentedItem {
+                        label: root.text-crop-preset-narrow;
+                        active: root.crop-preset == 0;
+                        enabled: !root.is-working;
+                        clicked => {
+                            root.crop-preset = 0;
+                            root.apply-crop-pts(18.0, 18.0, 18.0, 18.0, true, true);
+                            root.crop-preset-selected(0);
+                        }
+                    }
+                    SegmentedItem {
+                        label: root.text-crop-preset-normal;
+                        active: root.crop-preset == 1;
+                        enabled: !root.is-working;
+                        clicked => {
+                            root.crop-preset = 1;
+                            root.apply-crop-pts(36.0, 36.0, 36.0, 36.0, true, true);
+                            root.crop-preset-selected(1);
+                        }
+                    }
+                    SegmentedItem {
+                        label: root.text-crop-preset-wide;
+                        active: root.crop-preset == 2;
+                        enabled: !root.is-working;
+                        clicked => {
+                            root.crop-preset = 2;
+                            root.apply-crop-pts(54.0, 54.0, 54.0, 54.0, true, true);
+                            root.crop-preset-selected(2);
+                        }
+                    }
+                    SegmentedItem {
+                        label: root.text-crop-preset-custom;
+                        active: root.crop-preset == 3;
+                        enabled: !root.is-working;
+                        clicked => { root.crop-preset-selected(3); }
+                    }
+                }
+            }
+
+            // 2x2 margin offset grid (synchronized two-way with interactive canvas)
+            HorizontalLayout {
+                spacing: 10px;
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    min-width: 0px;
+                    spacing: 3px;
+                    HorizontalLayout {
+                        alignment: space-between;
+                        spacing: 4px;
+                        Text {
+                            text: root.text-crop-left;
+                            color: ThemeTokens.text-muted;
+                            font-size: 11px;
+                            overflow: elide;
+                            horizontal-stretch: 1;
+                            min-width: 0px;
+                            vertical-alignment: center;
+                        }
+                        Text {
+                            text: root.crop-unit-px ? root.text-crop-unit-px : root.text-crop-unit-pt;
+                            color: ThemeTokens.accent;
+                            font-size: 10px;
+                            font-weight: 600;
+                            vertical-alignment: center;
+                        }
+                    }
+                    LineEdit {
+                        text <=> root.crop-left-input;
+                        enabled: !root.is-working;
+                        min-width: 64px;
+                        horizontal-stretch: 1;
+                        height: 32px;
+                        edited => { root.crop-input-edited(0, self.text); }
+                        accepted => { root.crop-input-committed(0); }
+                        changed has-focus => {
+                            root.crop-input-focused(0, self.has-focus);
+                            if (!self.has-focus) { root.crop-input-committed(0); }
+                        }
+                        key-pressed(event) => {
+                            if (event.modifiers.control && (event.text == "V" || event.text == "\u{0016}")) {
+                                self.paste();
+                                return accept;
+                            }
+                            return reject;
+                        }
+                    }
+                }
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    min-width: 0px;
+                    spacing: 3px;
+                    HorizontalLayout {
+                        alignment: space-between;
+                        spacing: 4px;
+                        Text {
+                            text: root.text-crop-right;
+                            color: ThemeTokens.text-muted;
+                            font-size: 11px;
+                            overflow: elide;
+                            horizontal-stretch: 1;
+                            min-width: 0px;
+                            vertical-alignment: center;
+                        }
+                        Text {
+                            text: root.crop-unit-px ? root.text-crop-unit-px : root.text-crop-unit-pt;
+                            color: ThemeTokens.accent;
+                            font-size: 10px;
+                            font-weight: 600;
+                            vertical-alignment: center;
+                        }
+                    }
+                    LineEdit {
+                        text <=> root.crop-right-input;
+                        enabled: !root.is-working;
+                        min-width: 64px;
+                        horizontal-stretch: 1;
+                        height: 32px;
+                        edited => { root.crop-input-edited(1, self.text); }
+                        accepted => { root.crop-input-committed(1); }
+                        changed has-focus => {
+                            root.crop-input-focused(1, self.has-focus);
+                            if (!self.has-focus) { root.crop-input-committed(1); }
+                        }
+                        key-pressed(event) => {
+                            if (event.modifiers.control && (event.text == "V" || event.text == "\u{0016}")) {
+                                self.paste();
+                                return accept;
+                            }
+                            return reject;
+                        }
+                    }
+                }
+            }
+            HorizontalLayout {
+                spacing: 10px;
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    min-width: 0px;
+                    spacing: 3px;
+                    HorizontalLayout {
+                        alignment: space-between;
+                        spacing: 4px;
+                        Text {
+                            text: root.text-crop-top;
+                            color: ThemeTokens.text-muted;
+                            font-size: 11px;
+                            overflow: elide;
+                            horizontal-stretch: 1;
+                            min-width: 0px;
+                            vertical-alignment: center;
+                        }
+                        Text {
+                            text: root.crop-unit-px ? root.text-crop-unit-px : root.text-crop-unit-pt;
+                            color: ThemeTokens.accent;
+                            font-size: 10px;
+                            font-weight: 600;
+                            vertical-alignment: center;
+                        }
+                    }
+                    LineEdit {
+                        text <=> root.crop-top-input;
+                        enabled: !root.is-working;
+                        min-width: 64px;
+                        horizontal-stretch: 1;
+                        height: 32px;
+                        edited => { root.crop-input-edited(2, self.text); }
+                        accepted => { root.crop-input-committed(2); }
+                        changed has-focus => {
+                            root.crop-input-focused(2, self.has-focus);
+                            if (!self.has-focus) { root.crop-input-committed(2); }
+                        }
+                        key-pressed(event) => {
+                            if (event.modifiers.control && (event.text == "V" || event.text == "\u{0016}")) {
+                                self.paste();
+                                return accept;
+                            }
+                            return reject;
+                        }
+                    }
+                }
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    min-width: 0px;
+                    spacing: 3px;
+                    HorizontalLayout {
+                        alignment: space-between;
+                        spacing: 4px;
+                        Text {
+                            text: root.text-crop-bottom;
+                            color: ThemeTokens.text-muted;
+                            font-size: 11px;
+                            overflow: elide;
+                            horizontal-stretch: 1;
+                            min-width: 0px;
+                            vertical-alignment: center;
+                        }
+                        Text {
+                            text: root.crop-unit-px ? root.text-crop-unit-px : root.text-crop-unit-pt;
+                            color: ThemeTokens.accent;
+                            font-size: 10px;
+                            font-weight: 600;
+                            vertical-alignment: center;
+                        }
+                    }
+                    LineEdit {
+                        text <=> root.crop-bottom-input;
+                        enabled: !root.is-working;
+                        min-width: 64px;
+                        horizontal-stretch: 1;
+                        height: 32px;
+                        edited => { root.crop-input-edited(3, self.text); }
+                        accepted => { root.crop-input-committed(3); }
+                        changed has-focus => {
+                            root.crop-input-focused(3, self.has-focus);
+                            if (!self.has-focus) { root.crop-input-committed(3); }
+                        }
+                        key-pressed(event) => {
+                            if (event.modifiers.control && (event.text == "V" || event.text == "\u{0016}")) {
+                                self.paste();
+                                return accept;
+                            }
+                            return reject;
+                        }
+                    }
+                }
+            }
+
+            PageRangeBar {
+                range-text <=> root.page-range-input;
+                placeholder-text: root.text-crop-placeholder;
+                btn-select-all: root.text-pages-select-all;
+                btn-clear: root.text-pages-clear-selection;
+                enabled: !root.is-working;
+                select-all => { root.select-all-pages(); }
+                clear => { root.clear-pages(); }
+            }
+
+            PageSelectionGrid {
+                vertical-stretch: 1;
+                min-height: 70px;
+                card-width: 82px;
+                card-height: 112px;
+                items: root.page-thumbnails;
+                empty-hint: root.text-pages-empty-hint;
+                interactive: !root.is-working;
+                scroll-y <=> root.tool-thumbnail-scroll-y;
+                viewport-height <=> root.tool-thumbnail-viewport-height;
+                grid-cols <=> root.tool-thumbnail-cols;
+                page-clicked(pidx, ctrl, shift) => {
+                    root.select-page(pidx, ctrl, shift);
+                    root.crop-preview-page-index = pidx;
+                    root.crop-preview-page-changed(pidx);
+                }
+                visible-range-changed(first, count) => { root.visible-range-changed(first, count); }
+            }
+        }
+
+        // Right: Expanded Interactive Photo-Editor Crop Canvas
+        Rectangle {
+            min-width: root.wide-layout ? 320px : 220px;
+            horizontal-stretch: 1.15;
+            border-radius: ThemeTokens.control-radius;
+            background: ThemeTokens.layer;
+            border-width: 1px;
+            border-color: ThemeTokens.stroke;
+
+            property <float> pw: Math.max(root.crop-page-width, 1.0);
+            property <float> ph: Math.max(root.crop-page-height, 1.0);
+            property <float> ml: Math.max(0.0, root.crop-left-pt);
+            property <float> mr: Math.max(0.0, root.crop-right-pt);
+            property <float> mt: Math.max(0.0, root.crop-top-pt);
+            property <float> mb: Math.max(0.0, root.crop-bottom-pt);
+            property <float> min-w-ratio: Math.min(12.0 / self.pw, 0.95);
+            property <float> min-h-ratio: Math.min(12.0 / self.ph, 0.95);
+            property <float> lf: Math.min(self.ml / self.pw, 1.0 - self.min-w-ratio);
+            property <float> rf: Math.min(self.mr / self.pw, 1.0 - self.min-w-ratio - self.lf);
+            property <float> tf: Math.min(self.mt / self.ph, 1.0 - self.min-h-ratio);
+            property <float> bf: Math.min(self.mb / self.ph, 1.0 - self.min-h-ratio - self.tf);
+
+            VerticalLayout {
+                padding: 10px;
+                spacing: 8px;
+
+                // Header + < / > Preview Page Stepper (never alters page-range-input)
+                HorizontalLayout {
+                    height: 26px;
+                    alignment: space-between;
+                    spacing: 8px;
+
+                    Text {
+                        height: parent.height;
+                        text: root.text-crop-preview;
+                        color: ThemeTokens.text;
+                        font-size: 11.5px;
+                        font-weight: 600;
+                        vertical-alignment: center;
+                        overflow: elide;
+                        horizontal-stretch: 1;
+                    }
+
+                    HorizontalLayout {
+                        spacing: 4px;
+                        alignment: end;
+
+                        Rectangle {
+                            width: 24px;
+                            height: 24px;
+                            y: (parent.height - self.height) / 2;
+                            border-radius: ThemeTokens.control-radius;
+                            background: prev-crop-touch.pressed ? ThemeTokens.control-pressed
+                                : (prev-crop-touch.has-hover && root.crop-preview-page-index > 0 ? ThemeTokens.control-hover : ThemeTokens.control);
+                            border-width: 1px;
+                            border-color: ThemeTokens.stroke;
+                            opacity: root.crop-preview-page-index > 0 && !root.is-working ? 1.0 : 0.45;
+                            accessible-role: button;
+                            accessible-label: root.text-crop-preview-prev;
+
+                            prev-crop-touch := TouchArea {
+                                enabled: root.crop-preview-page-index > 0 && !root.is-working;
+                                mouse-cursor: self.enabled ? pointer : default;
+                                clicked => {
+                                    let next-idx = Math.max(0, root.crop-preview-page-index - 1);
+                                    root.crop-preview-page-index = next-idx;
+                                    root.crop-preview-page-changed(next-idx);
+                                }
+                            }
+                            Image {
+                                source: @image-url("../../../../../assets/icons/chevron_left_20_regular.svg");
+                                width: 14px;
+                                height: 14px;
+                                x: (parent.width - self.width) / 2;
+                                y: (parent.height - self.height) / 2;
+                                colorize: ThemeTokens.text;
+                                image-fit: contain;
+                            }
+                        }
+
+                        Rectangle {
+                            height: 24px;
+                            width: crop-pg-txt.preferred-width + 12px;
+                            y: (parent.height - self.height) / 2;
+                            border-radius: ThemeTokens.control-radius;
+                            background: ThemeTokens.control-subtle;
+                            border-width: 1px;
+                            border-color: ThemeTokens.stroke;
+
+                            crop-pg-txt := Text {
+                                text: root.page-thumbnails.length > 0
+                                    ? ((root.crop-preview-page-index + 1) + " / " + root.page-thumbnails.length)
+                                    : ("#" + (root.crop-preview-page-index + 1));
+                                color: ThemeTokens.text;
+                                font-size: 11px;
+                                font-weight: 600;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                            }
+                        }
+
+                        Rectangle {
+                            width: 24px;
+                            height: 24px;
+                            y: (parent.height - self.height) / 2;
+                            border-radius: ThemeTokens.control-radius;
+                            background: next-crop-touch.pressed ? ThemeTokens.control-pressed
+                                : (next-crop-touch.has-hover && root.crop-preview-page-index + 1 < root.page-thumbnails.length ? ThemeTokens.control-hover : ThemeTokens.control);
+                            border-width: 1px;
+                            border-color: ThemeTokens.stroke;
+                            opacity: root.crop-preview-page-index + 1 < root.page-thumbnails.length && !root.is-working ? 1.0 : 0.45;
+                            accessible-role: button;
+                            accessible-label: root.text-crop-preview-next;
+
+                            next-crop-touch := TouchArea {
+                                enabled: root.crop-preview-page-index + 1 < root.page-thumbnails.length && !root.is-working;
+                                mouse-cursor: self.enabled ? pointer : default;
+                                clicked => {
+                                    let next-idx = Math.min(root.page-thumbnails.length - 1, root.crop-preview-page-index + 1);
+                                    root.crop-preview-page-index = next-idx;
+                                    root.crop-preview-page-changed(next-idx);
+                                }
+                            }
+                            Image {
+                                source: @image-url("../../../../../assets/icons/chevron_right_20_regular.svg");
+                                width: 14px;
+                                height: 14px;
+                                x: (parent.width - self.width) / 2;
+                                y: (parent.height - self.height) / 2;
+                                colorize: ThemeTokens.text;
+                                image-fit: contain;
+                            }
+                        }
+                    }
+                }
+
+                // Interactive Crop Stage
+                crop-stage := Rectangle {
+                    vertical-stretch: 1;
+                    min-height: 210px;
+                    background: ThemeTokens.canvas;
+                    border-radius: 6px;
+                    border-width: 1px;
+                    border-color: ThemeTokens.divider;
+                    clip: true;
+
+                    property <length> avail-w: Math.max(self.width - 32px, 80px);
+                    property <length> avail-h: Math.max(self.height - 32px, 80px);
+                    property <float> box-scale: Math.min((self.avail-w / 1px) / pw, (self.avail-h / 1px) / ph);
+
+                    crop-page-box := Rectangle {
+                        width: pw * crop-stage.box-scale * 1px;
+                        height: ph * crop-stage.box-scale * 1px;
+                        x: (parent.width - self.width) / 2;
+                        y: (parent.height - self.height) / 2;
+                        background: white;
+                        border-width: 1px;
+                        border-color: ThemeTokens.stroke;
+                        drop-shadow-blur: 8px;
+                        drop-shadow-offset-y: 2px;
+                        drop-shadow-color: ThemeTokens.overlay-shadow;
+                        clip: true;
+
+                        if root.crop-preview-has-image : Image {
+                            source: root.crop-preview-image;
+                            width: 100%;
+                            height: 100%;
+                            image-fit: contain;
+                        }
+
+                        if !root.crop-preview-has-image && root.crop-preview-page-index >= 0 && root.crop-preview-page-index < root.page-thumbnails.length && root.page-thumbnails[root.crop-preview-page-index].has-bitmap : Image {
+                            source: root.page-thumbnails[root.crop-preview-page-index].bitmap;
+                            width: 100%;
+                            height: 100%;
+                            image-fit: contain;
+                        }
+
+                        if !root.crop-preview-has-image && !(root.crop-preview-page-index >= 0 && root.crop-preview-page-index < root.page-thumbnails.length && root.page-thumbnails[root.crop-preview-page-index].has-bitmap) : Image {
+                            source: @image-url("../../../../../assets/icons/document_pdf_20_regular.svg");
+                            width: 28px;
+                            height: 28px;
+                            x: (parent.width - self.width) / 2;
+                            y: (parent.height - self.height) / 2;
+                            colorize: #8a929a;
+                            image-fit: contain;
+                        }
+
+                        // Trimmed margin shade overlays
+                        Rectangle {
+                            x: 0px;
+                            y: 0px;
+                            width: parent.width;
+                            height: parent.height * tf;
+                            background: #0c0d1078;
+                        }
+                        Rectangle {
+                            x: 0px;
+                            y: parent.height * (1.0 - bf);
+                            width: parent.width;
+                            height: parent.height * bf;
+                            background: #0c0d1078;
+                        }
+                        Rectangle {
+                            x: 0px;
+                            y: parent.height * tf;
+                            width: parent.width * lf;
+                            height: Math.max(0px, parent.height * (1.0 - tf - bf));
+                            background: #0c0d1078;
+                        }
+                        Rectangle {
+                            x: parent.width * (1.0 - rf);
+                            y: parent.height * tf;
+                            width: parent.width * rf;
+                            height: Math.max(0px, parent.height * (1.0 - tf - bf));
+                            background: #0c0d1078;
+                        }
+                    }
+
+                    // Unclipped Overlay: Crop Frame + Interior Move Drag + 8 Handles
+                    crop-overlay := Rectangle {
+                        x: crop-page-box.x;
+                        y: crop-page-box.y;
+                        width: crop-page-box.width;
+                        height: crop-page-box.height;
+
+                        property <length> fx: parent.width * lf;
+                        property <length> fy: parent.height * tf;
+                        property <length> fw: Math.max(4px, parent.width * (1.0 - lf - rf));
+                        property <length> fh: Math.max(4px, parent.height * (1.0 - tf - bf));
+                        property <bool> interacting: box-move-touch.pressed || box-move-touch.has-hover
+                            || h-nw.interacting || h-n.interacting || h-ne.interacting || h-e.interacting
+                            || h-se.interacting || h-s.interacting || h-sw.interacting || h-w.interacting;
+
+                        // Accent crop boundary frame + interior move drag
+                        crop-frame := Rectangle {
+                            x: parent.fx;
+                            y: parent.fy;
+                            width: parent.fw;
+                            height: parent.fh;
+                            background: transparent;
+                            border-width: 1.5px;
+                            border-color: ThemeTokens.accent;
+
+                            // Subtle rule-of-thirds guides (appear crisply during interaction)
+                            Rectangle { x: parent.width * 0.3333; y: 0px; width: 1px; height: parent.height; background: ThemeTokens.accent; opacity: crop-overlay.interacting ? 0.42 : 0.12; animate opacity { duration: ThemeTokens.motion-fast; } }
+                            Rectangle { x: parent.width * 0.6667; y: 0px; width: 1px; height: parent.height; background: ThemeTokens.accent; opacity: crop-overlay.interacting ? 0.42 : 0.12; animate opacity { duration: ThemeTokens.motion-fast; } }
+                            Rectangle { x: 0px; y: parent.height * 0.3333; width: parent.width; height: 1px; background: ThemeTokens.accent; opacity: crop-overlay.interacting ? 0.42 : 0.12; animate opacity { duration: ThemeTokens.motion-fast; } }
+                            Rectangle { x: 0px; y: parent.height * 0.6667; width: parent.width; height: 1px; background: ThemeTokens.accent; opacity: crop-overlay.interacting ? 0.42 : 0.12; animate opacity { duration: ThemeTokens.motion-fast; } }
+
+                            box-move-touch := TouchArea {
+                                property <length> move-start-abs-x: 0px;
+                                property <length> move-start-abs-y: 0px;
+                                enabled: !root.is-working;
+                                mouse-cursor: self.enabled ? (self.pressed ? grabbing : grab) : default;
+                                pointer-event(event) => {
+                                    if (event.kind == PointerEventKind.down && event.button == PointerEventButton.left) {
+                                        self.move-start-abs-x = self.absolute-position.x + self.mouse-x;
+                                        self.move-start-abs-y = self.absolute-position.y + self.mouse-y;
+                                        root.snapshot-crop-drag-start();
+                                    } else if (event.kind == PointerEventKind.move && self.pressed) {
+                                        let scale = Math.max(crop-stage.box-scale, 0.0001);
+                                        let dpt-x = ((self.absolute-position.x + self.mouse-x - self.move-start-abs-x) / 1px) / scale;
+                                        let dpt-y = ((self.absolute-position.y + self.mouse-y - self.move-start-abs-y) / 1px) / scale;
+                                        let shift-x = Math.clamp(dpt-x, -root.drag-start-left-pt, root.drag-start-right-pt);
+                                        let shift-y = Math.clamp(dpt-y, -root.drag-start-top-pt, root.drag-start-bottom-pt);
+                                        root.crop-preset = 3;
+                                        root.apply-crop-pts(
+                                            root.drag-start-left-pt + shift-x,
+                                            root.drag-start-right-pt - shift-x,
+                                            root.drag-start-top-pt + shift-y,
+                                            root.drag-start-bottom-pt - shift-y,
+                                            true,
+                                            true
+                                        );
+                                    }
+                                }
+                            }
+                        }
+
+                        // 8 Interactive Drag Handles: NW, N, NE, E, SE, S, SW, W
+                        // NW
+                        h-nw := CropDragHandle {
+                            x: parent.fx - self.width / 2;
+                            y: parent.fy - self.height / 2;
+                            cursor: nwse-resize;
+                            enabled: !root.is-working;
+                            drag-started => { root.snapshot-crop-drag-start(); }
+                            drag-moved(dx, dy) => {
+                                let scale = Math.max(crop-stage.box-scale, 0.0001);
+                                root.crop-preset = 3;
+                                root.apply-crop-pts(
+                                    root.drag-start-left-pt + (dx / 1px) / scale,
+                                    root.drag-start-right-pt,
+                                    root.drag-start-top-pt + (dy / 1px) / scale,
+                                    root.drag-start-bottom-pt,
+                                    true,
+                                    true
+                                );
+                            }
+                        }
+                        // N
+                        h-n := CropDragHandle {
+                            x: parent.fx + parent.fw / 2 - self.width / 2;
+                            y: parent.fy - self.height / 2;
+                            knob-width: 14px;
+                            knob-height: 4px;
+                            knob-radius: 2px;
+                            cursor: ns-resize;
+                            enabled: !root.is-working;
+                            drag-started => { root.snapshot-crop-drag-start(); }
+                            drag-moved(dx, dy) => {
+                                let scale = Math.max(crop-stage.box-scale, 0.0001);
+                                root.crop-preset = 3;
+                                root.apply-crop-pts(
+                                    root.drag-start-left-pt,
+                                    root.drag-start-right-pt,
+                                    root.drag-start-top-pt + (dy / 1px) / scale,
+                                    root.drag-start-bottom-pt,
+                                    true,
+                                    true
+                                );
+                            }
+                        }
+                        // NE
+                        h-ne := CropDragHandle {
+                            x: parent.fx + parent.fw - self.width / 2;
+                            y: parent.fy - self.height / 2;
+                            cursor: nesw-resize;
+                            enabled: !root.is-working;
+                            drag-started => { root.snapshot-crop-drag-start(); }
+                            drag-moved(dx, dy) => {
+                                let scale = Math.max(crop-stage.box-scale, 0.0001);
+                                root.crop-preset = 3;
+                                root.apply-crop-pts(
+                                    root.drag-start-left-pt,
+                                    root.drag-start-right-pt - (dx / 1px) / scale,
+                                    root.drag-start-top-pt + (dy / 1px) / scale,
+                                    root.drag-start-bottom-pt,
+                                    true,
+                                    true
+                                );
+                            }
+                        }
+                        // E
+                        h-e := CropDragHandle {
+                            x: parent.fx + parent.fw - self.width / 2;
+                            y: parent.fy + parent.fh / 2 - self.height / 2;
+                            knob-width: 4px;
+                            knob-height: 14px;
+                            knob-radius: 2px;
+                            cursor: ew-resize;
+                            enabled: !root.is-working;
+                            drag-started => { root.snapshot-crop-drag-start(); }
+                            drag-moved(dx, dy) => {
+                                let scale = Math.max(crop-stage.box-scale, 0.0001);
+                                root.crop-preset = 3;
+                                root.apply-crop-pts(
+                                    root.drag-start-left-pt,
+                                    root.drag-start-right-pt - (dx / 1px) / scale,
+                                    root.drag-start-top-pt,
+                                    root.drag-start-bottom-pt,
+                                    true,
+                                    true
+                                );
+                            }
+                        }
+                        // SE
+                        h-se := CropDragHandle {
+                            x: parent.fx + parent.fw - self.width / 2;
+                            y: parent.fy + parent.fh - self.height / 2;
+                            cursor: nwse-resize;
+                            enabled: !root.is-working;
+                            drag-started => { root.snapshot-crop-drag-start(); }
+                            drag-moved(dx, dy) => {
+                                let scale = Math.max(crop-stage.box-scale, 0.0001);
+                                root.crop-preset = 3;
+                                root.apply-crop-pts(
+                                    root.drag-start-left-pt,
+                                    root.drag-start-right-pt - (dx / 1px) / scale,
+                                    root.drag-start-top-pt,
+                                    root.drag-start-bottom-pt - (dy / 1px) / scale,
+                                    true,
+                                    true
+                                );
+                            }
+                        }
+                        // S
+                        h-s := CropDragHandle {
+                            x: parent.fx + parent.fw / 2 - self.width / 2;
+                            y: parent.fy + parent.fh - self.height / 2;
+                            knob-width: 14px;
+                            knob-height: 4px;
+                            knob-radius: 2px;
+                            cursor: ns-resize;
+                            enabled: !root.is-working;
+                            drag-started => { root.snapshot-crop-drag-start(); }
+                            drag-moved(dx, dy) => {
+                                let scale = Math.max(crop-stage.box-scale, 0.0001);
+                                root.crop-preset = 3;
+                                root.apply-crop-pts(
+                                    root.drag-start-left-pt,
+                                    root.drag-start-right-pt,
+                                    root.drag-start-top-pt,
+                                    root.drag-start-bottom-pt - (dy / 1px) / scale,
+                                    true,
+                                    true
+                                );
+                            }
+                        }
+                        // SW
+                        h-sw := CropDragHandle {
+                            x: parent.fx - self.width / 2;
+                            y: parent.fy + parent.fh - self.height / 2;
+                            cursor: nesw-resize;
+                            enabled: !root.is-working;
+                            drag-started => { root.snapshot-crop-drag-start(); }
+                            drag-moved(dx, dy) => {
+                                let scale = Math.max(crop-stage.box-scale, 0.0001);
+                                root.crop-preset = 3;
+                                root.apply-crop-pts(
+                                    root.drag-start-left-pt + (dx / 1px) / scale,
+                                    root.drag-start-right-pt,
+                                    root.drag-start-top-pt,
+                                    root.drag-start-bottom-pt - (dy / 1px) / scale,
+                                    true,
+                                    true
+                                );
+                            }
+                        }
+                        // W
+                        h-w := CropDragHandle {
+                            x: parent.fx - self.width / 2;
+                            y: parent.fy + parent.fh / 2 - self.height / 2;
+                            knob-width: 4px;
+                            knob-height: 14px;
+                            knob-radius: 2px;
+                            cursor: ew-resize;
+                            enabled: !root.is-working;
+                            drag-started => { root.snapshot-crop-drag-start(); }
+                            drag-moved(dx, dy) => {
+                                let scale = Math.max(crop-stage.box-scale, 0.0001);
+                                root.crop-preset = 3;
+                                root.apply-crop-pts(
+                                    root.drag-start-left-pt + (dx / 1px) / scale,
+                                    root.drag-start-right-pt,
+                                    root.drag-start-top-pt,
+                                    root.drag-start-bottom-pt,
+                                    true,
+                                    true
+                                );
+                            }
+                        }
+                    }
+                }
+
+                // Dimension readout in active unit + hint
+                HorizontalLayout {
+                    alignment: space-between;
+                    spacing: 8px;
+                    Text {
+                        text: root.text-crop-canvas-hint;
+                        color: ThemeTokens.text-muted;
+                        font-size: 10.5px;
+                        overflow: elide;
+                        horizontal-stretch: 1;
+                        min-width: 0px;
+                        vertical-alignment: center;
+                    }
+                    Text {
+                        text: root.crop-unit-px
+                            ? (Math.round(Math.max(pw - ml - mr, 0.0) * root.px-per-pt) + " × " + Math.round(Math.max(ph - mt - mb, 0.0) * root.px-per-pt) + " " + root.text-crop-unit-px)
+                            : (Math.round(Math.max(pw - ml - mr, 0.0)) + " × " + Math.round(Math.max(ph - mt - mb, 0.0)) + " " + root.text-crop-unit-pt);
+                        color: ThemeTokens.text;
+                        font-size: 11px;
+                        font-weight: 600;
+                        vertical-alignment: center;
+                    }
+                }
+            }
+        }
+    }
+}

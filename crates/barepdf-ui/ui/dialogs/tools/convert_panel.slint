@@ -1,0 +1,128 @@
+import { ThemeTokens } from "../../tokens.slint";
+import { ThumbnailItem } from "../../types.slint";
+import {
+    PageRangeBar,
+    PageSelectionGrid,
+    SegmentedItem,
+    SegmentedTrack,
+    ToolDropZone,
+} from "./primitives.slint";
+
+export component ConvertPanel inherits VerticalLayout {
+    in-out property <int> convert-format: 0;
+    in-out property <int> convert-dpi: 150;
+    in property <int> convert-jpeg-quality: 90;
+    in-out property <int> convert-scope: 0;
+    in-out property <string> page-range-input: "";
+    in property <[ThumbnailItem]> page-thumbnails: [];
+    in-out property <length> tool-thumbnail-scroll-y: 0px;
+    in-out property <length> tool-thumbnail-viewport-height: 240px;
+    in-out property <int> tool-thumbnail-cols: 4;
+
+    in property <string> text-drop-convert: "";
+    in property <string> text-format: "";
+    in property <string> text-resolution: "";
+    in property <string> text-jpeg-quality: "";
+    in property <string> text-convert-all: "";
+    in property <string> text-convert-custom: "";
+    in property <string> text-split-placeholder: "";
+    in property <string> text-pages-select-all: "";
+    in property <string> text-pages-clear-selection: "";
+    in property <string> text-pages-empty-hint: "";
+
+    callback drop-files(data-transfer, int);
+    callback select-all-pages();
+    callback clear-pages();
+    callback select-page(int, bool, bool);
+    callback visible-range-changed(int, int);
+
+    vertical-stretch: 1;
+    spacing: 10px;
+
+    ToolDropZone {
+        label: root.text-drop-convert;
+        dropped(data) => { root.drop-files(data, 4); }
+    }
+
+    HorizontalLayout {
+        spacing: 12px;
+        VerticalLayout {
+            horizontal-stretch: 1.4;
+            spacing: 4px;
+            Text {
+                text: root.text-format;
+                color: ThemeTokens.text-muted;
+                font-size: 11px;
+                font-weight: 600;
+            }
+            SegmentedTrack {
+                SegmentedItem { label: "TXT"; active: root.convert-format == 0; clicked => { root.convert-format = 0; } }
+                SegmentedItem { label: "MD"; active: root.convert-format == 1; clicked => { root.convert-format = 1; } }
+                SegmentedItem { label: "PNG"; active: root.convert-format == 2; clicked => { root.convert-format = 2; } }
+                SegmentedItem { label: "JPEG"; active: root.convert-format == 3; clicked => { root.convert-format = 3; } }
+            }
+        }
+
+        if root.convert-format >= 2 : VerticalLayout {
+            horizontal-stretch: 1.0;
+            spacing: 4px;
+            Text {
+                text: root.text-resolution;
+                color: ThemeTokens.text-muted;
+                font-size: 11px;
+                font-weight: 600;
+            }
+            SegmentedTrack {
+                SegmentedItem { label: "150 DPI"; active: root.convert-dpi == 150; clicked => { root.convert-dpi = 150; } }
+                SegmentedItem { label: "300 DPI"; active: root.convert-dpi == 300; clicked => { root.convert-dpi = 300; } }
+            }
+        }
+    }
+
+    HorizontalLayout {
+        spacing: 12px;
+        VerticalLayout {
+            horizontal-stretch: 1;
+            spacing: 4px;
+            SegmentedTrack {
+                SegmentedItem {
+                    label: root.text-convert-all;
+                    active: root.convert-scope == 0;
+                    clicked => { root.convert-scope = 0; }
+                }
+                SegmentedItem {
+                    label: root.text-convert-custom;
+                    active: root.convert-scope == 1;
+                    clicked => { root.convert-scope = 1; }
+                }
+            }
+        }
+        if root.convert-format == 3 : Text {
+            text: root.text-jpeg-quality + ": " + root.convert-jpeg-quality + "%";
+            color: ThemeTokens.text-muted;
+            font-size: 11px;
+            vertical-alignment: center;
+        }
+    }
+
+    if root.convert-scope == 1 : PageRangeBar {
+        range-text <=> root.page-range-input;
+        placeholder-text: root.text-split-placeholder;
+        btn-select-all: root.text-pages-select-all;
+        btn-clear: root.text-pages-clear-selection;
+        select-all => { root.select-all-pages(); }
+        clear => { root.clear-pages(); }
+    }
+
+    PageSelectionGrid {
+        vertical-stretch: 1;
+        items: root.page-thumbnails;
+        empty-hint: root.text-pages-empty-hint;
+        interactive: root.convert-scope == 1;
+        scroll-y <=> root.tool-thumbnail-scroll-y;
+        viewport-height <=> root.tool-thumbnail-viewport-height;
+        grid-cols <=> root.tool-thumbnail-cols;
+        page-clicked(pidx, ctrl, shift) => { root.select-page(pidx, ctrl, shift); }
+        visible-range-changed(first, count) => { root.visible-range-changed(first, count); }
+    }
+}

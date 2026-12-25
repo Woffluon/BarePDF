@@ -1,0 +1,270 @@
+import { ThemeTokens } from "../tokens.slint";
+import { IconButton } from "./icon_button.slint";
+import { TextButton } from "./button.slint";
+
+export component DrawingToolbar inherits Rectangle {
+    in-out property <bool> drawing-toolbar-at-bottom: true;
+    in property <bool> drawing-mode-active: false;
+    in-out property <bool> pan-mode-active: false;
+    in-out property <bool> drawing-eraser-active: false;
+    in-out property <bool> drawing-typewriter-active: false;
+    in-out property <int> drawing-color-index: 0;
+    in-out property <int> drawing-width-index: 1;
+    in-out property <int> drawing-eraser-size-index: 1;
+    in-out property <float> drawing-eraser-diameter-norm: 0.05;
+    in property <bool> drawing-can-undo: false;
+    in property <bool> drawing-can-redo: false;
+
+    in property <string> text-toolbar-dock-top: "";
+    in property <string> text-toolbar-dock-bottom: "";
+    in property <string> text-toolbar-pan: "";
+    in property <string> text-draw-pen: "";
+    in property <string> text-draw-eraser: "";
+    in property <string> text-draw-typewriter: "";
+    in property <string> text-draw-undo: "";
+    in property <string> text-draw-redo: "";
+    in property <string> text-draw-clear: "";
+    in property <string> text-draw-save: "";
+    in property <string> text-draw-save-as: "";
+    in property <string> text-draw-discard: "";
+
+    callback toggle-drawing-toolbar-position();
+    callback select-drawing-tool(int);
+    callback set-drawing-color(int);
+    callback set-drawing-width(int);
+    callback set-drawing-eraser-size(int);
+    callback drawing-undo();
+    callback drawing-redo();
+    callback drawing-clear-page();
+    callback save-annotations();
+    callback save-annotations-as();
+    callback discard-annotations();
+
+    height: 52px;
+    background: ThemeTokens.layer-elevated;
+    border-radius: ThemeTokens.overlay-radius;
+    border-width: 1px;
+    border-color: ThemeTokens.stroke;
+    drop-shadow-blur: ThemeTokens.overlay-shadow-blur;
+    drop-shadow-offset-y: ThemeTokens.overlay-shadow-offset-y;
+    drop-shadow-color: ThemeTokens.overlay-shadow;
+    animate y { duration: ThemeTokens.motion-medium; }
+
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 10px;
+        padding-top: 6px;
+        padding-bottom: 6px;
+        spacing: 6px;
+        alignment: center;
+
+        // Dock position toggle (bottom / top)
+        IconButton {
+            height: 40px;
+            icon: @image-url("../../../../assets/icons/chevron_down_20_regular.svg");
+            tooltip: root.drawing-toolbar-at-bottom ? root.text-toolbar-dock-top : root.text-toolbar-dock-bottom;
+            clicked => {
+                root.drawing-toolbar-at-bottom = !root.drawing-toolbar-at-bottom;
+                root.toggle-drawing-toolbar-position();
+            }
+        }
+
+        Rectangle { width: 1px; height: 26px; background: ThemeTokens.divider; }
+
+        // Pan mode button
+        IconButton {
+            height: 40px;
+            icon: @image-url("../../../../assets/icons/hand_right_20_regular.svg");
+            tooltip: root.text-toolbar-pan;
+            active: root.pan-mode-active;
+            clicked => {
+                root.pan-mode-active = true;
+                root.drawing-eraser-active = false;
+                root.drawing-typewriter-active = false;
+                root.select-drawing-tool(0);
+            }
+        }
+
+        if root.drawing-mode-active : HorizontalLayout {
+            spacing: 4px;
+            TextButton {
+                height: 40px;
+                min-width: 44px;
+                text: root.text-draw-pen;
+                active: !root.pan-mode-active && !root.drawing-eraser-active && !root.drawing-typewriter-active;
+                clicked => {
+                    root.pan-mode-active = false;
+                    root.drawing-eraser-active = false;
+                    root.drawing-typewriter-active = false;
+                    root.select-drawing-tool(1);
+                }
+            }
+            TextButton {
+                height: 40px;
+                min-width: 44px;
+                text: root.text-draw-eraser;
+                active: !root.pan-mode-active && root.drawing-eraser-active;
+                clicked => {
+                    root.pan-mode-active = false;
+                    root.drawing-eraser-active = true;
+                    root.drawing-typewriter-active = false;
+                    root.select-drawing-tool(2);
+                }
+            }
+            TextButton {
+                height: 40px;
+                min-width: 44px;
+                text: root.text-draw-typewriter;
+                active: !root.pan-mode-active && root.drawing-typewriter-active;
+                clicked => {
+                    root.pan-mode-active = false;
+                    root.drawing-eraser-active = false;
+                    root.drawing-typewriter-active = true;
+                    root.select-drawing-tool(3);
+                }
+            }
+
+            Rectangle { width: 1px; height: 26px; background: ThemeTokens.divider; }
+
+            if !root.drawing-eraser-active : HorizontalLayout {
+                spacing: 4px;
+                // 4 Color Swatches: Black (0), Red (1), Blue (2), Yellow (3)
+                for swatch-color[cidx] in [#181a1f, #e03131, #1971c2, #f59f00] : Rectangle {
+                    width: 40px;
+                    height: 40px;
+                    border-radius: ThemeTokens.control-radius;
+                    background: root.drawing-color-index == cidx ? ThemeTokens.selection : #00000000;
+                    border-width: root.drawing-color-index == cidx ? 1px : 0px;
+                    border-color: ThemeTokens.accent;
+                    Rectangle {
+                        width: 24px;
+                        height: 24px;
+                        x: (parent.width - self.width) / 2;
+                        y: (parent.height - self.height) / 2;
+                        border-radius: 6px;
+                        background: swatch-color;
+                        border-width: 1px;
+                        border-color: ThemeTokens.stroke;
+
+                        // WCAG 1.4.1: Contrast inner indicator for colorblind accessibility
+                        if root.drawing-color-index == cidx : Rectangle {
+                            width: 6px;
+                            height: 6px;
+                            x: (parent.width - self.width) / 2;
+                            y: (parent.height - self.height) / 2;
+                            border-radius: 3px;
+                            background: cidx == 3 ? #181a1f : #ffffff;
+                        }
+                    }
+                    TouchArea {
+                        clicked => {
+                            root.drawing-color-index = cidx;
+                            root.set-drawing-color(cidx);
+                        }
+                    }
+                }
+
+                Rectangle { width: 1px; height: 26px; background: ThemeTokens.divider; }
+
+                // 3 Stroke Widths: Thin (0), Medium (1), Thick (2)
+                for dot-size[widx] in [4px, 7px, 12px] : Rectangle {
+                    width: 40px;
+                    height: 40px;
+                    border-radius: ThemeTokens.control-radius;
+                    background: root.drawing-width-index == widx ? ThemeTokens.selection : ThemeTokens.control;
+                    border-width: 1px;
+                    border-color: root.drawing-width-index == widx ? ThemeTokens.accent : ThemeTokens.stroke;
+                    Rectangle {
+                        width: dot-size;
+                        height: dot-size;
+                        x: (parent.width - self.width) / 2;
+                        y: (parent.height - self.height) / 2;
+                        border-radius: dot-size / 2;
+                        background: ThemeTokens.text;
+                    }
+                    TouchArea {
+                        clicked => {
+                            root.drawing-width-index = widx;
+                            root.set-drawing-width(widx);
+                        }
+                    }
+                }
+            }
+
+            if root.drawing-eraser-active : HorizontalLayout {
+                spacing: 4px;
+                // 4 Eraser Sizes: 0 (Small), 1 (Medium), 2 (Large), 3 (X-Large)
+                for eraser-size[eidx] in [8px, 14px, 20px, 26px] : Rectangle {
+                    width: 40px;
+                    height: 40px;
+                    border-radius: ThemeTokens.control-radius;
+                    background: root.drawing-eraser-size-index == eidx ? ThemeTokens.selection : ThemeTokens.control;
+                    border-width: 1px;
+                    border-color: root.drawing-eraser-size-index == eidx ? ThemeTokens.accent : ThemeTokens.stroke;
+                    Rectangle {
+                        width: eraser-size;
+                        height: eraser-size;
+                        x: (parent.width - self.width) / 2;
+                        y: (parent.height - self.height) / 2;
+                        border-radius: eraser-size / 2;
+                        background: #e0313125;
+                        border-width: 1.5px;
+                        border-color: #e03131cc;
+                    }
+                    TouchArea {
+                        clicked => {
+                            root.drawing-eraser-size-index = eidx;
+                            root.drawing-eraser-diameter-norm = eidx == 0 ? 0.025 : (eidx == 1 ? 0.05 : (eidx == 2 ? 0.08 : 0.12));
+                            root.set-drawing-eraser-size(eidx);
+                        }
+                    }
+                }
+            }
+
+            Rectangle { width: 1px; height: 26px; background: ThemeTokens.divider; }
+        }
+
+        TextButton {
+            height: 40px;
+            min-width: 44px;
+            text: root.text-draw-undo;
+            enabled: root.drawing-can-undo;
+            clicked => { root.drawing-undo(); }
+        }
+        TextButton {
+            height: 40px;
+            min-width: 44px;
+            text: root.text-draw-redo;
+            enabled: root.drawing-can-redo;
+            clicked => { root.drawing-redo(); }
+        }
+        TextButton {
+            height: 40px;
+            min-width: 44px;
+            text: root.text-draw-clear;
+            clicked => { root.drawing-clear-page(); }
+        }
+
+        Rectangle { width: 1px; height: 26px; background: ThemeTokens.divider; }
+
+        TextButton {
+            height: 40px;
+            min-width: 44px;
+            text: root.text-draw-save;
+            primary: true;
+            clicked => { root.save-annotations(); }
+        }
+        TextButton {
+            height: 40px;
+            min-width: 44px;
+            text: root.text-draw-save-as;
+            clicked => { root.save-annotations-as(); }
+        }
+        TextButton {
+            height: 40px;
+            min-width: 44px;
+            text: root.text-draw-discard;
+            clicked => { root.discard-annotations(); }
+        }
+    }
+}

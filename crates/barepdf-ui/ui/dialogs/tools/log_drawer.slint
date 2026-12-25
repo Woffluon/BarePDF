@@ -1,0 +1,196 @@
+import { ListView } from "std-widgets.slint";
+import { ThemeTokens } from "../../tokens.slint";
+import { ToolLogItem } from "../../types.slint";
+import { TextButton } from "../../components/button.slint";
+
+export component ToolsLogDrawer inherits Rectangle {
+    in property <[ToolLogItem]> tools-logs: [];
+    in-out property <bool> logs-expanded: false;
+    in property <bool> is-working: false;
+    in property <float> tools-progress: 0.0;
+    in property <string> tools-progress-status: "";
+    in property <bool> tall-log-view: true;
+    in property <string> text-log-title: "Operation Log";
+    in property <string> text-log-clear: "Clear";
+    in property <string> text-log-empty: "No log entries yet.";
+    callback clear-logs();
+
+    background: ThemeTokens.layer;
+
+    VerticalLayout {
+        spacing: 0px;
+
+        // Drawer Header Bar (clickable to expand/collapse)
+        Rectangle {
+            height: 32px;
+
+            log-header-touch := TouchArea {
+                mouse-cursor: pointer;
+                clicked => { root.logs-expanded = !root.logs-expanded; }
+            }
+
+            HorizontalLayout {
+                padding-left: 20px;
+                padding-right: 16px;
+                spacing: 8px;
+                alignment: space-between;
+
+                HorizontalLayout {
+                    spacing: 8px;
+                    horizontal-stretch: 1;
+
+                    Rectangle {
+                        width: 14px;
+                        height: parent.height;
+                        Image {
+                            source: root.logs-expanded
+                                ? @image-url("../../../../../assets/icons/chevron_down_20_regular.svg")
+                                : @image-url("../../../../../assets/icons/chevron_right_16_regular.svg");
+                            width: 12px;
+                            height: 12px;
+                            x: (parent.width - self.width) / 2;
+                            y: (parent.height - self.height) / 2;
+                            colorize: ThemeTokens.text-muted;
+                            image-fit: contain;
+                        }
+                    }
+
+                    Text {
+                        height: parent.height;
+                        text: root.text-log-title;
+                        color: ThemeTokens.text;
+                        font-size: 11.5px;
+                        font-weight: 600;
+                        vertical-alignment: center;
+                    }
+
+                    if root.tools-logs.length > 0 : Rectangle {
+                        height: 18px;
+                        width: log-count-txt.preferred-width + 12px;
+                        y: (parent.height - self.height) / 2;
+                        border-radius: 9px;
+                        background: ThemeTokens.control;
+                        border-width: 1px;
+                        border-color: ThemeTokens.stroke;
+                        log-count-txt := Text {
+                            text: root.tools-logs.length;
+                            color: ThemeTokens.text-muted;
+                            font-size: 10px;
+                            font-weight: 600;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+                    }
+
+                    if root.tools-progress-status != "" : Text {
+                        height: parent.height;
+                        text: "· " + root.tools-progress-status;
+                        color: root.is-working ? ThemeTokens.info : ThemeTokens.text-muted;
+                        font-size: 11px;
+                        vertical-alignment: center;
+                        overflow: elide;
+                        horizontal-stretch: 1;
+                    }
+                }
+
+                HorizontalLayout {
+                    spacing: 8px;
+
+                    if root.is-working || root.tools-progress > 0.0 : Text {
+                        height: parent.height;
+                        text: Math.round(Math.clamp(root.tools-progress, 0.0, 1.0) * 100.0) + "%";
+                        color: root.is-working ? ThemeTokens.info : ThemeTokens.accent;
+                        font-size: 11px;
+                        font-weight: 700;
+                        vertical-alignment: center;
+                    }
+
+                    if root.tools-logs.length > 0 : TextButton {
+                        text: root.text-log-clear;
+                        compact: true;
+                        enabled: !root.is-working;
+                        y: (parent.height - self.height) / 2;
+                        clicked => { root.clear-logs(); }
+                    }
+                }
+            }
+        }
+
+        // Smart Live Progress Bar
+        if root.is-working || root.tools-progress > 0.0 : Rectangle {
+            height: 4px;
+            background: ThemeTokens.divider;
+            clip: true;
+
+            Rectangle {
+                x: 0px;
+                y: 0px;
+                width: parent.width * Math.clamp(root.tools-progress, 0.0, 1.0);
+                height: parent.height;
+                background: root.is-working ? ThemeTokens.info : ThemeTokens.accent;
+                animate width { duration: ThemeTokens.motion-medium; easing: ease-out; }
+            }
+        }
+
+        // Collapsible Log Stream
+        if root.logs-expanded : Rectangle {
+            height: root.tall-log-view ? 114px : 82px;
+            background: ThemeTokens.canvas;
+            clip: true;
+
+            Rectangle { y: 0px; width: 100%; height: 1px; background: ThemeTokens.divider; }
+
+            if root.tools-logs.length == 0 : Text {
+                text: root.text-log-empty;
+                color: ThemeTokens.text-muted;
+                font-size: 11px;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+
+            if root.tools-logs.length > 0 : ListView {
+                width: 100%;
+                height: 100%;
+                for log-entry in root.tools-logs : Rectangle {
+                    height: 22px;
+                    HorizontalLayout {
+                        padding-left: 20px;
+                        padding-right: 16px;
+                        spacing: 8px;
+
+                        Rectangle {
+                            width: 6px;
+                            height: 6px;
+                            y: (parent.height - self.height) / 2;
+                            border-radius: 3px;
+                            background: log-entry.level == 1 ? ThemeTokens.success
+                                : (log-entry.level == 2 ? ThemeTokens.warning
+                                : (log-entry.level == 3 ? ThemeTokens.danger : ThemeTokens.info));
+                        }
+
+                        if log-entry.timestamp != "" : Text {
+                            height: parent.height;
+                            text: "[" + log-entry.timestamp + "]";
+                            color: ThemeTokens.text-muted;
+                            font-size: 10.5px;
+                            vertical-alignment: center;
+                        }
+
+                        Text {
+                            height: parent.height;
+                            text: log-entry.message;
+                            color: log-entry.level == 3 ? ThemeTokens.danger
+                                : (log-entry.level == 1 ? ThemeTokens.success
+                                : (log-entry.level == 2 ? ThemeTokens.warning
+                                : ThemeTokens.text));
+                            font-size: 11px;
+                            vertical-alignment: center;
+                            overflow: elide;
+                            horizontal-stretch: 1;
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

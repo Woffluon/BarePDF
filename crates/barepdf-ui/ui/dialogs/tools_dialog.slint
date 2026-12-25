@@ -1,501 +1,18 @@
-import { LineEdit, ListView, ScrollView } from "std-widgets.slint";
+import { ScrollView } from "std-widgets.slint";
 import { ThemeTokens } from "../tokens.slint";
 import { ThumbnailItem, ToolLogItem } from "../types.slint";
 import { TextButton } from "../components/button.slint";
 import { DialogFooter } from "../components/dialog.slint";
-
-component ToolSidebarItem inherits Rectangle {
-    in property <string> label;
-    in property <image> icon;
-    in property <color> category-color: ThemeTokens.accent;
-    in property <bool> active: false;
-    in property <bool> enabled: true;
-    callback selected();
-
-    height: 40px;
-    border-radius: 6px;
-    background: !root.enabled ? transparent
-        : root.active ? root.category-color.with-alpha(ThemeTokens.dark ? 0.14 : 0.09)
-        : item-touch.pressed ? ThemeTokens.control-pressed
-        : item-touch.has-hover ? ThemeTokens.control-hover
-        : transparent;
-    border-width: item-focus.has-focus ? ThemeTokens.focus-width : (root.active ? 1px : 0px);
-    border-color: item-focus.has-focus ? ThemeTokens.focus : root.category-color.with-alpha(0.32);
-    animate background { duration: ThemeTokens.motion-fast; }
-    accessible-role: button;
-    accessible-label: root.label;
-    accessible-enabled: root.enabled;
-
-    item-touch := TouchArea {
-        enabled: root.enabled;
-        mouse-cursor: root.enabled ? pointer : default;
-        clicked => {
-            item-focus.focus();
-            root.selected();
-        }
-    }
-
-    item-focus := FocusScope {
-        x: 0px;
-        width: 0px;
-        enabled <=> root.enabled;
-        key-pressed(event) => {
-            if (event.text == " " || event.text == "\n") {
-                root.selected();
-                return accept;
-            }
-            return reject;
-        }
-    }
-
-    HorizontalLayout {
-        padding-left: 8px;
-        padding-right: 10px;
-        spacing: 9px;
-        Rectangle {
-            width: 26px;
-            height: 26px;
-            y: (parent.height - self.height) / 2;
-            border-radius: 6px;
-            background: !root.enabled ? ThemeTokens.control-subtle
-                : root.active ? root.category-color.with-alpha(ThemeTokens.dark ? 0.24 : 0.16)
-                : root.category-color.with-alpha(ThemeTokens.dark ? 0.11 : 0.08);
-            border-width: root.active ? 1px : 0px;
-            border-color: root.category-color.with-alpha(0.28);
-            animate background { duration: ThemeTokens.motion-fast; }
-            Image {
-                source: root.icon;
-                width: 16px;
-                height: 16px;
-                x: (parent.width - self.width) / 2;
-                y: (parent.height - self.height) / 2;
-                colorize: !root.enabled ? ThemeTokens.text-muted.with-alpha(0.5)
-                    : (root.active || item-touch.has-hover) ? root.category-color
-                    : root.category-color.with-alpha(0.85);
-                image-fit: contain;
-            }
-        }
-        Text {
-            text: root.label;
-            color: !root.enabled ? ThemeTokens.text-muted.with-alpha(0.55)
-                : (root.active ? ThemeTokens.text : ThemeTokens.text-muted);
-            font-size: 12px;
-            font-weight: root.active ? 600 : 500;
-            vertical-alignment: center;
-            overflow: elide;
-            horizontal-stretch: 1;
-        }
-    }
-}
-
-component SegmentedTrack inherits Rectangle {
-    height: 32px;
-    border-radius: 6px;
-    background: ThemeTokens.control;
-    border-width: 1px;
-    border-color: ThemeTokens.stroke;
-    HorizontalLayout {
-        padding: 3px;
-        spacing: 3px;
-        @children
-    }
-}
-
-component SegmentedItem inherits Rectangle {
-    in property <string> label;
-    in property <bool> active: false;
-    in property <bool> enabled: true;
-    callback clicked();
-
-    horizontal-stretch: 1;
-    min-width: 40px;
-    height: 100%;
-    border-radius: 4px;
-    background: !root.enabled ? transparent
-        : root.active ? ThemeTokens.layer-elevated
-        : seg-touch.pressed ? ThemeTokens.control-pressed
-        : seg-touch.has-hover ? ThemeTokens.control-hover
-        : transparent;
-    border-width: seg-focus.has-focus ? ThemeTokens.focus-width : (root.active ? 1px : 0px);
-    border-color: seg-focus.has-focus ? ThemeTokens.focus
-        : (root.active ? ThemeTokens.accent-border : transparent);
-    animate background { duration: ThemeTokens.motion-fast; }
-    accessible-role: button;
-    accessible-label: root.label;
-    accessible-checked: root.active;
-    accessible-enabled: root.enabled;
-
-    seg-touch := TouchArea {
-        enabled: root.enabled;
-        mouse-cursor: root.enabled ? pointer : default;
-        clicked => {
-            seg-focus.focus();
-            root.clicked();
-        }
-    }
-
-    seg-focus := FocusScope {
-        x: 0px;
-        width: 0px;
-        enabled <=> root.enabled;
-        key-pressed(event) => {
-            if (event.text == " " || event.text == "\n") {
-                root.clicked();
-                return accept;
-            }
-            return reject;
-        }
-    }
-
-    Text {
-        text: root.label;
-        color: !root.enabled ? ThemeTokens.text-muted.with-alpha(0.5)
-            : (root.active ? ThemeTokens.text : ThemeTokens.text-muted);
-        font-size: 11px;
-        font-weight: root.active ? 600 : 500;
-        horizontal-alignment: center;
-        vertical-alignment: center;
-        overflow: elide;
-    }
-}
-
-component ToolDropZone inherits Rectangle {
-    in property <string> label: "Drop PDF files here";
-    callback dropped(data-transfer);
-
-    height: 36px;
-    border-radius: ThemeTokens.control-radius;
-    background: drop-target.has-drag ? ThemeTokens.accent-soft : ThemeTokens.control-subtle;
-    border-width: drop-target.has-drag ? 2px : 1px;
-    border-color: drop-target.has-drag ? ThemeTokens.accent-border : ThemeTokens.stroke;
-    animate background { duration: ThemeTokens.motion-fast; }
-
-    drop-target := DropArea {
-        can-drop(event) => { return DragAction.copy; }
-        dropped(event) => { root.dropped(event.data); return DragAction.copy; }
-    }
-
-    HorizontalLayout {
-        alignment: center;
-        spacing: 8px;
-        padding-left: 12px;
-        padding-right: 12px;
-        Rectangle {
-            width: 16px;
-            height: parent.height;
-            Image {
-                source: @image-url("../../../../assets/icons/document_pdf_20_regular.svg");
-                width: 15px;
-                height: 15px;
-                x: 0px;
-                y: (parent.height - self.height) / 2;
-                colorize: drop-target.has-drag ? ThemeTokens.accent : ThemeTokens.text-muted;
-                image-fit: contain;
-            }
-        }
-        Text {
-            text: root.label;
-            color: drop-target.has-drag ? ThemeTokens.text : ThemeTokens.text-muted;
-            font-size: 11.5px;
-            horizontal-alignment: center;
-            vertical-alignment: center;
-            overflow: elide;
-        }
-    }
-}
-
-component PageSelectionCard inherits Rectangle {
-    in property <ThumbnailItem> item;
-    in property <bool> interactive: true;
-    in property <bool> destructive: false;
-    callback clicked(bool, bool);
-
-    property <color> active-accent: root.destructive ? ThemeTokens.danger : ThemeTokens.accent;
-
-    border-radius: 6px;
-    background: !root.interactive ? ThemeTokens.control.with-alpha(0.55)
-        : root.item.is-selected ? (root.destructive ? ThemeTokens.danger-soft : ThemeTokens.accent-soft)
-        : card-touch.pressed ? ThemeTokens.control-pressed
-        : card-touch.has-hover ? ThemeTokens.control-hover
-        : ThemeTokens.control;
-    border-width: card-focus.has-focus ? ThemeTokens.focus-width : (root.item.is-selected ? 1.5px : 1px);
-    border-color: card-focus.has-focus ? ThemeTokens.focus
-        : (root.item.is-selected ? root.active-accent : ThemeTokens.stroke);
-    animate background { duration: ThemeTokens.motion-fast; }
-    accessible-role: button;
-    accessible-label: root.item.page-number;
-    accessible-checked: root.item.is-selected;
-    accessible-enabled: root.interactive;
-
-    card-touch := TouchArea {
-        enabled: root.interactive;
-        mouse-cursor: root.interactive ? pointer : default;
-        pointer-event(event) => {
-            if (event.kind == PointerEventKind.down && event.button == PointerEventButton.left) {
-                card-focus.focus();
-                root.clicked(event.modifiers.control, event.modifiers.shift);
-            }
-        }
-    }
-
-    card-focus := FocusScope {
-        x: 0px;
-        width: 0px;
-        enabled <=> root.interactive;
-        key-pressed(event) => {
-            if (event.text == " " || event.text == "\n") {
-                root.clicked(false, false);
-                return accept;
-            }
-            return reject;
-        }
-    }
-
-    VerticalLayout {
-        padding: 6px;
-        spacing: 4px;
-
-        // Large legible page thumbnail frame (72x94px target inside 96x126px card)
-        Rectangle {
-            min-height: 78px;
-            horizontal-stretch: 1;
-            vertical-stretch: 1;
-            border-radius: 3px;
-            background: white;
-            border-width: 1px;
-            border-color: #00000020;
-            clip: true;
-
-            if root.item.has-bitmap : Image {
-                source: root.item.bitmap;
-                width: 100%;
-                height: 100%;
-                image-fit: contain;
-                opacity: root.interactive ? 1.0 : 0.55;
-            }
-            if !root.item.has-bitmap : Rectangle {
-                width: 100%;
-                height: 100%;
-                background: #f5f5f5;
-                Image {
-                    source: @image-url("../../../../assets/icons/document_pdf_20_regular.svg");
-                    width: 22px;
-                    height: 22px;
-                    x: (parent.width - self.width) / 2;
-                    y: (parent.height - self.height) / 2;
-                    colorize: #8a929a;
-                    image-fit: contain;
-                }
-            }
-
-            // Selection checkmark pill in top-right
-            if root.item.is-selected : Rectangle {
-                x: parent.width - self.width - 4px;
-                y: 4px;
-                width: 16px;
-                height: 16px;
-                border-radius: 8px;
-                background: root.active-accent;
-                Text {
-                    text: root.destructive ? "×" : "✓";
-                    color: root.destructive ? (ThemeTokens.dark ? ThemeTokens.window : #ffffff) : ThemeTokens.accent-content;
-                    font-size: 10px;
-                    font-weight: 700;
-                    horizontal-alignment: center;
-                    vertical-alignment: center;
-                }
-            }
-        }
-
-        Text {
-            text: root.item.page-number;
-            color: root.item.is-selected ? root.active-accent : ThemeTokens.text;
-            font-size: 11px;
-            font-weight: root.item.is-selected ? 700 : 500;
-            horizontal-alignment: center;
-            overflow: elide;
-        }
-    }
-}
-
-component PageSelectionGrid inherits Rectangle {
-    in property <[ThumbnailItem]> items: [];
-    in property <string> empty-hint: "";
-    in property <bool> interactive: true;
-    in property <bool> destructive: false;
-    in property <length> card-width: 96px;
-    in property <length> card-height: 126px;
-    in-out property <length> scroll-y: 0px;
-    in-out property <length> viewport-height: 240px;
-    in-out property <int> grid-cols: 4;
-    callback page-clicked(int, bool, bool);
-    callback visible-range-changed(int, int);
-
-    border-radius: ThemeTokens.control-radius;
-    background: ThemeTokens.layer;
-    border-width: 1px;
-    border-color: ThemeTokens.stroke;
-    clip: true;
-
-    property <int> outer-item-count: root.items.length;
-    changed outer-item-count => {
-        if (self.outer-item-count == 0) {
-            root.visible-range-changed(0, 0);
-        }
-    }
-
-    if root.items.length == 0 : Text {
-        text: root.empty-hint;
-        color: ThemeTokens.text-muted;
-        font-size: 12px;
-        horizontal-alignment: center;
-        vertical-alignment: center;
-        wrap: word-wrap;
-        width: parent.width - 32px;
-    }
-
-    if root.items.length > 0 : grid-scroll := ScrollView {
-        width: 100%;
-        height: 100%;
-        horizontal-scrollbar-policy: ScrollBarPolicy.always-off;
-        content-y <=> root.scroll-y;
-
-        property <length> gap: 8px;
-        property <length> pad: 8px;
-        property <length> inner-w: Math.max(self.width - 24px, root.card-width);
-        property <int> cols: Math.max(1, Math.floor((self.inner-w + self.gap) / (root.card-width + self.gap)));
-        property <int> rows: Math.max(1, Math.ceil(root.items.length / self.cols));
-        property <int> item-count: root.items.length;
-
-        function report-visible() {
-            let view-h = Math.max(self.height, 120px);
-            let sy = Math.max(0px, -self.content-y);
-            let stride = root.card-height + self.gap;
-            let first-row = Math.max(0, Math.floor((sy - self.pad) / stride));
-            let last-row = Math.max(first-row, Math.floor((sy + view-h - self.pad) / stride));
-            let first-idx = root.items.length > 0 ? Math.min(root.items.length - 1, first-row * self.cols) : 0;
-            let vis-count = root.items.length > 0 ? Math.min(root.items.length - first-idx, (last-row - first-row + 1) * self.cols) : 0;
-            root.viewport-height = view-h;
-            root.grid-cols = self.cols;
-            root.visible-range-changed(first-idx, vis-count);
-        }
-
-        init => { self.report-visible(); }
-        changed content-y => { self.report-visible(); }
-        changed height => { self.report-visible(); }
-        changed cols => { self.report-visible(); }
-        changed item-count => { self.report-visible(); }
-        scrolled => { self.report-visible(); }
-
-        Rectangle {
-            width: grid-scroll.inner-w + grid-scroll.pad * 2;
-            height: grid-scroll.pad * 2 + grid-scroll.rows * root.card-height + Math.max(0, grid-scroll.rows - 1) * grid-scroll.gap;
-
-            for page-item[pidx] in root.items : PageSelectionCard {
-                property <int> grid-col: Math.mod(pidx, grid-scroll.cols);
-                property <int> grid-row: Math.floor(pidx / grid-scroll.cols);
-                x: grid-scroll.pad + self.grid-col * (root.card-width + grid-scroll.gap);
-                y: grid-scroll.pad + self.grid-row * (root.card-height + grid-scroll.gap);
-                width: root.card-width;
-                height: root.card-height;
-                item: page-item;
-                interactive: root.interactive;
-                destructive: root.destructive;
-                clicked(ctrl, shift) => { root.page-clicked(pidx, ctrl, shift); }
-            }
-        }
-    }
-}
-
-component PageRangeBar inherits HorizontalLayout {
-    in-out property <string> range-text: "";
-    in property <string> placeholder-text: "";
-    in property <string> btn-select-all: "Select All";
-    in property <string> btn-clear: "Clear";
-    in property <bool> enabled: true;
-    callback select-all();
-    callback clear();
-
-    spacing: 8px;
-    height: 32px;
-
-    LineEdit {
-        text <=> root.range-text;
-        placeholder-text: root.placeholder-text;
-        enabled: root.enabled;
-        min-width: 80px;
-        horizontal-stretch: 1;
-        height: 32px;
-        key-pressed(event) => {
-            if (event.modifiers.control && (event.text == "V" || event.text == "\u{0016}")) {
-                self.paste();
-                return accept;
-            }
-            return reject;
-        }
-    }
-    TextButton {
-        text: root.btn-select-all;
-        compact: true;
-        enabled: root.enabled;
-        clicked => { root.select-all(); }
-    }
-    TextButton {
-        text: root.btn-clear;
-        compact: true;
-        enabled: root.enabled;
-        clicked => { root.clear(); }
-    }
-}
-
-component CropDragHandle inherits Rectangle {
-    in property <MouseCursor> cursor: default;
-    in property <length> knob-width: 8px;
-    in property <length> knob-height: 8px;
-    in property <length> knob-radius: 2px;
-    in property <bool> enabled: true;
-    out property <bool> interacting: handle-touch.pressed || handle-touch.has-hover;
-    callback drag-started();
-    callback drag-moved(length, length);
-
-    property <length> start-abs-x: 0px;
-    property <length> start-abs-y: 0px;
-
-    width: Math.max(self.knob-width + 10px, 18px);
-    height: Math.max(self.knob-height + 10px, 18px);
-    background: transparent;
-
-    handle-touch := TouchArea {
-        enabled: root.enabled;
-        mouse-cursor: root.enabled ? root.cursor : default;
-        pointer-event(event) => {
-            if (event.kind == PointerEventKind.down && event.button == PointerEventButton.left) {
-                root.start-abs-x = self.absolute-position.x + self.mouse-x;
-                root.start-abs-y = self.absolute-position.y + self.mouse-y;
-                root.drag-started();
-            } else if (event.kind == PointerEventKind.move && self.pressed) {
-                root.drag-moved(
-                    (self.absolute-position.x + self.mouse-x) - root.start-abs-x,
-                    (self.absolute-position.y + self.mouse-y) - root.start-abs-y
-                );
-            }
-        }
-    }
-
-    Rectangle {
-        x: (parent.width - self.width) / 2;
-        y: (parent.height - self.height) / 2;
-        width: root.knob-width;
-        height: root.knob-height;
-        border-radius: root.knob-radius;
-        background: root.interacting ? ThemeTokens.accent : ThemeTokens.layer-elevated;
-        border-width: 1.5px;
-        border-color: root.interacting ? ThemeTokens.accent-content : ThemeTokens.accent;
-        drop-shadow-blur: 2px;
-        drop-shadow-color: ThemeTokens.overlay-shadow;
-        animate background { duration: ThemeTokens.motion-fast; }
-    }
-}
+import { ToolSidebarItem } from "./tools/primitives.slint";
+import { MergePanel } from "./tools/merge_panel.slint";
+import { SplitPanel } from "./tools/split_panel.slint";
+import { DeletePanel } from "./tools/delete_panel.slint";
+import { RotatePanel } from "./tools/rotate_panel.slint";
+import { ConvertPanel } from "./tools/convert_panel.slint";
+import { CropPanel } from "./tools/crop_panel.slint";
+import { ReorderPanel } from "./tools/reorder_panel.slint";
+import { CompressPanel } from "./tools/compress_panel.slint";
+import { ToolsLogDrawer } from "./tools/log_drawer.slint";
 
 export component ToolsModal inherits Rectangle {
     in-out property <int> current-tool: 0; // 0: merge, 1: split, 2: delete, 3: rotate, 4: convert, 5: crop, 6: reorder, 7: compress
@@ -714,10 +231,6 @@ export component ToolsModal inherits Rectangle {
     private property <bool> sync-right-focused: false;
     private property <bool> sync-top-focused: false;
     private property <bool> sync-bottom-focused: false;
-    private property <float> drag-start-left-pt: 36.0;
-    private property <float> drag-start-right-pt: 36.0;
-    private property <float> drag-start-top-pt: 36.0;
-    private property <float> drag-start-bottom-pt: 36.0;
 
     function format-crop-val(pt: float) -> string {
         let display = root.crop-unit-px ? (pt * root.px-per-pt) : pt;
@@ -833,13 +346,6 @@ export component ToolsModal inherits Rectangle {
         else if (side == 1) { root.sync-right-focused = focused; }
         else if (side == 2) { root.sync-top-focused = focused; }
         else { root.sync-bottom-focused = focused; }
-    }
-
-    function snapshot-crop-drag-start() {
-        root.drag-start-left-pt = root.crop-left-pt;
-        root.drag-start-right-pt = root.crop-right-pt;
-        root.drag-start-top-pt = root.crop-top-pt;
-        root.drag-start-bottom-pt = root.crop-bottom-pt;
     }
 
     function toggle-crop-unit(next-px: bool) {
@@ -1321,1870 +827,248 @@ export component ToolsModal inherits Rectangle {
                         }
                     }
 
-                    // -------------------------------------------------------
-                    // TOOL 0: MERGE PDFs
-                    // -------------------------------------------------------
-                    if root.current-tool == 0 : VerticalLayout {
-                        vertical-stretch: 1;
-                        spacing: 10px;
-
-                        ToolDropZone {
-                            label: root.text-drop-merge;
-                            dropped(data) => { root.drop-files(data, 0); }
-                        }
-
-                        HorizontalLayout {
-                            spacing: 6px;
-                            TextButton { text: root.btn-add-files; primary: true; compact: true; clicked => { root.merge-add-files(); } }
-                            TextButton { text: root.btn-move-up; compact: true; enabled: root.selected-merge-index > 0; clicked => { root.merge-move-up(root.selected-merge-index); } }
-                            TextButton { text: root.btn-move-down; compact: true; enabled: root.selected-merge-index >= 0 && root.selected-merge-index < root.merge-files.length - 1; clicked => { root.merge-move-down(root.selected-merge-index); } }
-                            TextButton { text: root.btn-remove; compact: true; enabled: root.selected-merge-index >= 0; clicked => { root.merge-remove(root.selected-merge-index); } }
-                            TextButton { text: root.btn-clear; compact: true; enabled: root.merge-files.length > 0; clicked => { root.merge-clear(); } }
-                        }
-
-                        merge-list-container := Rectangle {
-                            vertical-stretch: 1;
-                            border-radius: ThemeTokens.control-radius;
-                            background: ThemeTokens.layer;
-                            border-width: 1px;
-                            border-color: ThemeTokens.stroke;
-                            clip: true;
-
-                            if root.merge-files.length == 0 : Text {
-                                text: root.text-merge-desc;
-                                color: ThemeTokens.text-muted;
-                                font-size: 12px;
-                                horizontal-alignment: center;
-                                vertical-alignment: center;
-                            }
-
-                            if root.merge-files.length > 0 : ListView {
-                                width: 100%;
-                                height: 100%;
-                                for file-path[fidx] in root.merge-files : Rectangle {
-                                    height: 60px;
-                                    background: root.merge-drag-index == fidx ? ThemeTokens.accent-soft
-                                        : root.merge-hover-index == fidx && root.merge-drag-index >= 0 ? ThemeTokens.accent-soft
-                                        : root.selected-merge-index == fidx ? ThemeTokens.accent-soft
-                                        : (f-touch.has-hover ? ThemeTokens.control-hover : transparent);
-                                    border-width: focus-row.has-focus ? ThemeTokens.focus-width
-                                        : (root.merge-hover-index == fidx && root.merge-drag-index >= 0 && root.merge-drag-index != fidx ? 1.5px : 0px);
-                                    border-color: focus-row.has-focus ? ThemeTokens.focus : ThemeTokens.accent-border;
-
-                                    f-touch := TouchArea {
-                                        mouse-cursor: pointer;
-                                        clicked => { focus-row.focus(); root.merge-select-file(fidx); }
-                                        pointer-event(event) => {
-                                            if (event.kind == PointerEventKind.down && event.button == PointerEventButton.left) {
-                                                focus-row.focus();
-                                                root.merge-select-file(fidx);
-                                                root.merge-drag-index = fidx;
-                                                root.merge-hover-index = fidx;
-                                            }
-                                            if (event.kind == PointerEventKind.move && root.merge-drag-index >= 0) {
-                                                root.merge-hover-index = Math.min(
-                                                    Math.max(Math.floor((self.absolute-position.y + self.mouse-y - merge-list-container.absolute-position.y) / 60px), 0),
-                                                    root.merge-files.length - 1
-                                                );
-                                            }
-                                            if (event.kind == PointerEventKind.up && event.button == PointerEventButton.left) {
-                                                if (root.merge-drag-index >= 0 && root.merge-hover-index >= 0 && root.merge-drag-index != root.merge-hover-index) {
-                                                    root.merge-reorder(root.merge-drag-index, root.merge-hover-index);
-                                                }
-                                                root.merge-drag-index = -1;
-                                                root.merge-hover-index = -1;
-                                            }
-                                        }
-                                    }
-
-                                    focus-row := FocusScope {
-                                        x: 0px; width: 0px;
-                                        key-pressed(event) => {
-                                            if (event.text == " " || event.text == "\n") { root.merge-select-file(fidx); return accept; }
-                                            if (event.text == Key.UpArrow && fidx > 0) { root.merge-move-up(fidx); return accept; }
-                                            if (event.text == Key.DownArrow && fidx + 1 < root.merge-files.length) { root.merge-move-down(fidx); return accept; }
-                                            return reject;
-                                        }
-                                    }
-
-                                    HorizontalLayout {
-                                        padding-left: 12px;
-                                        padding-right: 12px;
-                                        spacing: 10px;
-                                        Rectangle {
-                                            width: 34px;
-                                            height: 44px;
-                                            y: (parent.height - self.height) / 2;
-                                            background: white;
-                                            border-width: 1px;
-                                            border-color: #00000020;
-                                            if root.merge-first-page-images.length > fidx : Image {
-                                                source: root.merge-first-page-images[fidx];
-                                                width: 100%;
-                                                height: 100%;
-                                                image-fit: contain;
-                                            }
-                                            if root.merge-first-page-images.length <= fidx : Image {
-                                                source: @image-url("../../../../assets/icons/document_pdf_20_regular.svg");
-                                                width: 18px;
-                                                height: 18px;
-                                                x: 8px;
-                                                y: 13px;
-                                                colorize: #626972;
-                                                image-fit: contain;
-                                            }
-                                        }
-                                        Text {
-                                            text: (fidx + 1) + ".";
-                                            color: ThemeTokens.text-muted;
-                                            font-size: 11px;
-                                            vertical-alignment: center;
-                                        }
-                                        VerticalLayout {
-                                            horizontal-stretch: 1;
-                                            alignment: center;
-                                            spacing: 2px;
-                                            Text {
-                                                text: file-path;
-                                                color: ThemeTokens.text;
-                                                font-size: 12px;
-                                                font-weight: 600;
-                                                overflow: elide;
-                                            }
-                                            Text {
-                                                text: root.merge-drag-index == fidx ? root.text-merge-dragged-hint : root.text-merge-drag-hint;
-                                                color: ThemeTokens.text-muted;
-                                                font-size: 10.5px;
-                                                overflow: elide;
-                                            }
-                                        }
-                                    }
-
-                                    Rectangle {
-                                        y: parent.height - 1px;
-                                        width: 100%;
-                                        height: 1px;
-                                        background: ThemeTokens.divider;
-                                    }
-                                }
-                            }
-                        }
+                    if root.current-tool == 0 : MergePanel {
+                        merge-files: root.merge-files;
+                        merge-first-page-images: root.merge-first-page-images;
+                        selected-merge-index <=> root.selected-merge-index;
+                        merge-drag-index <=> root.merge-drag-index;
+                        merge-hover-index <=> root.merge-hover-index;
+                        text-drop-merge: root.text-drop-merge;
+                        text-merge-desc: root.text-merge-desc;
+                        text-merge-drag-hint: root.text-merge-drag-hint;
+                        text-merge-dragged-hint: root.text-merge-dragged-hint;
+                        btn-add-files: root.btn-add-files;
+                        btn-move-up: root.btn-move-up;
+                        btn-move-down: root.btn-move-down;
+                        btn-remove: root.btn-remove;
+                        btn-clear: root.btn-clear;
+                        drop-files(data, tool) => { root.drop-files(data, tool); }
+                        merge-add-files => { root.merge-add-files(); }
+                        merge-select-file(idx) => { root.merge-select-file(idx); }
+                        merge-move-up(idx) => { root.merge-move-up(idx); }
+                        merge-move-down(idx) => { root.merge-move-down(idx); }
+                        merge-reorder(from, to) => { root.merge-reorder(from, to); }
+                        merge-remove(idx) => { root.merge-remove(idx); }
+                        merge-clear => { root.merge-clear(); }
                     }
 
-                    // -------------------------------------------------------
-                    // TOOL 1: SPLIT / EXTRACT PAGES
-                    // -------------------------------------------------------
-                    if root.current-tool == 1 : VerticalLayout {
-                        vertical-stretch: 1;
-                        spacing: 10px;
-
-                        ToolDropZone {
-                            label: root.text-drop-split;
-                            dropped(data) => { root.drop-files(data, 1); }
-                        }
-
-                        VerticalLayout {
-                            spacing: 4px;
-                            Text {
-                                text: root.label-split-mode;
-                                color: ThemeTokens.text-muted;
-                                font-size: 11px;
-                                font-weight: 600;
-                            }
-                            SegmentedTrack {
-                                SegmentedItem {
-                                    label: root.split-extract;
-                                    active: root.split-mode == 0;
-                                    clicked => { root.split-mode = 0; }
-                                }
-                                SegmentedItem {
-                                    label: root.split-separate;
-                                    active: root.split-mode == 1;
-                                    clicked => { root.split-mode = 1; }
-                                }
-                            }
-                        }
-
-                        PageRangeBar {
-                            range-text <=> root.page-range-input;
-                            placeholder-text: root.text-split-placeholder;
-                            btn-select-all: root.text-pages-select-all;
-                            btn-clear: root.text-pages-clear-selection;
-                            enabled: root.split-mode == 0;
-                            select-all => { root.select-all-pages(); }
-                            clear => { root.clear-pages(); }
-                        }
-
-                        PageSelectionGrid {
-                            vertical-stretch: 1;
-                            items: root.page-thumbnails;
-                            empty-hint: root.text-pages-empty-hint;
-                            interactive: root.split-mode == 0;
-                            scroll-y <=> root.tool-thumbnail-scroll-y;
-                            viewport-height <=> root.tool-thumbnail-viewport-height;
-                            grid-cols <=> root.tool-thumbnail-cols;
-                            page-clicked(pidx, ctrl, shift) => { root.select-page(pidx, ctrl, shift); }
-                            visible-range-changed(first, count) => { root.emit-tool-thumbnails-visible(first, count); }
-                        }
+                    if root.current-tool == 1 : SplitPanel {
+                        split-mode <=> root.split-mode;
+                        page-range-input <=> root.page-range-input;
+                        page-thumbnails: root.page-thumbnails;
+                        tool-thumbnail-scroll-y <=> root.tool-thumbnail-scroll-y;
+                        tool-thumbnail-viewport-height <=> root.tool-thumbnail-viewport-height;
+                        tool-thumbnail-cols <=> root.tool-thumbnail-cols;
+                        text-drop-split: root.text-drop-split;
+                        label-split-mode: root.label-split-mode;
+                        split-extract: root.split-extract;
+                        split-separate: root.split-separate;
+                        text-split-placeholder: root.text-split-placeholder;
+                        text-pages-select-all: root.text-pages-select-all;
+                        text-pages-clear-selection: root.text-pages-clear-selection;
+                        text-pages-empty-hint: root.text-pages-empty-hint;
+                        drop-files(data, tool) => { root.drop-files(data, tool); }
+                        select-all-pages => { root.select-all-pages(); }
+                        clear-pages => { root.clear-pages(); }
+                        select-page(pidx, ctrl, shift) => { root.select-page(pidx, ctrl, shift); }
+                        visible-range-changed(first, count) => { root.emit-tool-thumbnails-visible(first, count); }
                     }
 
-                    // -------------------------------------------------------
-                    // TOOL 2: DELETE PAGES
-                    // -------------------------------------------------------
-                    if root.current-tool == 2 : VerticalLayout {
-                        vertical-stretch: 1;
-                        spacing: 10px;
-
-                        ToolDropZone {
-                            label: root.text-drop-delete;
-                            dropped(data) => { root.drop-files(data, 2); }
-                        }
-
-                        PageRangeBar {
-                            range-text <=> root.page-range-input;
-                            placeholder-text: root.text-delete-placeholder;
-                            btn-select-all: root.text-pages-select-all;
-                            btn-clear: root.text-pages-clear-selection;
-                            select-all => { root.select-all-pages(); }
-                            clear => { root.clear-pages(); }
-                        }
-
-                        PageSelectionGrid {
-                            vertical-stretch: 1;
-                            items: root.page-thumbnails;
-                            empty-hint: root.text-pages-empty-hint;
-                            destructive: true;
-                            scroll-y <=> root.tool-thumbnail-scroll-y;
-                            viewport-height <=> root.tool-thumbnail-viewport-height;
-                            grid-cols <=> root.tool-thumbnail-cols;
-                            page-clicked(pidx, ctrl, shift) => { root.select-page(pidx, ctrl, shift); }
-                            visible-range-changed(first, count) => { root.emit-tool-thumbnails-visible(first, count); }
-                        }
+                    if root.current-tool == 2 : DeletePanel {
+                        page-range-input <=> root.page-range-input;
+                        page-thumbnails: root.page-thumbnails;
+                        tool-thumbnail-scroll-y <=> root.tool-thumbnail-scroll-y;
+                        tool-thumbnail-viewport-height <=> root.tool-thumbnail-viewport-height;
+                        tool-thumbnail-cols <=> root.tool-thumbnail-cols;
+                        text-drop-delete: root.text-drop-delete;
+                        text-delete-placeholder: root.text-delete-placeholder;
+                        text-pages-select-all: root.text-pages-select-all;
+                        text-pages-clear-selection: root.text-pages-clear-selection;
+                        text-pages-empty-hint: root.text-pages-empty-hint;
+                        drop-files(data, tool) => { root.drop-files(data, tool); }
+                        select-all-pages => { root.select-all-pages(); }
+                        clear-pages => { root.clear-pages(); }
+                        select-page(pidx, ctrl, shift) => { root.select-page(pidx, ctrl, shift); }
+                        visible-range-changed(first, count) => { root.emit-tool-thumbnails-visible(first, count); }
                     }
 
-                    // -------------------------------------------------------
-                    // TOOL 3: ROTATE PAGES
-                    // -------------------------------------------------------
-                    if root.current-tool == 3 : VerticalLayout {
-                        vertical-stretch: 1;
-                        spacing: 10px;
-
-                        ToolDropZone {
-                            label: root.text-drop-rotate;
-                            dropped(data) => { root.drop-files(data, 3); }
-                        }
-
-                        VerticalLayout {
-                            spacing: 4px;
-                            Text {
-                                text: root.label-rotation;
-                                color: ThemeTokens.text-muted;
-                                font-size: 11px;
-                                font-weight: 600;
-                            }
-                            SegmentedTrack {
-                                SegmentedItem {
-                                    label: root.rotation-90;
-                                    active: root.rotation == 1;
-                                    clicked => { root.rotation = 1; }
-                                }
-                                SegmentedItem {
-                                    label: root.rotation-180;
-                                    active: root.rotation == 2;
-                                    clicked => { root.rotation = 2; }
-                                }
-                                SegmentedItem {
-                                    label: root.rotation-270;
-                                    active: root.rotation == 3;
-                                    clicked => { root.rotation = 3; }
-                                }
-                            }
-                        }
-
-                        PageRangeBar {
-                            range-text <=> root.page-range-input;
-                            placeholder-text: root.text-rotate-placeholder;
-                            btn-select-all: root.text-pages-select-all;
-                            btn-clear: root.text-pages-clear-selection;
-                            select-all => { root.select-all-pages(); }
-                            clear => { root.clear-pages(); }
-                        }
-
-                        PageSelectionGrid {
-                            vertical-stretch: 1;
-                            items: root.page-thumbnails;
-                            empty-hint: root.text-pages-empty-hint;
-                            scroll-y <=> root.tool-thumbnail-scroll-y;
-                            viewport-height <=> root.tool-thumbnail-viewport-height;
-                            grid-cols <=> root.tool-thumbnail-cols;
-                            page-clicked(pidx, ctrl, shift) => { root.select-page(pidx, ctrl, shift); }
-                            visible-range-changed(first, count) => { root.emit-tool-thumbnails-visible(first, count); }
-                        }
+                    if root.current-tool == 3 : RotatePanel {
+                        rotation <=> root.rotation;
+                        page-range-input <=> root.page-range-input;
+                        page-thumbnails: root.page-thumbnails;
+                        tool-thumbnail-scroll-y <=> root.tool-thumbnail-scroll-y;
+                        tool-thumbnail-viewport-height <=> root.tool-thumbnail-viewport-height;
+                        tool-thumbnail-cols <=> root.tool-thumbnail-cols;
+                        text-drop-rotate: root.text-drop-rotate;
+                        label-rotation: root.label-rotation;
+                        rotation-90: root.rotation-90;
+                        rotation-180: root.rotation-180;
+                        rotation-270: root.rotation-270;
+                        text-rotate-placeholder: root.text-rotate-placeholder;
+                        text-pages-select-all: root.text-pages-select-all;
+                        text-pages-clear-selection: root.text-pages-clear-selection;
+                        text-pages-empty-hint: root.text-pages-empty-hint;
+                        drop-files(data, tool) => { root.drop-files(data, tool); }
+                        select-all-pages => { root.select-all-pages(); }
+                        clear-pages => { root.clear-pages(); }
+                        select-page(pidx, ctrl, shift) => { root.select-page(pidx, ctrl, shift); }
+                        visible-range-changed(first, count) => { root.emit-tool-thumbnails-visible(first, count); }
                     }
 
-                    // -------------------------------------------------------
-                    // TOOL 4: CONVERT PDF
-                    // -------------------------------------------------------
-                    if root.current-tool == 4 : VerticalLayout {
-                        vertical-stretch: 1;
-                        spacing: 10px;
-
-                        ToolDropZone {
-                            label: root.text-drop-convert;
-                            dropped(data) => { root.drop-files(data, 4); }
-                        }
-
-                        HorizontalLayout {
-                            spacing: 12px;
-                            VerticalLayout {
-                                horizontal-stretch: 1.4;
-                                spacing: 4px;
-                                Text {
-                                    text: root.text-format;
-                                    color: ThemeTokens.text-muted;
-                                    font-size: 11px;
-                                    font-weight: 600;
-                                }
-                                SegmentedTrack {
-                                    SegmentedItem { label: "TXT"; active: root.convert-format == 0; clicked => { root.convert-format = 0; } }
-                                    SegmentedItem { label: "MD"; active: root.convert-format == 1; clicked => { root.convert-format = 1; } }
-                                    SegmentedItem { label: "PNG"; active: root.convert-format == 2; clicked => { root.convert-format = 2; } }
-                                    SegmentedItem { label: "JPEG"; active: root.convert-format == 3; clicked => { root.convert-format = 3; } }
-                                }
-                            }
-
-                            if root.convert-format >= 2 : VerticalLayout {
-                                horizontal-stretch: 1.0;
-                                spacing: 4px;
-                                Text {
-                                    text: root.text-resolution;
-                                    color: ThemeTokens.text-muted;
-                                    font-size: 11px;
-                                    font-weight: 600;
-                                }
-                                SegmentedTrack {
-                                    SegmentedItem { label: "150 DPI"; active: root.convert-dpi == 150; clicked => { root.convert-dpi = 150; } }
-                                    SegmentedItem { label: "300 DPI"; active: root.convert-dpi == 300; clicked => { root.convert-dpi = 300; } }
-                                }
-                            }
-                        }
-
-                        HorizontalLayout {
-                            spacing: 12px;
-                            VerticalLayout {
-                                horizontal-stretch: 1;
-                                spacing: 4px;
-                                SegmentedTrack {
-                                    SegmentedItem {
-                                        label: root.text-convert-all;
-                                        active: root.convert-scope == 0;
-                                        clicked => { root.convert-scope = 0; }
-                                    }
-                                    SegmentedItem {
-                                        label: root.text-convert-custom;
-                                        active: root.convert-scope == 1;
-                                        clicked => { root.convert-scope = 1; }
-                                    }
-                                }
-                            }
-                            if root.convert-format == 3 : Text {
-                                text: root.text-jpeg-quality + ": " + root.convert-jpeg-quality + "%";
-                                color: ThemeTokens.text-muted;
-                                font-size: 11px;
-                                vertical-alignment: center;
-                            }
-                        }
-
-                        if root.convert-scope == 1 : PageRangeBar {
-                            range-text <=> root.page-range-input;
-                            placeholder-text: root.text-split-placeholder;
-                            btn-select-all: root.text-pages-select-all;
-                            btn-clear: root.text-pages-clear-selection;
-                            select-all => { root.select-all-pages(); }
-                            clear => { root.clear-pages(); }
-                        }
-
-                        PageSelectionGrid {
-                            vertical-stretch: 1;
-                            items: root.page-thumbnails;
-                            empty-hint: root.text-pages-empty-hint;
-                            interactive: root.convert-scope == 1;
-                            scroll-y <=> root.tool-thumbnail-scroll-y;
-                            viewport-height <=> root.tool-thumbnail-viewport-height;
-                            grid-cols <=> root.tool-thumbnail-cols;
-                            page-clicked(pidx, ctrl, shift) => { root.select-page(pidx, ctrl, shift); }
-                            visible-range-changed(first, count) => { root.emit-tool-thumbnails-visible(first, count); }
-                        }
+                    if root.current-tool == 4 : ConvertPanel {
+                        convert-format <=> root.convert-format;
+                        convert-dpi <=> root.convert-dpi;
+                        convert-jpeg-quality <=> root.convert-jpeg-quality;
+                        convert-scope <=> root.convert-scope;
+                        page-range-input <=> root.page-range-input;
+                        page-thumbnails: root.page-thumbnails;
+                        tool-thumbnail-scroll-y <=> root.tool-thumbnail-scroll-y;
+                        tool-thumbnail-viewport-height <=> root.tool-thumbnail-viewport-height;
+                        tool-thumbnail-cols <=> root.tool-thumbnail-cols;
+                        text-drop-convert: root.text-drop-convert;
+                        text-format: root.text-format;
+                        text-resolution: root.text-resolution;
+                        text-jpeg-quality: root.text-jpeg-quality;
+                        text-convert-all: root.text-convert-all;
+                        text-convert-custom: root.text-convert-custom;
+                        text-split-placeholder: root.text-split-placeholder;
+                        text-pages-select-all: root.text-pages-select-all;
+                        text-pages-clear-selection: root.text-pages-clear-selection;
+                        text-pages-empty-hint: root.text-pages-empty-hint;
+                        drop-files(data, tool) => { root.drop-files(data, tool); }
+                        select-all-pages => { root.select-all-pages(); }
+                        clear-pages => { root.clear-pages(); }
+                        select-page(pidx, ctrl, shift) => { root.select-page(pidx, ctrl, shift); }
+                        visible-range-changed(first, count) => { root.emit-tool-thumbnails-visible(first, count); }
                     }
 
-                    // -------------------------------------------------------
-                    // TOOL 5: CROP PAGES (Interactive 8-Handle Canvas + pt/px)
-                    // -------------------------------------------------------
-                    if root.current-tool == 5 : VerticalLayout {
-                        vertical-stretch: 1;
-                        spacing: 8px;
-
-                        ToolDropZone {
-                            label: root.text-drop-crop;
-                            dropped(data) => { root.drop-files(data, 5); }
+                    if root.current-tool == 5 : CropPanel {
+                        wide-layout: dialog-box.width >= 900px;
+                        is-working: root.is-working;
+                        px-per-pt: root.px-per-pt;
+                        crop-preset <=> root.crop-preset;
+                        crop-left-input <=> root.crop-left-input;
+                        crop-bottom-input <=> root.crop-bottom-input;
+                        crop-right-input <=> root.crop-right-input;
+                        crop-top-input <=> root.crop-top-input;
+                        crop-page-width: root.crop-page-width;
+                        crop-page-height: root.crop-page-height;
+                        crop-preview-page-index <=> root.crop-preview-page-index;
+                        crop-preview-image: root.crop-preview-image;
+                        crop-preview-has-image: root.crop-preview-has-image;
+                        crop-unit-px: root.crop-unit-px;
+                        crop-left-pt: root.crop-left-pt;
+                        crop-right-pt: root.crop-right-pt;
+                        crop-top-pt: root.crop-top-pt;
+                        crop-bottom-pt: root.crop-bottom-pt;
+                        page-range-input <=> root.page-range-input;
+                        page-thumbnails: root.page-thumbnails;
+                        tool-thumbnail-scroll-y <=> root.tool-thumbnail-scroll-y;
+                        tool-thumbnail-viewport-height <=> root.tool-thumbnail-viewport-height;
+                        tool-thumbnail-cols <=> root.tool-thumbnail-cols;
+                        text-drop-crop: root.text-drop-crop;
+                        text-crop-preset: root.text-crop-preset;
+                        text-crop-unit-pt: root.text-crop-unit-pt;
+                        text-crop-unit-px: root.text-crop-unit-px;
+                        text-crop-preset-narrow: root.text-crop-preset-narrow;
+                        text-crop-preset-normal: root.text-crop-preset-normal;
+                        text-crop-preset-wide: root.text-crop-preset-wide;
+                        text-crop-preset-custom: root.text-crop-preset-custom;
+                        text-crop-left: root.text-crop-left;
+                        text-crop-right: root.text-crop-right;
+                        text-crop-top: root.text-crop-top;
+                        text-crop-bottom: root.text-crop-bottom;
+                        text-crop-placeholder: root.text-crop-placeholder;
+                        text-pages-select-all: root.text-pages-select-all;
+                        text-pages-clear-selection: root.text-pages-clear-selection;
+                        text-pages-empty-hint: root.text-pages-empty-hint;
+                        text-crop-preview: root.text-crop-preview;
+                        text-crop-preview-prev: root.text-crop-preview-prev;
+                        text-crop-preview-next: root.text-crop-preview-next;
+                        text-crop-canvas-hint: root.text-crop-canvas-hint;
+                        drop-files(data, tool) => { root.drop-files(data, tool); }
+                        toggle-crop-unit(next-px) => { root.toggle-crop-unit(next-px); }
+                        apply-crop-pts(nl, nr, nt, nb, update-inputs, emit-cb) => {
+                            root.apply-crop-pts(nl, nr, nt, nb, update-inputs, emit-cb);
                         }
-
-                        HorizontalLayout {
-                            vertical-stretch: 1;
-                            spacing: 14px;
-
-                            // Left: Preset + Unit Toggle + Synchronized Margin Inputs + Page Selector
-                            VerticalLayout {
-                                horizontal-stretch: 1;
-                                min-width: 220px;
-                                spacing: 6px;
-
-                                VerticalLayout {
-                                    spacing: 4px;
-                                    HorizontalLayout {
-                                        alignment: space-between;
-                                        spacing: 8px;
-                                        Text {
-                                            text: root.text-crop-preset;
-                                            color: ThemeTokens.text-muted;
-                                            font-size: 11px;
-                                            font-weight: 600;
-                                            vertical-alignment: center;
-                                            overflow: elide;
-                                            horizontal-stretch: 1;
-                                            min-width: 0px;
-                                        }
-                                        SegmentedTrack {
-                                            width: 96px;
-                                            height: 24px;
-                                            SegmentedItem {
-                                                label: root.text-crop-unit-pt;
-                                                active: !root.crop-unit-px;
-                                                enabled: !root.is-working;
-                                                clicked => { root.toggle-crop-unit(false); }
-                                            }
-                                            SegmentedItem {
-                                                label: root.text-crop-unit-px;
-                                                active: root.crop-unit-px;
-                                                enabled: !root.is-working;
-                                                clicked => { root.toggle-crop-unit(true); }
-                                            }
-                                        }
-                                    }
-                                    SegmentedTrack {
-                                        height: 30px;
-                                        SegmentedItem {
-                                            label: root.text-crop-preset-narrow;
-                                            active: root.crop-preset == 0;
-                                            enabled: !root.is-working;
-                                            clicked => {
-                                                root.crop-preset = 0;
-                                                root.apply-crop-pts(18.0, 18.0, 18.0, 18.0, true, true);
-                                                root.crop-preset-selected(0);
-                                            }
-                                        }
-                                        SegmentedItem {
-                                            label: root.text-crop-preset-normal;
-                                            active: root.crop-preset == 1;
-                                            enabled: !root.is-working;
-                                            clicked => {
-                                                root.crop-preset = 1;
-                                                root.apply-crop-pts(36.0, 36.0, 36.0, 36.0, true, true);
-                                                root.crop-preset-selected(1);
-                                            }
-                                        }
-                                        SegmentedItem {
-                                            label: root.text-crop-preset-wide;
-                                            active: root.crop-preset == 2;
-                                            enabled: !root.is-working;
-                                            clicked => {
-                                                root.crop-preset = 2;
-                                                root.apply-crop-pts(54.0, 54.0, 54.0, 54.0, true, true);
-                                                root.crop-preset-selected(2);
-                                            }
-                                        }
-                                        SegmentedItem {
-                                            label: root.text-crop-preset-custom;
-                                            active: root.crop-preset == 3;
-                                            enabled: !root.is-working;
-                                            clicked => { root.crop-preset-selected(3); }
-                                        }
-                                    }
-                                }
-
-                                // 2x2 margin offset grid (synchronized two-way with interactive canvas)
-                                HorizontalLayout {
-                                    spacing: 10px;
-                                    VerticalLayout {
-                                        horizontal-stretch: 1;
-                                        min-width: 0px;
-                                        spacing: 3px;
-                                        HorizontalLayout {
-                                            alignment: space-between;
-                                            spacing: 4px;
-                                            Text {
-                                                text: root.text-crop-left;
-                                                color: ThemeTokens.text-muted;
-                                                font-size: 11px;
-                                                overflow: elide;
-                                                horizontal-stretch: 1;
-                                                min-width: 0px;
-                                                vertical-alignment: center;
-                                            }
-                                            Text {
-                                                text: root.crop-unit-px ? root.text-crop-unit-px : root.text-crop-unit-pt;
-                                                color: ThemeTokens.accent;
-                                                font-size: 10px;
-                                                font-weight: 600;
-                                                vertical-alignment: center;
-                                            }
-                                        }
-                                        LineEdit {
-                                            text <=> root.crop-left-input;
-                                            enabled: !root.is-working;
-                                            min-width: 64px;
-                                            horizontal-stretch: 1;
-                                            height: 32px;
-                                            edited => { root.on-crop-input-edited(0, self.text); }
-                                            accepted => { root.on-crop-input-committed(0); }
-                                            changed has-focus => {
-                                                root.set-crop-input-focused(0, self.has-focus);
-                                                if (!self.has-focus) { root.on-crop-input-committed(0); }
-                                            }
-                                            key-pressed(event) => {
-                                                if (event.modifiers.control && (event.text == "V" || event.text == "\u{0016}")) {
-                                                    self.paste();
-                                                    return accept;
-                                                }
-                                                return reject;
-                                            }
-                                        }
-                                    }
-                                    VerticalLayout {
-                                        horizontal-stretch: 1;
-                                        min-width: 0px;
-                                        spacing: 3px;
-                                        HorizontalLayout {
-                                            alignment: space-between;
-                                            spacing: 4px;
-                                            Text {
-                                                text: root.text-crop-right;
-                                                color: ThemeTokens.text-muted;
-                                                font-size: 11px;
-                                                overflow: elide;
-                                                horizontal-stretch: 1;
-                                                min-width: 0px;
-                                                vertical-alignment: center;
-                                            }
-                                            Text {
-                                                text: root.crop-unit-px ? root.text-crop-unit-px : root.text-crop-unit-pt;
-                                                color: ThemeTokens.accent;
-                                                font-size: 10px;
-                                                font-weight: 600;
-                                                vertical-alignment: center;
-                                            }
-                                        }
-                                        LineEdit {
-                                            text <=> root.crop-right-input;
-                                            enabled: !root.is-working;
-                                            min-width: 64px;
-                                            horizontal-stretch: 1;
-                                            height: 32px;
-                                            edited => { root.on-crop-input-edited(1, self.text); }
-                                            accepted => { root.on-crop-input-committed(1); }
-                                            changed has-focus => {
-                                                root.set-crop-input-focused(1, self.has-focus);
-                                                if (!self.has-focus) { root.on-crop-input-committed(1); }
-                                            }
-                                            key-pressed(event) => {
-                                                if (event.modifiers.control && (event.text == "V" || event.text == "\u{0016}")) {
-                                                    self.paste();
-                                                    return accept;
-                                                }
-                                                return reject;
-                                            }
-                                        }
-                                    }
-                                }
-                                HorizontalLayout {
-                                    spacing: 10px;
-                                    VerticalLayout {
-                                        horizontal-stretch: 1;
-                                        min-width: 0px;
-                                        spacing: 3px;
-                                        HorizontalLayout {
-                                            alignment: space-between;
-                                            spacing: 4px;
-                                            Text {
-                                                text: root.text-crop-top;
-                                                color: ThemeTokens.text-muted;
-                                                font-size: 11px;
-                                                overflow: elide;
-                                                horizontal-stretch: 1;
-                                                min-width: 0px;
-                                                vertical-alignment: center;
-                                            }
-                                            Text {
-                                                text: root.crop-unit-px ? root.text-crop-unit-px : root.text-crop-unit-pt;
-                                                color: ThemeTokens.accent;
-                                                font-size: 10px;
-                                                font-weight: 600;
-                                                vertical-alignment: center;
-                                            }
-                                        }
-                                        LineEdit {
-                                            text <=> root.crop-top-input;
-                                            enabled: !root.is-working;
-                                            min-width: 64px;
-                                            horizontal-stretch: 1;
-                                            height: 32px;
-                                            edited => { root.on-crop-input-edited(2, self.text); }
-                                            accepted => { root.on-crop-input-committed(2); }
-                                            changed has-focus => {
-                                                root.set-crop-input-focused(2, self.has-focus);
-                                                if (!self.has-focus) { root.on-crop-input-committed(2); }
-                                            }
-                                            key-pressed(event) => {
-                                                if (event.modifiers.control && (event.text == "V" || event.text == "\u{0016}")) {
-                                                    self.paste();
-                                                    return accept;
-                                                }
-                                                return reject;
-                                            }
-                                        }
-                                    }
-                                    VerticalLayout {
-                                        horizontal-stretch: 1;
-                                        min-width: 0px;
-                                        spacing: 3px;
-                                        HorizontalLayout {
-                                            alignment: space-between;
-                                            spacing: 4px;
-                                            Text {
-                                                text: root.text-crop-bottom;
-                                                color: ThemeTokens.text-muted;
-                                                font-size: 11px;
-                                                overflow: elide;
-                                                horizontal-stretch: 1;
-                                                min-width: 0px;
-                                                vertical-alignment: center;
-                                            }
-                                            Text {
-                                                text: root.crop-unit-px ? root.text-crop-unit-px : root.text-crop-unit-pt;
-                                                color: ThemeTokens.accent;
-                                                font-size: 10px;
-                                                font-weight: 600;
-                                                vertical-alignment: center;
-                                            }
-                                        }
-                                        LineEdit {
-                                            text <=> root.crop-bottom-input;
-                                            enabled: !root.is-working;
-                                            min-width: 64px;
-                                            horizontal-stretch: 1;
-                                            height: 32px;
-                                            edited => { root.on-crop-input-edited(3, self.text); }
-                                            accepted => { root.on-crop-input-committed(3); }
-                                            changed has-focus => {
-                                                root.set-crop-input-focused(3, self.has-focus);
-                                                if (!self.has-focus) { root.on-crop-input-committed(3); }
-                                            }
-                                            key-pressed(event) => {
-                                                if (event.modifiers.control && (event.text == "V" || event.text == "\u{0016}")) {
-                                                    self.paste();
-                                                    return accept;
-                                                }
-                                                return reject;
-                                            }
-                                        }
-                                    }
-                                }
-
-                                PageRangeBar {
-                                    range-text <=> root.page-range-input;
-                                    placeholder-text: root.text-crop-placeholder;
-                                    btn-select-all: root.text-pages-select-all;
-                                    btn-clear: root.text-pages-clear-selection;
-                                    enabled: !root.is-working;
-                                    select-all => { root.select-all-pages(); }
-                                    clear => { root.clear-pages(); }
-                                }
-
-                                PageSelectionGrid {
-                                    vertical-stretch: 1;
-                                    min-height: 70px;
-                                    card-width: 82px;
-                                    card-height: 112px;
-                                    items: root.page-thumbnails;
-                                    empty-hint: root.text-pages-empty-hint;
-                                    interactive: !root.is-working;
-                                    scroll-y <=> root.tool-thumbnail-scroll-y;
-                                    viewport-height <=> root.tool-thumbnail-viewport-height;
-                                    grid-cols <=> root.tool-thumbnail-cols;
-                                    page-clicked(pidx, ctrl, shift) => {
-                                        root.select-page(pidx, ctrl, shift);
-                                        root.crop-preview-page-index = pidx;
-                                        root.crop-preview-page-changed(pidx);
-                                    }
-                                    visible-range-changed(first, count) => { root.emit-tool-thumbnails-visible(first, count); }
-                                }
-                            }
-
-                            // Right: Expanded Interactive Photo-Editor Crop Canvas
-                            Rectangle {
-                                min-width: dialog-box.width >= 900px ? 320px : 220px;
-                                horizontal-stretch: 1.15;
-                                border-radius: ThemeTokens.control-radius;
-                                background: ThemeTokens.layer;
-                                border-width: 1px;
-                                border-color: ThemeTokens.stroke;
-
-                                property <float> pw: Math.max(root.crop-page-width, 1.0);
-                                property <float> ph: Math.max(root.crop-page-height, 1.0);
-                                property <float> ml: Math.max(0.0, root.crop-left-pt);
-                                property <float> mr: Math.max(0.0, root.crop-right-pt);
-                                property <float> mt: Math.max(0.0, root.crop-top-pt);
-                                property <float> mb: Math.max(0.0, root.crop-bottom-pt);
-                                property <float> min-w-ratio: Math.min(12.0 / self.pw, 0.95);
-                                property <float> min-h-ratio: Math.min(12.0 / self.ph, 0.95);
-                                property <float> lf: Math.min(self.ml / self.pw, 1.0 - self.min-w-ratio);
-                                property <float> rf: Math.min(self.mr / self.pw, 1.0 - self.min-w-ratio - self.lf);
-                                property <float> tf: Math.min(self.mt / self.ph, 1.0 - self.min-h-ratio);
-                                property <float> bf: Math.min(self.mb / self.ph, 1.0 - self.min-h-ratio - self.tf);
-
-                                VerticalLayout {
-                                    padding: 10px;
-                                    spacing: 8px;
-
-                                    // Header + < / > Preview Page Stepper (never alters page-range-input)
-                                    HorizontalLayout {
-                                        height: 26px;
-                                        alignment: space-between;
-                                        spacing: 8px;
-
-                                        Text {
-                                            height: parent.height;
-                                            text: root.text-crop-preview;
-                                            color: ThemeTokens.text;
-                                            font-size: 11.5px;
-                                            font-weight: 600;
-                                            vertical-alignment: center;
-                                            overflow: elide;
-                                            horizontal-stretch: 1;
-                                        }
-
-                                        HorizontalLayout {
-                                            spacing: 4px;
-                                            alignment: end;
-
-                                            Rectangle {
-                                                width: 24px;
-                                                height: 24px;
-                                                y: (parent.height - self.height) / 2;
-                                                border-radius: ThemeTokens.control-radius;
-                                                background: prev-crop-touch.pressed ? ThemeTokens.control-pressed
-                                                    : (prev-crop-touch.has-hover && root.crop-preview-page-index > 0 ? ThemeTokens.control-hover : ThemeTokens.control);
-                                                border-width: 1px;
-                                                border-color: ThemeTokens.stroke;
-                                                opacity: root.crop-preview-page-index > 0 && !root.is-working ? 1.0 : 0.45;
-                                                accessible-role: button;
-                                                accessible-label: root.text-crop-preview-prev;
-
-                                                prev-crop-touch := TouchArea {
-                                                    enabled: root.crop-preview-page-index > 0 && !root.is-working;
-                                                    mouse-cursor: self.enabled ? pointer : default;
-                                                    clicked => {
-                                                        let next-idx = Math.max(0, root.crop-preview-page-index - 1);
-                                                        root.crop-preview-page-index = next-idx;
-                                                        root.crop-preview-page-changed(next-idx);
-                                                    }
-                                                }
-                                                Image {
-                                                    source: @image-url("../../../../assets/icons/chevron_left_20_regular.svg");
-                                                    width: 14px;
-                                                    height: 14px;
-                                                    x: (parent.width - self.width) / 2;
-                                                    y: (parent.height - self.height) / 2;
-                                                    colorize: ThemeTokens.text;
-                                                    image-fit: contain;
-                                                }
-                                            }
-
-                                            Rectangle {
-                                                height: 24px;
-                                                width: crop-pg-txt.preferred-width + 12px;
-                                                y: (parent.height - self.height) / 2;
-                                                border-radius: ThemeTokens.control-radius;
-                                                background: ThemeTokens.control-subtle;
-                                                border-width: 1px;
-                                                border-color: ThemeTokens.stroke;
-
-                                                crop-pg-txt := Text {
-                                                    text: root.page-thumbnails.length > 0
-                                                        ? ((root.crop-preview-page-index + 1) + " / " + root.page-thumbnails.length)
-                                                        : ("#" + (root.crop-preview-page-index + 1));
-                                                    color: ThemeTokens.text;
-                                                    font-size: 11px;
-                                                    font-weight: 600;
-                                                    horizontal-alignment: center;
-                                                    vertical-alignment: center;
-                                                }
-                                            }
-
-                                            Rectangle {
-                                                width: 24px;
-                                                height: 24px;
-                                                y: (parent.height - self.height) / 2;
-                                                border-radius: ThemeTokens.control-radius;
-                                                background: next-crop-touch.pressed ? ThemeTokens.control-pressed
-                                                    : (next-crop-touch.has-hover && root.crop-preview-page-index + 1 < root.page-thumbnails.length ? ThemeTokens.control-hover : ThemeTokens.control);
-                                                border-width: 1px;
-                                                border-color: ThemeTokens.stroke;
-                                                opacity: root.crop-preview-page-index + 1 < root.page-thumbnails.length && !root.is-working ? 1.0 : 0.45;
-                                                accessible-role: button;
-                                                accessible-label: root.text-crop-preview-next;
-
-                                                next-crop-touch := TouchArea {
-                                                    enabled: root.crop-preview-page-index + 1 < root.page-thumbnails.length && !root.is-working;
-                                                    mouse-cursor: self.enabled ? pointer : default;
-                                                    clicked => {
-                                                        let next-idx = Math.min(root.page-thumbnails.length - 1, root.crop-preview-page-index + 1);
-                                                        root.crop-preview-page-index = next-idx;
-                                                        root.crop-preview-page-changed(next-idx);
-                                                    }
-                                                }
-                                                Image {
-                                                    source: @image-url("../../../../assets/icons/chevron_right_20_regular.svg");
-                                                    width: 14px;
-                                                    height: 14px;
-                                                    x: (parent.width - self.width) / 2;
-                                                    y: (parent.height - self.height) / 2;
-                                                    colorize: ThemeTokens.text;
-                                                    image-fit: contain;
-                                                }
-                                            }
-                                        }
-                                    }
-
-                                    // Interactive Crop Stage
-                                    crop-stage := Rectangle {
-                                        vertical-stretch: 1;
-                                        min-height: 210px;
-                                        background: ThemeTokens.canvas;
-                                        border-radius: 6px;
-                                        border-width: 1px;
-                                        border-color: ThemeTokens.divider;
-                                        clip: true;
-
-                                        property <length> avail-w: Math.max(self.width - 32px, 80px);
-                                        property <length> avail-h: Math.max(self.height - 32px, 80px);
-                                        property <float> box-scale: Math.min((self.avail-w / 1px) / pw, (self.avail-h / 1px) / ph);
-
-                                        crop-page-box := Rectangle {
-                                            width: pw * crop-stage.box-scale * 1px;
-                                            height: ph * crop-stage.box-scale * 1px;
-                                            x: (parent.width - self.width) / 2;
-                                            y: (parent.height - self.height) / 2;
-                                            background: white;
-                                            border-width: 1px;
-                                            border-color: ThemeTokens.stroke;
-                                            drop-shadow-blur: 8px;
-                                            drop-shadow-offset-y: 2px;
-                                            drop-shadow-color: ThemeTokens.overlay-shadow;
-                                            clip: true;
-
-                                            if root.crop-preview-has-image : Image {
-                                                source: root.crop-preview-image;
-                                                width: 100%;
-                                                height: 100%;
-                                                image-fit: contain;
-                                            }
-
-                                            if !root.crop-preview-has-image && root.crop-preview-page-index >= 0 && root.crop-preview-page-index < root.page-thumbnails.length && root.page-thumbnails[root.crop-preview-page-index].has-bitmap : Image {
-                                                source: root.page-thumbnails[root.crop-preview-page-index].bitmap;
-                                                width: 100%;
-                                                height: 100%;
-                                                image-fit: contain;
-                                            }
-
-                                            if !root.crop-preview-has-image && !(root.crop-preview-page-index >= 0 && root.crop-preview-page-index < root.page-thumbnails.length && root.page-thumbnails[root.crop-preview-page-index].has-bitmap) : Image {
-                                                source: @image-url("../../../../assets/icons/document_pdf_20_regular.svg");
-                                                width: 28px;
-                                                height: 28px;
-                                                x: (parent.width - self.width) / 2;
-                                                y: (parent.height - self.height) / 2;
-                                                colorize: #8a929a;
-                                                image-fit: contain;
-                                            }
-
-                                            // Trimmed margin shade overlays
-                                            Rectangle {
-                                                x: 0px;
-                                                y: 0px;
-                                                width: parent.width;
-                                                height: parent.height * tf;
-                                                background: #0c0d1078;
-                                            }
-                                            Rectangle {
-                                                x: 0px;
-                                                y: parent.height * (1.0 - bf);
-                                                width: parent.width;
-                                                height: parent.height * bf;
-                                                background: #0c0d1078;
-                                            }
-                                            Rectangle {
-                                                x: 0px;
-                                                y: parent.height * tf;
-                                                width: parent.width * lf;
-                                                height: Math.max(0px, parent.height * (1.0 - tf - bf));
-                                                background: #0c0d1078;
-                                            }
-                                            Rectangle {
-                                                x: parent.width * (1.0 - rf);
-                                                y: parent.height * tf;
-                                                width: parent.width * rf;
-                                                height: Math.max(0px, parent.height * (1.0 - tf - bf));
-                                                background: #0c0d1078;
-                                            }
-                                        }
-
-                                        // Unclipped Overlay: Crop Frame + Interior Move Drag + 8 Handles
-                                        crop-overlay := Rectangle {
-                                            x: crop-page-box.x;
-                                            y: crop-page-box.y;
-                                            width: crop-page-box.width;
-                                            height: crop-page-box.height;
-
-                                            property <length> fx: parent.width * lf;
-                                            property <length> fy: parent.height * tf;
-                                            property <length> fw: Math.max(4px, parent.width * (1.0 - lf - rf));
-                                            property <length> fh: Math.max(4px, parent.height * (1.0 - tf - bf));
-                                            property <bool> interacting: box-move-touch.pressed || box-move-touch.has-hover
-                                                || h-nw.interacting || h-n.interacting || h-ne.interacting || h-e.interacting
-                                                || h-se.interacting || h-s.interacting || h-sw.interacting || h-w.interacting;
-
-                                            // Accent crop boundary frame + interior move drag
-                                            crop-frame := Rectangle {
-                                                x: parent.fx;
-                                                y: parent.fy;
-                                                width: parent.fw;
-                                                height: parent.fh;
-                                                background: transparent;
-                                                border-width: 1.5px;
-                                                border-color: ThemeTokens.accent;
-
-                                                // Subtle rule-of-thirds guides (appear crisply during interaction)
-                                                Rectangle { x: parent.width * 0.3333; y: 0px; width: 1px; height: parent.height; background: ThemeTokens.accent; opacity: crop-overlay.interacting ? 0.42 : 0.12; animate opacity { duration: ThemeTokens.motion-fast; } }
-                                                Rectangle { x: parent.width * 0.6667; y: 0px; width: 1px; height: parent.height; background: ThemeTokens.accent; opacity: crop-overlay.interacting ? 0.42 : 0.12; animate opacity { duration: ThemeTokens.motion-fast; } }
-                                                Rectangle { x: 0px; y: parent.height * 0.3333; width: parent.width; height: 1px; background: ThemeTokens.accent; opacity: crop-overlay.interacting ? 0.42 : 0.12; animate opacity { duration: ThemeTokens.motion-fast; } }
-                                                Rectangle { x: 0px; y: parent.height * 0.6667; width: parent.width; height: 1px; background: ThemeTokens.accent; opacity: crop-overlay.interacting ? 0.42 : 0.12; animate opacity { duration: ThemeTokens.motion-fast; } }
-
-                                                box-move-touch := TouchArea {
-                                                    property <length> move-start-abs-x: 0px;
-                                                    property <length> move-start-abs-y: 0px;
-                                                    enabled: !root.is-working;
-                                                    mouse-cursor: self.enabled ? (self.pressed ? grabbing : grab) : default;
-                                                    pointer-event(event) => {
-                                                        if (event.kind == PointerEventKind.down && event.button == PointerEventButton.left) {
-                                                            self.move-start-abs-x = self.absolute-position.x + self.mouse-x;
-                                                            self.move-start-abs-y = self.absolute-position.y + self.mouse-y;
-                                                            root.snapshot-crop-drag-start();
-                                                        } else if (event.kind == PointerEventKind.move && self.pressed) {
-                                                            let scale = Math.max(crop-stage.box-scale, 0.0001);
-                                                            let dpt-x = ((self.absolute-position.x + self.mouse-x - self.move-start-abs-x) / 1px) / scale;
-                                                            let dpt-y = ((self.absolute-position.y + self.mouse-y - self.move-start-abs-y) / 1px) / scale;
-                                                            let shift-x = Math.clamp(dpt-x, -root.drag-start-left-pt, root.drag-start-right-pt);
-                                                            let shift-y = Math.clamp(dpt-y, -root.drag-start-top-pt, root.drag-start-bottom-pt);
-                                                            root.crop-preset = 3;
-                                                            root.apply-crop-pts(
-                                                                root.drag-start-left-pt + shift-x,
-                                                                root.drag-start-right-pt - shift-x,
-                                                                root.drag-start-top-pt + shift-y,
-                                                                root.drag-start-bottom-pt - shift-y,
-                                                                true,
-                                                                true
-                                                            );
-                                                        }
-                                                    }
-                                                }
-                                            }
-
-                                            // 8 Interactive Drag Handles: NW, N, NE, E, SE, S, SW, W
-                                            // NW
-                                            h-nw := CropDragHandle {
-                                                x: parent.fx - self.width / 2;
-                                                y: parent.fy - self.height / 2;
-                                                cursor: nwse-resize;
-                                                enabled: !root.is-working;
-                                                drag-started => { root.snapshot-crop-drag-start(); }
-                                                drag-moved(dx, dy) => {
-                                                    let scale = Math.max(crop-stage.box-scale, 0.0001);
-                                                    root.crop-preset = 3;
-                                                    root.apply-crop-pts(
-                                                        root.drag-start-left-pt + (dx / 1px) / scale,
-                                                        root.drag-start-right-pt,
-                                                        root.drag-start-top-pt + (dy / 1px) / scale,
-                                                        root.drag-start-bottom-pt,
-                                                        true,
-                                                        true
-                                                    );
-                                                }
-                                            }
-                                            // N
-                                            h-n := CropDragHandle {
-                                                x: parent.fx + parent.fw / 2 - self.width / 2;
-                                                y: parent.fy - self.height / 2;
-                                                knob-width: 14px;
-                                                knob-height: 4px;
-                                                knob-radius: 2px;
-                                                cursor: ns-resize;
-                                                enabled: !root.is-working;
-                                                drag-started => { root.snapshot-crop-drag-start(); }
-                                                drag-moved(dx, dy) => {
-                                                    let scale = Math.max(crop-stage.box-scale, 0.0001);
-                                                    root.crop-preset = 3;
-                                                    root.apply-crop-pts(
-                                                        root.drag-start-left-pt,
-                                                        root.drag-start-right-pt,
-                                                        root.drag-start-top-pt + (dy / 1px) / scale,
-                                                        root.drag-start-bottom-pt,
-                                                        true,
-                                                        true
-                                                    );
-                                                }
-                                            }
-                                            // NE
-                                            h-ne := CropDragHandle {
-                                                x: parent.fx + parent.fw - self.width / 2;
-                                                y: parent.fy - self.height / 2;
-                                                cursor: nesw-resize;
-                                                enabled: !root.is-working;
-                                                drag-started => { root.snapshot-crop-drag-start(); }
-                                                drag-moved(dx, dy) => {
-                                                    let scale = Math.max(crop-stage.box-scale, 0.0001);
-                                                    root.crop-preset = 3;
-                                                    root.apply-crop-pts(
-                                                        root.drag-start-left-pt,
-                                                        root.drag-start-right-pt - (dx / 1px) / scale,
-                                                        root.drag-start-top-pt + (dy / 1px) / scale,
-                                                        root.drag-start-bottom-pt,
-                                                        true,
-                                                        true
-                                                    );
-                                                }
-                                            }
-                                            // E
-                                            h-e := CropDragHandle {
-                                                x: parent.fx + parent.fw - self.width / 2;
-                                                y: parent.fy + parent.fh / 2 - self.height / 2;
-                                                knob-width: 4px;
-                                                knob-height: 14px;
-                                                knob-radius: 2px;
-                                                cursor: ew-resize;
-                                                enabled: !root.is-working;
-                                                drag-started => { root.snapshot-crop-drag-start(); }
-                                                drag-moved(dx, dy) => {
-                                                    let scale = Math.max(crop-stage.box-scale, 0.0001);
-                                                    root.crop-preset = 3;
-                                                    root.apply-crop-pts(
-                                                        root.drag-start-left-pt,
-                                                        root.drag-start-right-pt - (dx / 1px) / scale,
-                                                        root.drag-start-top-pt,
-                                                        root.drag-start-bottom-pt,
-                                                        true,
-                                                        true
-                                                    );
-                                                }
-                                            }
-                                            // SE
-                                            h-se := CropDragHandle {
-                                                x: parent.fx + parent.fw - self.width / 2;
-                                                y: parent.fy + parent.fh - self.height / 2;
-                                                cursor: nwse-resize;
-                                                enabled: !root.is-working;
-                                                drag-started => { root.snapshot-crop-drag-start(); }
-                                                drag-moved(dx, dy) => {
-                                                    let scale = Math.max(crop-stage.box-scale, 0.0001);
-                                                    root.crop-preset = 3;
-                                                    root.apply-crop-pts(
-                                                        root.drag-start-left-pt,
-                                                        root.drag-start-right-pt - (dx / 1px) / scale,
-                                                        root.drag-start-top-pt,
-                                                        root.drag-start-bottom-pt - (dy / 1px) / scale,
-                                                        true,
-                                                        true
-                                                    );
-                                                }
-                                            }
-                                            // S
-                                            h-s := CropDragHandle {
-                                                x: parent.fx + parent.fw / 2 - self.width / 2;
-                                                y: parent.fy + parent.fh - self.height / 2;
-                                                knob-width: 14px;
-                                                knob-height: 4px;
-                                                knob-radius: 2px;
-                                                cursor: ns-resize;
-                                                enabled: !root.is-working;
-                                                drag-started => { root.snapshot-crop-drag-start(); }
-                                                drag-moved(dx, dy) => {
-                                                    let scale = Math.max(crop-stage.box-scale, 0.0001);
-                                                    root.crop-preset = 3;
-                                                    root.apply-crop-pts(
-                                                        root.drag-start-left-pt,
-                                                        root.drag-start-right-pt,
-                                                        root.drag-start-top-pt,
-                                                        root.drag-start-bottom-pt - (dy / 1px) / scale,
-                                                        true,
-                                                        true
-                                                    );
-                                                }
-                                            }
-                                            // SW
-                                            h-sw := CropDragHandle {
-                                                x: parent.fx - self.width / 2;
-                                                y: parent.fy + parent.fh - self.height / 2;
-                                                cursor: nesw-resize;
-                                                enabled: !root.is-working;
-                                                drag-started => { root.snapshot-crop-drag-start(); }
-                                                drag-moved(dx, dy) => {
-                                                    let scale = Math.max(crop-stage.box-scale, 0.0001);
-                                                    root.crop-preset = 3;
-                                                    root.apply-crop-pts(
-                                                        root.drag-start-left-pt + (dx / 1px) / scale,
-                                                        root.drag-start-right-pt,
-                                                        root.drag-start-top-pt,
-                                                        root.drag-start-bottom-pt - (dy / 1px) / scale,
-                                                        true,
-                                                        true
-                                                    );
-                                                }
-                                            }
-                                            // W
-                                            h-w := CropDragHandle {
-                                                x: parent.fx - self.width / 2;
-                                                y: parent.fy + parent.fh / 2 - self.height / 2;
-                                                knob-width: 4px;
-                                                knob-height: 14px;
-                                                knob-radius: 2px;
-                                                cursor: ew-resize;
-                                                enabled: !root.is-working;
-                                                drag-started => { root.snapshot-crop-drag-start(); }
-                                                drag-moved(dx, dy) => {
-                                                    let scale = Math.max(crop-stage.box-scale, 0.0001);
-                                                    root.crop-preset = 3;
-                                                    root.apply-crop-pts(
-                                                        root.drag-start-left-pt + (dx / 1px) / scale,
-                                                        root.drag-start-right-pt,
-                                                        root.drag-start-top-pt,
-                                                        root.drag-start-bottom-pt,
-                                                        true,
-                                                        true
-                                                    );
-                                                }
-                                            }
-                                        }
-                                    }
-
-                                    // Dimension readout in active unit + hint
-                                    HorizontalLayout {
-                                        alignment: space-between;
-                                        spacing: 8px;
-                                        Text {
-                                            text: root.text-crop-canvas-hint;
-                                            color: ThemeTokens.text-muted;
-                                            font-size: 10.5px;
-                                            overflow: elide;
-                                            horizontal-stretch: 1;
-                                            min-width: 0px;
-                                            vertical-alignment: center;
-                                        }
-                                        Text {
-                                            text: root.crop-unit-px
-                                                ? (Math.round(Math.max(pw - ml - mr, 0.0) * root.px-per-pt) + " × " + Math.round(Math.max(ph - mt - mb, 0.0) * root.px-per-pt) + " " + root.text-crop-unit-px)
-                                                : (Math.round(Math.max(pw - ml - mr, 0.0)) + " × " + Math.round(Math.max(ph - mt - mb, 0.0)) + " " + root.text-crop-unit-pt);
-                                            color: ThemeTokens.text;
-                                            font-size: 11px;
-                                            font-weight: 600;
-                                            vertical-alignment: center;
-                                        }
-                                    }
-                                }
-                            }
-                        }
+                        crop-preset-selected(preset) => { root.crop-preset-selected(preset); }
+                        crop-input-edited(side, val) => { root.on-crop-input-edited(side, val); }
+                        crop-input-committed(side) => { root.on-crop-input-committed(side); }
+                        crop-input-focused(side, focused) => { root.set-crop-input-focused(side, focused); }
+                        crop-preview-page-changed(idx) => { root.crop-preview-page-changed(idx); }
+                        select-all-pages => { root.select-all-pages(); }
+                        clear-pages => { root.clear-pages(); }
+                        select-page(pidx, ctrl, shift) => { root.select-page(pidx, ctrl, shift); }
+                        visible-range-changed(first, count) => { root.emit-tool-thumbnails-visible(first, count); }
                     }
 
-                    // -------------------------------------------------------
-                    // TOOL 6: REORDER PAGES (Visual Drag-and-Drop Grid)
-                    // -------------------------------------------------------
-                    if root.current-tool == 6 : VerticalLayout {
-                        vertical-stretch: 1;
-                        spacing: 10px;
-
-                        ToolDropZone {
-                            label: root.text-drop-reorder;
-                            dropped(data) => { root.drop-files(data, 6); }
-                        }
-
-                        HorizontalLayout {
-                            spacing: 8px;
-                            alignment: space-between;
-                            Text {
-                                text: root.text-reorder-hint;
-                                color: ThemeTokens.text-muted;
-                                font-size: 11px;
-                                vertical-alignment: center;
-                                overflow: elide;
-                                horizontal-stretch: 1;
-                            }
-                            HorizontalLayout {
-                                spacing: 6px;
-                                TextButton {
-                                    text: root.text-reorder-move-earlier;
-                                    compact: true;
-                                    enabled: root.selected-reorder-index > 0;
-                                    clicked => { root.reorder-move(root.selected-reorder-index, root.selected-reorder-index - 1); }
-                                }
-                                TextButton {
-                                    text: root.text-reorder-move-later;
-                                    compact: true;
-                                    enabled: root.selected-reorder-index >= 0 && root.selected-reorder-index + 1 < root.reorder-items.length;
-                                    clicked => { root.reorder-move(root.selected-reorder-index, root.selected-reorder-index + 1); }
-                                }
-                                TextButton {
-                                    text: root.text-reorder-reset;
-                                    compact: true;
-                                    enabled: root.reorder-items.length > 1;
-                                    clicked => { root.reorder-reset(); }
-                                }
-                            }
-                        }
-
-                        Rectangle {
-                            vertical-stretch: 1;
-                            border-radius: ThemeTokens.control-radius;
-                            background: ThemeTokens.layer;
-                            border-width: 1px;
-                            border-color: ThemeTokens.stroke;
-                            clip: true;
-
-                            if root.reorder-items.length == 0 : Text {
-                                text: root.text-pages-empty-hint;
-                                color: ThemeTokens.text-muted;
-                                font-size: 12px;
-                                horizontal-alignment: center;
-                                vertical-alignment: center;
-                                wrap: word-wrap;
-                                width: parent.width - 32px;
-                            }
-
-                            if root.reorder-items.length > 0 : reorder-scroll := ScrollView {
-                                width: 100%;
-                                height: 100%;
-                                horizontal-scrollbar-policy: ScrollBarPolicy.always-off;
-                                content-y <=> root.tool-thumbnail-scroll-y;
-
-                                property <length> card-w: 96px;
-                                property <length> card-h: 126px;
-                                property <length> gap: 8px;
-                                property <length> pad: 8px;
-                                property <length> inner-w: Math.max(self.width - 24px, self.card-w);
-                                property <int> cols: Math.max(1, Math.floor((self.inner-w + self.gap) / (self.card-w + self.gap)));
-                                property <int> rows: Math.max(1, Math.ceil(root.reorder-items.length / self.cols));
-                                property <int> item-count: root.reorder-items.length;
-
-                                function report-visible() {
-                                    let view-h = Math.max(self.height, 120px);
-                                    let sy = Math.max(0px, -self.content-y);
-                                    let stride = self.card-h + self.gap;
-                                    let first-row = Math.max(0, Math.floor((sy - self.pad) / stride));
-                                    let last-row = Math.max(first-row, Math.floor((sy + view-h - self.pad) / stride));
-                                    let first-idx = root.reorder-items.length > 0 ? Math.min(root.reorder-items.length - 1, first-row * self.cols) : 0;
-                                    let vis-count = root.reorder-items.length > 0 ? Math.min(root.reorder-items.length - first-idx, (last-row - first-row + 1) * self.cols) : 0;
-                                    root.tool-thumbnail-viewport-height = view-h;
-                                    root.tool-thumbnail-cols = self.cols;
-                                    root.emit-tool-thumbnails-visible(first-idx, vis-count);
-                                }
-
-                                init => { self.report-visible(); }
-                                changed content-y => { self.report-visible(); }
-                                changed height => { self.report-visible(); }
-                                changed cols => { self.report-visible(); }
-                                changed item-count => { self.report-visible(); }
-                                scrolled => { self.report-visible(); }
-
-                                reorder-canvas := Rectangle {
-                                    width: reorder-scroll.inner-w + reorder-scroll.pad * 2;
-                                    height: reorder-scroll.pad * 2 + reorder-scroll.rows * reorder-scroll.card-h + Math.max(0, reorder-scroll.rows - 1) * reorder-scroll.gap;
-
-                                    for ritem[ridx] in root.reorder-items : Rectangle {
-                                        property <int> grid-col: Math.mod(ridx, reorder-scroll.cols);
-                                        property <int> grid-row: Math.floor(ridx / reorder-scroll.cols);
-                                        property <bool> is-sel: root.selected-reorder-index == ridx;
-                                        property <bool> is-drag-src: root.reorder-drag-index == ridx;
-                                        property <bool> is-drop-target: root.reorder-drag-index >= 0 && root.reorder-drag-index != ridx && root.reorder-hover-index == ridx;
-                                        property <bool> thumb-ready: ritem.has-bitmap || (ritem.page-index >= 0 && ritem.page-index < root.page-thumbnails.length && root.page-thumbnails[ritem.page-index].has-bitmap);
-
-                                        x: reorder-scroll.pad + self.grid-col * (reorder-scroll.card-w + reorder-scroll.gap);
-                                        y: reorder-scroll.pad + self.grid-row * (reorder-scroll.card-h + reorder-scroll.gap);
-                                        width: reorder-scroll.card-w;
-                                        height: reorder-scroll.card-h;
-                                        border-radius: 6px;
-                                        background: self.is-drop-target ? ThemeTokens.accent-soft
-                                            : self.is-sel || self.is-drag-src ? ThemeTokens.accent-soft
-                                            : r-touch.has-hover ? ThemeTokens.control-hover
-                                            : ThemeTokens.control;
-                                        border-width: r-focus.has-focus ? ThemeTokens.focus-width
-                                            : (self.is-drop-target ? 2px : (self.is-sel ? 1.5px : 1px));
-                                        border-color: r-focus.has-focus ? ThemeTokens.focus
-                                            : (self.is-drop-target ? ThemeTokens.accent : (self.is-sel ? ThemeTokens.accent-border : ThemeTokens.stroke));
-                                        opacity: self.is-drag-src && root.reorder-hover-index != ridx ? 0.65 : 1.0;
-                                        animate background { duration: ThemeTokens.motion-fast; }
-                                        accessible-role: button;
-                                        accessible-label: "Position " + (ridx + 1) + ", Page " + (ritem.page-index + 1);
-
-                                        r-touch := TouchArea {
-                                            mouse-cursor: pointer;
-                                            pointer-event(event) => {
-                                                if (event.kind == PointerEventKind.down && event.button == PointerEventButton.left) {
-                                                    r-focus.focus();
-                                                    root.selected-reorder-index = ridx;
-                                                    root.reorder-drag-index = ridx;
-                                                    root.reorder-hover-index = ridx;
-                                                }
-                                                if (event.kind == PointerEventKind.move && root.reorder-drag-index >= 0) {
-                                                    root.reorder-hover-index = Math.min(
-                                                        Math.max(
-                                                            Math.max(0, Math.floor((self.absolute-position.y + self.mouse-y - reorder-canvas.absolute-position.y - reorder-scroll.pad) / (reorder-scroll.card-h + reorder-scroll.gap))) * reorder-scroll.cols
-                                                            + Math.min(Math.max(Math.floor((self.absolute-position.x + self.mouse-x - reorder-canvas.absolute-position.x - reorder-scroll.pad) / (reorder-scroll.card-w + reorder-scroll.gap)), 0), reorder-scroll.cols - 1),
-                                                            0
-                                                        ),
-                                                        root.reorder-items.length - 1
-                                                    );
-                                                }
-                                                if (event.kind == PointerEventKind.up && event.button == PointerEventButton.left) {
-                                                    if (root.reorder-drag-index >= 0 && root.reorder-hover-index >= 0 && root.reorder-drag-index != root.reorder-hover-index) {
-                                                        root.reorder-move(root.reorder-drag-index, root.reorder-hover-index);
-                                                    }
-                                                    root.reorder-drag-index = -1;
-                                                    root.reorder-hover-index = -1;
-                                                }
-                                            }
-                                        }
-
-                                        r-focus := FocusScope {
-                                            x: 0px; width: 0px;
-                                            key-pressed(event) => {
-                                                if (event.text == Key.LeftArrow && ridx > 0) {
-                                                    root.reorder-move(ridx, ridx - 1);
-                                                    return accept;
-                                                }
-                                                if (event.text == Key.RightArrow && ridx + 1 < root.reorder-items.length) {
-                                                    root.reorder-move(ridx, ridx + 1);
-                                                    return accept;
-                                                }
-                                                if (event.text == Key.UpArrow && ridx >= reorder-scroll.cols) {
-                                                    root.reorder-move(ridx, ridx - reorder-scroll.cols);
-                                                    return accept;
-                                                }
-                                                if (event.text == Key.DownArrow && ridx + reorder-scroll.cols < root.reorder-items.length) {
-                                                    root.reorder-move(ridx, ridx + reorder-scroll.cols);
-                                                    return accept;
-                                                }
-                                                return reject;
-                                            }
-                                        }
-
-                                        VerticalLayout {
-                                            padding: 6px;
-                                            spacing: 4px;
-                                            Rectangle {
-                                                min-height: 78px;
-                                                horizontal-stretch: 1;
-                                                vertical-stretch: 1;
-                                                border-radius: 3px;
-                                                background: white;
-                                                border-width: 1px;
-                                                border-color: #00000020;
-                                                clip: true;
-
-                                                if ritem.has-bitmap : Image {
-                                                    source: ritem.bitmap;
-                                                    width: 100%;
-                                                    height: 100%;
-                                                    image-fit: contain;
-                                                }
-                                                if !ritem.has-bitmap && ritem.page-index >= 0 && ritem.page-index < root.page-thumbnails.length && root.page-thumbnails[ritem.page-index].has-bitmap : Image {
-                                                    source: root.page-thumbnails[ritem.page-index].bitmap;
-                                                    width: 100%;
-                                                    height: 100%;
-                                                    image-fit: contain;
-                                                }
-                                                if !thumb-ready : Image {
-                                                    source: @image-url("../../../../assets/icons/document_pdf_20_regular.svg");
-                                                    width: 22px;
-                                                    height: 22px;
-                                                    x: (parent.width - self.width) / 2;
-                                                    y: (parent.height - self.height) / 2;
-                                                    colorize: #8a929a;
-                                                    image-fit: contain;
-                                                }
-
-                                                // Slot index badge
-                                                Rectangle {
-                                                    x: 4px;
-                                                    y: 4px;
-                                                    width: 22px;
-                                                    height: 16px;
-                                                    border-radius: 3px;
-                                                    background: is-sel ? ThemeTokens.accent : #00000099;
-                                                    Text {
-                                                        text: "#" + (ridx + 1);
-                                                        color: is-sel ? ThemeTokens.accent-content : white;
-                                                        font-size: 9.5px;
-                                                        font-weight: 700;
-                                                        horizontal-alignment: center;
-                                                        vertical-alignment: center;
-                                                    }
-                                                }
-                                            }
-
-                                            Text {
-                                                text: ritem.page-number;
-                                                color: is-sel ? ThemeTokens.accent : ThemeTokens.text;
-                                                font-size: 11px;
-                                                font-weight: is-sel ? 700 : 500;
-                                                horizontal-alignment: center;
-                                                overflow: elide;
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-
-                        HorizontalLayout {
-                            spacing: 8px;
-                            height: 30px;
-                            Text {
-                                text: root.text-reorder-sequence-label;
-                                color: ThemeTokens.text-muted;
-                                font-size: 11px;
-                                vertical-alignment: center;
-                            }
-                            LineEdit {
-                                text <=> root.reorder-sequence-input;
-                                horizontal-stretch: 1;
-                                height: 30px;
-                                key-pressed(event) => {
-                                    if (event.modifiers.control && (event.text == "V" || event.text == "\u{0016}")) {
-                                        self.paste();
-                                        return accept;
-                                    }
-                                    return reject;
-                                }
-                            }
-                        }
+                    if root.current-tool == 6 : ReorderPanel {
+                        reorder-items: root.reorder-items;
+                        page-thumbnails: root.page-thumbnails;
+                        selected-reorder-index <=> root.selected-reorder-index;
+                        reorder-drag-index <=> root.reorder-drag-index;
+                        reorder-hover-index <=> root.reorder-hover-index;
+                        reorder-sequence-input <=> root.reorder-sequence-input;
+                        tool-thumbnail-scroll-y <=> root.tool-thumbnail-scroll-y;
+                        tool-thumbnail-viewport-height <=> root.tool-thumbnail-viewport-height;
+                        tool-thumbnail-cols <=> root.tool-thumbnail-cols;
+                        text-drop-reorder: root.text-drop-reorder;
+                        text-reorder-hint: root.text-reorder-hint;
+                        text-reorder-move-earlier: root.text-reorder-move-earlier;
+                        text-reorder-move-later: root.text-reorder-move-later;
+                        text-reorder-reset: root.text-reorder-reset;
+                        text-pages-empty-hint: root.text-pages-empty-hint;
+                        text-reorder-sequence-label: root.text-reorder-sequence-label;
+                        drop-files(data, tool) => { root.drop-files(data, tool); }
+                        reorder-move(from, to) => { root.reorder-move(from, to); }
+                        reorder-reset => { root.reorder-reset(); }
+                        visible-range-changed(first, count) => { root.emit-tool-thumbnails-visible(first, count); }
                     }
 
-                    // -------------------------------------------------------
-                    // TOOL 7: COMPRESS PDF (3-Mode Vector-Lossless Hybrid)
-                    // -------------------------------------------------------
-                    if root.current-tool == 7 : VerticalLayout {
-                        vertical-stretch: 1;
-                        spacing: 12px;
-
-                        ToolDropZone {
-                            label: root.text-drop-compress;
-                            dropped(data) => { root.drop-files(data, 7); }
-                        }
-
-                        VerticalLayout {
-                            spacing: 4px;
-                            Text {
-                                text: root.text-compress-mode;
-                                color: ThemeTokens.text-muted;
-                                font-size: 11px;
-                                font-weight: 600;
-                            }
-                            SegmentedTrack {
-                                SegmentedItem {
-                                    label: root.text-compress-light;
-                                    active: root.compress-mode == 0;
-                                    enabled: !root.is-working;
-                                    clicked => { root.compress-mode = 0; }
-                                }
-                                SegmentedItem {
-                                    label: root.text-compress-balanced;
-                                    active: root.compress-mode == 1;
-                                    enabled: !root.is-working;
-                                    clicked => { root.compress-mode = 1; }
-                                }
-                                SegmentedItem {
-                                    label: root.text-compress-maximum;
-                                    active: root.compress-mode == 2;
-                                    enabled: !root.is-working;
-                                    clicked => { root.compress-mode = 2; }
-                                }
-                            }
-                        }
-
-                        // Mode details + Vector lossless guarantee box
-                        Rectangle {
-                            border-radius: 6px;
-                            background: ThemeTokens.layer;
-                            border-width: 1px;
-                            border-color: ThemeTokens.stroke;
-
-                            VerticalLayout {
-                                padding: 14px;
-                                spacing: 10px;
-
-                                HorizontalLayout {
-                                    alignment: space-between;
-                                    spacing: 8px;
-                                    Text {
-                                        text: root.compress-mode == 0 ? root.text-compress-light-detail
-                                            : root.compress-mode == 1 ? root.text-compress-balanced-detail
-                                            : root.text-compress-maximum-detail;
-                                        color: ThemeTokens.text;
-                                        font-size: 12px;
-                                        font-weight: 600;
-                                        wrap: word-wrap;
-                                        horizontal-stretch: 1;
-                                    }
-                                    if root.compress-source-size != "" : Rectangle {
-                                        width: size-pill.preferred-width + 16px;
-                                        height: 22px;
-                                        border-radius: 11px;
-                                        background: ThemeTokens.control;
-                                        border-width: 1px;
-                                        border-color: ThemeTokens.stroke;
-                                        size-pill := Text {
-                                            text: root.compress-source-size;
-                                            color: ThemeTokens.text-muted;
-                                            font-size: 11px;
-                                            font-weight: 600;
-                                            horizontal-alignment: center;
-                                            vertical-alignment: center;
-                                        }
-                                    }
-                                }
-
-                                Rectangle { height: 1px; background: ThemeTokens.divider; }
-
-                                Rectangle {
-                                    border-radius: 5px;
-                                    background: ThemeTokens.info-soft;
-                                    border-width: 1px;
-                                    border-color: ThemeTokens.info.with-alpha(0.30);
-
-                                    HorizontalLayout {
-                                        padding: 9px;
-                                        spacing: 8px;
-                                        Rectangle {
-                                            width: 18px;
-                                            height: 18px;
-                                            y: (parent.height - self.height) / 2;
-                                            border-radius: 9px;
-                                            background: ThemeTokens.info.with-alpha(0.20);
-                                            Text {
-                                                text: "✓";
-                                                color: ThemeTokens.info;
-                                                font-size: 11px;
-                                                font-weight: 700;
-                                                horizontal-alignment: center;
-                                                vertical-alignment: center;
-                                            }
-                                        }
-                                        Text {
-                                            text: root.text-compress-vector-note;
-                                            color: ThemeTokens.text;
-                                            font-size: 11.5px;
-                                            wrap: word-wrap;
-                                            horizontal-stretch: 1;
-                                            vertical-alignment: center;
-                                        }
-                                    }
-                                }
-                            }
-                        }
-
-                        // Compression result summary card (before, after, % saved)
-                        if root.compress-has-result : Rectangle {
-                            border-radius: 6px;
-                            background: root.compress-unchanged
-                                ? ThemeTokens.info-soft
-                                : ThemeTokens.success-soft;
-                            border-width: 1px;
-                            border-color: root.compress-unchanged
-                                ? ThemeTokens.info.with-alpha(0.35)
-                                : ThemeTokens.success.with-alpha(0.42);
-
-                            VerticalLayout {
-                                padding: 14px;
-                                spacing: 10px;
-
-                                HorizontalLayout {
-                                    alignment: space-between;
-                                    Text {
-                                        text: root.compress-unchanged
-                                            ? root.text-compress-result-unchanged
-                                            : root.text-compress-result-title;
-                                        color: ThemeTokens.text;
-                                        font-size: 12.5px;
-                                        font-weight: 700;
-                                    }
-                                    if root.compress-output-path != "" : TextButton {
-                                        text: root.text-compress-open-output;
-                                        primary: true;
-                                        compact: true;
-                                        clicked => { root.compress-open-output(); }
-                                    }
-                                }
-
-                                HorizontalLayout {
-                                    spacing: 10px;
-                                    Rectangle {
-                                        horizontal-stretch: 1;
-                                        height: 54px;
-                                        border-radius: 4px;
-                                        background: ThemeTokens.layer-elevated;
-                                        border-width: 1px;
-                                        border-color: ThemeTokens.stroke;
-                                        VerticalLayout {
-                                            alignment: center;
-                                            padding: 8px;
-                                            spacing: 2px;
-                                            Text { text: root.text-compress-before; color: ThemeTokens.text-muted; font-size: 10.5px; horizontal-alignment: center; }
-                                            Text { text: root.compress-before-size; color: ThemeTokens.text; font-size: 13px; font-weight: 700; horizontal-alignment: center; }
-                                        }
-                                    }
-                                    Rectangle {
-                                        horizontal-stretch: 1;
-                                        height: 54px;
-                                        border-radius: 4px;
-                                        background: ThemeTokens.layer-elevated;
-                                        border-width: 1px;
-                                        border-color: ThemeTokens.stroke;
-                                        VerticalLayout {
-                                            alignment: center;
-                                            padding: 8px;
-                                            spacing: 2px;
-                                            Text { text: root.text-compress-after; color: ThemeTokens.text-muted; font-size: 10.5px; horizontal-alignment: center; }
-                                            Text { text: root.compress-after-size; color: ThemeTokens.text; font-size: 13px; font-weight: 700; horizontal-alignment: center; }
-                                        }
-                                    }
-                                    Rectangle {
-                                        horizontal-stretch: 1;
-                                        height: 54px;
-                                        border-radius: 4px;
-                                        background: root.compress-unchanged ? ThemeTokens.layer-elevated : ThemeTokens.success.with-alpha(0.16);
-                                        border-width: 1px;
-                                        border-color: root.compress-unchanged ? ThemeTokens.stroke : ThemeTokens.success.with-alpha(0.48);
-                                        VerticalLayout {
-                                            alignment: center;
-                                            padding: 8px;
-                                            spacing: 2px;
-                                            Text { text: root.text-compress-saved; color: ThemeTokens.text-muted; font-size: 10.5px; horizontal-alignment: center; }
-                                            Text {
-                                                text: root.compress-saved-percent;
-                                                color: root.compress-unchanged ? ThemeTokens.text : ThemeTokens.success;
-                                                font-size: 13.5px;
-                                                font-weight: 700;
-                                                horizontal-alignment: center;
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-
-                        Rectangle { vertical-stretch: 1; }
+                    if root.current-tool == 7 : CompressPanel {
+                        compress-mode <=> root.compress-mode;
+                        is-working: root.is-working;
+                        compress-source-size: root.compress-source-size;
+                        compress-has-result: root.compress-has-result;
+                        compress-unchanged: root.compress-unchanged;
+                        compress-before-size: root.compress-before-size;
+                        compress-after-size: root.compress-after-size;
+                        compress-saved-percent: root.compress-saved-percent;
+                        compress-output-path: root.compress-output-path;
+                        text-drop-compress: root.text-drop-compress;
+                        text-compress-mode: root.text-compress-mode;
+                        text-compress-light: root.text-compress-light;
+                        text-compress-balanced: root.text-compress-balanced;
+                        text-compress-maximum: root.text-compress-maximum;
+                        text-compress-light-detail: root.text-compress-light-detail;
+                        text-compress-balanced-detail: root.text-compress-balanced-detail;
+                        text-compress-maximum-detail: root.text-compress-maximum-detail;
+                        text-compress-vector-note: root.text-compress-vector-note;
+                        text-compress-result-title: root.text-compress-result-title;
+                        text-compress-result-unchanged: root.text-compress-result-unchanged;
+                        text-compress-before: root.text-compress-before;
+                        text-compress-after: root.text-compress-after;
+                        text-compress-saved: root.text-compress-saved;
+                        text-compress-open-output: root.text-compress-open-output;
+                        drop-files(data, tool) => { root.drop-files(data, tool); }
+                        compress-open-output => { root.compress-open-output(); }
                     }
                 }
 
                 // Live Progress & Collapsible Operation Log Drawer (All 8 Tools)
                 Rectangle { height: 1px; background: ThemeTokens.divider; }
 
-                Rectangle {
-                    background: ThemeTokens.layer;
-
-                    VerticalLayout {
-                        spacing: 0px;
-
-                        // Drawer Header Bar (clickable to expand/collapse)
-                        Rectangle {
-                            height: 32px;
-
-                            log-header-touch := TouchArea {
-                                mouse-cursor: pointer;
-                                clicked => { root.logs-expanded = !root.logs-expanded; }
-                            }
-
-                            HorizontalLayout {
-                                padding-left: 20px;
-                                padding-right: 16px;
-                                spacing: 8px;
-                                alignment: space-between;
-
-                                HorizontalLayout {
-                                    spacing: 8px;
-                                    horizontal-stretch: 1;
-
-                                    Rectangle {
-                                        width: 14px;
-                                        height: parent.height;
-                                        Image {
-                                            source: root.logs-expanded
-                                                ? @image-url("../../../../assets/icons/chevron_down_20_regular.svg")
-                                                : @image-url("../../../../assets/icons/chevron_right_16_regular.svg");
-                                            width: 12px;
-                                            height: 12px;
-                                            x: (parent.width - self.width) / 2;
-                                            y: (parent.height - self.height) / 2;
-                                            colorize: ThemeTokens.text-muted;
-                                            image-fit: contain;
-                                        }
-                                    }
-
-                                    Text {
-                                        height: parent.height;
-                                        text: root.text-log-title;
-                                        color: ThemeTokens.text;
-                                        font-size: 11.5px;
-                                        font-weight: 600;
-                                        vertical-alignment: center;
-                                    }
-
-                                    if root.tools-logs.length > 0 : Rectangle {
-                                        height: 18px;
-                                        width: log-count-txt.preferred-width + 12px;
-                                        y: (parent.height - self.height) / 2;
-                                        border-radius: 9px;
-                                        background: ThemeTokens.control;
-                                        border-width: 1px;
-                                        border-color: ThemeTokens.stroke;
-                                        log-count-txt := Text {
-                                            text: root.tools-logs.length;
-                                            color: ThemeTokens.text-muted;
-                                            font-size: 10px;
-                                            font-weight: 600;
-                                            horizontal-alignment: center;
-                                            vertical-alignment: center;
-                                        }
-                                    }
-
-                                    if root.tools-progress-status != "" : Text {
-                                        height: parent.height;
-                                        text: "· " + root.tools-progress-status;
-                                        color: root.is-working ? ThemeTokens.info : ThemeTokens.text-muted;
-                                        font-size: 11px;
-                                        vertical-alignment: center;
-                                        overflow: elide;
-                                        horizontal-stretch: 1;
-                                    }
-                                }
-
-                                HorizontalLayout {
-                                    spacing: 8px;
-
-                                    if root.is-working || root.tools-progress > 0.0 : Text {
-                                        height: parent.height;
-                                        text: Math.round(Math.clamp(root.tools-progress, 0.0, 1.0) * 100.0) + "%";
-                                        color: root.is-working ? ThemeTokens.info : ThemeTokens.accent;
-                                        font-size: 11px;
-                                        font-weight: 700;
-                                        vertical-alignment: center;
-                                    }
-
-                                    if root.tools-logs.length > 0 : TextButton {
-                                        text: root.text-log-clear;
-                                        compact: true;
-                                        enabled: !root.is-working;
-                                        y: (parent.height - self.height) / 2;
-                                        clicked => { root.clear-logs(); }
-                                    }
-                                }
-                            }
-                        }
-
-                        // Smart Live Progress Bar
-                        if root.is-working || root.tools-progress > 0.0 : Rectangle {
-                            height: 4px;
-                            background: ThemeTokens.divider;
-                            clip: true;
-
-                            Rectangle {
-                                x: 0px;
-                                y: 0px;
-                                width: parent.width * Math.clamp(root.tools-progress, 0.0, 1.0);
-                                height: parent.height;
-                                background: root.is-working ? ThemeTokens.info : ThemeTokens.accent;
-                                animate width { duration: ThemeTokens.motion-medium; easing: ease-out; }
-                            }
-                        }
-
-                        // Collapsible Log Stream
-                        if root.logs-expanded : Rectangle {
-                            height: dialog-box.height >= 580px ? 114px : 82px;
-                            background: ThemeTokens.canvas;
-                            clip: true;
-
-                            Rectangle { y: 0px; width: 100%; height: 1px; background: ThemeTokens.divider; }
-
-                            if root.tools-logs.length == 0 : Text {
-                                text: root.text-log-empty;
-                                color: ThemeTokens.text-muted;
-                                font-size: 11px;
-                                horizontal-alignment: center;
-                                vertical-alignment: center;
-                            }
-
-                            if root.tools-logs.length > 0 : ListView {
-                                width: 100%;
-                                height: 100%;
-                                for log-entry in root.tools-logs : Rectangle {
-                                    height: 22px;
-                                    HorizontalLayout {
-                                        padding-left: 20px;
-                                        padding-right: 16px;
-                                        spacing: 8px;
-
-                                        Rectangle {
-                                            width: 6px;
-                                            height: 6px;
-                                            y: (parent.height - self.height) / 2;
-                                            border-radius: 3px;
-                                            background: log-entry.level == 1 ? ThemeTokens.success
-                                                : (log-entry.level == 2 ? ThemeTokens.warning
-                                                : (log-entry.level == 3 ? ThemeTokens.danger : ThemeTokens.info));
-                                        }
-
-                                        if log-entry.timestamp != "" : Text {
-                                            height: parent.height;
-                                            text: "[" + log-entry.timestamp + "]";
-                                            color: ThemeTokens.text-muted;
-                                            font-size: 10.5px;
-                                            vertical-alignment: center;
-                                        }
-
-                                        Text {
-                                            height: parent.height;
-                                            text: log-entry.message;
-                                            color: log-entry.level == 3 ? ThemeTokens.danger
-                                                : (log-entry.level == 1 ? ThemeTokens.success
-                                                : (log-entry.level == 2 ? ThemeTokens.warning
-                                                : ThemeTokens.text));
-                                            font-size: 11px;
-                                            vertical-alignment: center;
-                                            overflow: elide;
-                                            horizontal-stretch: 1;
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
+                ToolsLogDrawer {
+                    tools-logs: root.tools-logs;
+                    logs-expanded <=> root.logs-expanded;
+                    is-working: root.is-working;
+                    tools-progress: root.tools-progress;
+                    tools-progress-status: root.tools-progress-status;
+                    tall-log-view: dialog-box.height >= 580px;
+                    text-log-title: root.text-log-title;
+                    text-log-clear: root.text-log-clear;
+                    text-log-empty: root.text-log-empty;
+                    clear-logs => { root.clear-logs(); }
                 }
 
                 Rectangle { height: 1px; background: ThemeTokens.divider; }

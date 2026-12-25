@@ -1,0 +1,176 @@
+import { ListView } from "std-widgets.slint";
+import { ThemeTokens } from "../../tokens.slint";
+import { TextButton } from "../../components/button.slint";
+import { ToolDropZone } from "./primitives.slint";
+
+export component MergePanel inherits VerticalLayout {
+    in property <[string]> merge-files: [];
+    in property <[image]> merge-first-page-images: [];
+    in-out property <int> selected-merge-index: -1;
+    in-out property <int> merge-drag-index: -1;
+    in-out property <int> merge-hover-index: -1;
+
+    in property <string> text-drop-merge: "";
+    in property <string> text-merge-desc: "";
+    in property <string> text-merge-drag-hint: "";
+    in property <string> text-merge-dragged-hint: "";
+    in property <string> btn-add-files: "";
+    in property <string> btn-move-up: "";
+    in property <string> btn-move-down: "";
+    in property <string> btn-remove: "";
+    in property <string> btn-clear: "";
+
+    callback drop-files(data-transfer, int);
+    callback merge-add-files();
+    callback merge-select-file(int);
+    callback merge-move-up(int);
+    callback merge-move-down(int);
+    callback merge-reorder(int, int);
+    callback merge-remove(int);
+    callback merge-clear();
+
+    vertical-stretch: 1;
+    spacing: 10px;
+
+    ToolDropZone {
+        label: root.text-drop-merge;
+        dropped(data) => { root.drop-files(data, 0); }
+    }
+
+    HorizontalLayout {
+        spacing: 6px;
+        TextButton { text: root.btn-add-files; primary: true; compact: true; clicked => { root.merge-add-files(); } }
+        TextButton { text: root.btn-move-up; compact: true; enabled: root.selected-merge-index > 0; clicked => { root.merge-move-up(root.selected-merge-index); } }
+        TextButton { text: root.btn-move-down; compact: true; enabled: root.selected-merge-index >= 0 && root.selected-merge-index < root.merge-files.length - 1; clicked => { root.merge-move-down(root.selected-merge-index); } }
+        TextButton { text: root.btn-remove; compact: true; enabled: root.selected-merge-index >= 0; clicked => { root.merge-remove(root.selected-merge-index); } }
+        TextButton { text: root.btn-clear; compact: true; enabled: root.merge-files.length > 0; clicked => { root.merge-clear(); } }
+    }
+
+    merge-list-container := Rectangle {
+        vertical-stretch: 1;
+        border-radius: ThemeTokens.control-radius;
+        background: ThemeTokens.layer;
+        border-width: 1px;
+        border-color: ThemeTokens.stroke;
+        clip: true;
+
+        if root.merge-files.length == 0 : Text {
+            text: root.text-merge-desc;
+            color: ThemeTokens.text-muted;
+            font-size: 12px;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+
+        if root.merge-files.length > 0 : ListView {
+            width: 100%;
+            height: 100%;
+            for file-path[fidx] in root.merge-files : Rectangle {
+                height: 60px;
+                background: root.merge-drag-index == fidx ? ThemeTokens.accent-soft
+                    : root.merge-hover-index == fidx && root.merge-drag-index >= 0 ? ThemeTokens.accent-soft
+                    : root.selected-merge-index == fidx ? ThemeTokens.accent-soft
+                    : (f-touch.has-hover ? ThemeTokens.control-hover : transparent);
+                border-width: focus-row.has-focus ? ThemeTokens.focus-width
+                    : (root.merge-hover-index == fidx && root.merge-drag-index >= 0 && root.merge-drag-index != fidx ? 1.5px : 0px);
+                border-color: focus-row.has-focus ? ThemeTokens.focus : ThemeTokens.accent-border;
+
+                f-touch := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { focus-row.focus(); root.merge-select-file(fidx); }
+                    pointer-event(event) => {
+                        if (event.kind == PointerEventKind.down && event.button == PointerEventButton.left) {
+                            focus-row.focus();
+                            root.merge-select-file(fidx);
+                            root.merge-drag-index = fidx;
+                            root.merge-hover-index = fidx;
+                        }
+                        if (event.kind == PointerEventKind.move && root.merge-drag-index >= 0) {
+                            root.merge-hover-index = Math.min(
+                                Math.max(Math.floor((self.absolute-position.y + self.mouse-y - merge-list-container.absolute-position.y) / 60px), 0),
+                                root.merge-files.length - 1
+                            );
+                        }
+                        if (event.kind == PointerEventKind.up && event.button == PointerEventButton.left) {
+                            if (root.merge-drag-index >= 0 && root.merge-hover-index >= 0 && root.merge-drag-index != root.merge-hover-index) {
+                                root.merge-reorder(root.merge-drag-index, root.merge-hover-index);
+                            }
+                            root.merge-drag-index = -1;
+                            root.merge-hover-index = -1;
+                        }
+                    }
+                }
+
+                focus-row := FocusScope {
+                    x: 0px; width: 0px;
+                    key-pressed(event) => {
+                        if (event.text == " " || event.text == "\n") { root.merge-select-file(fidx); return accept; }
+                        if (event.text == Key.UpArrow && fidx > 0) { root.merge-move-up(fidx); return accept; }
+                        if (event.text == Key.DownArrow && fidx + 1 < root.merge-files.length) { root.merge-move-down(fidx); return accept; }
+                        return reject;
+                    }
+                }
+
+                HorizontalLayout {
+                    padding-left: 12px;
+                    padding-right: 12px;
+                    spacing: 10px;
+                    Rectangle {
+                        width: 34px;
+                        height: 44px;
+                        y: (parent.height - self.height) / 2;
+                        background: white;
+                        border-width: 1px;
+                        border-color: #00000020;
+                        if root.merge-first-page-images.length > fidx : Image {
+                            source: root.merge-first-page-images[fidx];
+                            width: 100%;
+                            height: 100%;
+                            image-fit: contain;
+                        }
+                        if root.merge-first-page-images.length <= fidx : Image {
+                            source: @image-url("../../../../../assets/icons/document_pdf_20_regular.svg");
+                            width: 18px;
+                            height: 18px;
+                            x: 8px;
+                            y: 13px;
+                            colorize: #626972;
+                            image-fit: contain;
+                        }
+                    }
+                    Text {
+                        text: (fidx + 1) + ".";
+                        color: ThemeTokens.text-muted;
+                        font-size: 11px;
+                        vertical-alignment: center;
+                    }
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        alignment: center;
+                        spacing: 2px;
+                        Text {
+                            text: file-path;
+                            color: ThemeTokens.text;
+                            font-size: 12px;
+                            font-weight: 600;
+                            overflow: elide;
+                        }
+                        Text {
+                            text: root.merge-drag-index == fidx ? root.text-merge-dragged-hint : root.text-merge-drag-hint;
+                            color: ThemeTokens.text-muted;
+                            font-size: 10.5px;
+                            overflow: elide;
+                        }
+                    }
+                }
+
+                Rectangle {
+                    y: parent.height - 1px;
+                    width: 100%;
+                    height: 1px;
+                    background: ThemeTokens.divider;
+                }
+            }
+        }
+    }
+}

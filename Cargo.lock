@@ -467,7 +467,7 @@ dependencies = [
 
 [[package]]
 name = "barepdf"
-version = "1.33.20"
+version = "1.33.21"
 dependencies = [
  "barepdf-core",
  "barepdf-i18n",
@@ -499,7 +499,7 @@ dependencies = [
 
 [[package]]
 name = "barepdf-core"
-version = "1.33.20"
+version = "1.33.21"
 dependencies = [
  "serde",
  "serde_json",
@@ -510,14 +510,14 @@ dependencies = [
 
 [[package]]
 name = "barepdf-i18n"
-version = "1.33.20"
+version = "1.33.21"
 dependencies = [
  "barepdf-core",
 ]
 
 [[package]]
 name = "barepdf-pdf"
-version = "1.33.20"
+version = "1.33.21"
 dependencies = [
  "barepdf-core",
  "criterion",
@@ -530,7 +530,7 @@ dependencies = [
 
 [[package]]
 name = "barepdf-platform"
-version = "1.33.20"
+version = "1.33.21"
 dependencies = [
  "barepdf-core",
  "thiserror 2.0.21",
@@ -538,7 +538,7 @@ dependencies = [
 
 [[package]]
 name = "barepdf-platform-linux"
-version = "1.33.20"
+version = "1.33.21"
 dependencies = [
  "arboard",
  "barepdf-core",
@@ -552,7 +552,7 @@ dependencies = [
 
 [[package]]
 name = "barepdf-platform-windows"
-version = "1.33.20"
+version = "1.33.21"
 dependencies = [
  "arboard",
  "barepdf-core",
@@ -567,7 +567,7 @@ dependencies = [
 
 [[package]]
 name = "barepdf-render"
-version = "1.33.20"
+version = "1.33.21"
 dependencies = [
  "barepdf-core",
  "barepdf-pdf",
@@ -580,7 +580,7 @@ dependencies = [
 
 [[package]]
 name = "barepdf-thumbnail"
-version = "1.33.20"
+version = "1.33.21"
 dependencies = [
  "pdfium-render",
  "tempfile",
@@ -591,7 +591,7 @@ dependencies = [
 
 [[package]]
 name = "barepdf-ui"
-version = "1.33.20"
+version = "1.33.21"
 dependencies = [
  "slint",
  "slint-build",

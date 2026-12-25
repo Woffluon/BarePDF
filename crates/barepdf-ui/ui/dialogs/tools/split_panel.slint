@@ -1,0 +1,85 @@
+import { ThemeTokens } from "../../tokens.slint";
+import { ThumbnailItem } from "../../types.slint";
+import {
+    PageRangeBar,
+    PageSelectionGrid,
+    SegmentedItem,
+    SegmentedTrack,
+    ToolDropZone,
+} from "./primitives.slint";
+
+export component SplitPanel inherits VerticalLayout {
+    in-out property <int> split-mode: 0;
+    in-out property <string> page-range-input: "";
+    in property <[ThumbnailItem]> page-thumbnails: [];
+    in-out property <length> tool-thumbnail-scroll-y: 0px;
+    in-out property <length> tool-thumbnail-viewport-height: 240px;
+    in-out property <int> tool-thumbnail-cols: 4;
+
+    in property <string> text-drop-split: "";
+    in property <string> label-split-mode: "";
+    in property <string> split-extract: "";
+    in property <string> split-separate: "";
+    in property <string> text-split-placeholder: "";
+    in property <string> text-pages-select-all: "";
+    in property <string> text-pages-clear-selection: "";
+    in property <string> text-pages-empty-hint: "";
+
+    callback drop-files(data-transfer, int);
+    callback select-all-pages();
+    callback clear-pages();
+    callback select-page(int, bool, bool);
+    callback visible-range-changed(int, int);
+
+    vertical-stretch: 1;
+    spacing: 10px;
+
+    ToolDropZone {
+        label: root.text-drop-split;
+        dropped(data) => { root.drop-files(data, 1); }
+    }
+
+    VerticalLayout {
+        spacing: 4px;
+        Text {
+            text: root.label-split-mode;
+            color: ThemeTokens.text-muted;
+            font-size: 11px;
+            font-weight: 600;
+        }
+        SegmentedTrack {
+            SegmentedItem {
+                label: root.split-extract;
+                active: root.split-mode == 0;
+                clicked => { root.split-mode = 0; }
+            }
+            SegmentedItem {
+                label: root.split-separate;
+                active: root.split-mode == 1;
+                clicked => { root.split-mode = 1; }
+            }
+        }
+    }
+
+    PageRangeBar {
+        range-text <=> root.page-range-input;
+        placeholder-text: root.text-split-placeholder;
+        btn-select-all: root.text-pages-select-all;
+        btn-clear: root.text-pages-clear-selection;
+        enabled: root.split-mode == 0;
+        select-all => { root.select-all-pages(); }
+        clear => { root.clear-pages(); }
+    }
+
+    PageSelectionGrid {
+        vertical-stretch: 1;
+        items: root.page-thumbnails;
+        empty-hint: root.text-pages-empty-hint;
+        interactive: root.split-mode == 0;
+        scroll-y <=> root.tool-thumbnail-scroll-y;
+        viewport-height <=> root.tool-thumbnail-viewport-height;
+        grid-cols <=> root.tool-thumbnail-cols;
+        page-clicked(pidx, ctrl, shift) => { root.select-page(pidx, ctrl, shift); }
+        visible-range-changed(first, count) => { root.visible-range-changed(first, count); }
+    }
+}

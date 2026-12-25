@@ -1,0 +1,245 @@
+import { ThemeTokens } from "../../tokens.slint";
+import { TextButton } from "../../components/button.slint";
+import { SegmentedItem, SegmentedTrack, ToolDropZone } from "./primitives.slint";
+
+export component CompressPanel inherits VerticalLayout {
+    in-out property <int> compress-mode: 1;
+    in property <bool> is-working: false;
+    in property <string> compress-source-size: "";
+    in property <bool> compress-has-result: false;
+    in property <bool> compress-unchanged: false;
+    in property <string> compress-before-size: "";
+    in property <string> compress-after-size: "";
+    in property <string> compress-saved-percent: "";
+    in property <string> compress-output-path: "";
+
+    in property <string> text-drop-compress: "";
+    in property <string> text-compress-mode: "";
+    in property <string> text-compress-light: "";
+    in property <string> text-compress-balanced: "";
+    in property <string> text-compress-maximum: "";
+    in property <string> text-compress-light-detail: "";
+    in property <string> text-compress-balanced-detail: "";
+    in property <string> text-compress-maximum-detail: "";
+    in property <string> text-compress-vector-note: "";
+    in property <string> text-compress-result-title: "";
+    in property <string> text-compress-result-unchanged: "";
+    in property <string> text-compress-before: "";
+    in property <string> text-compress-after: "";
+    in property <string> text-compress-saved: "";
+    in property <string> text-compress-open-output: "";
+
+    callback drop-files(data-transfer, int);
+    callback compress-open-output();
+
+    vertical-stretch: 1;
+    spacing: 12px;
+
+    ToolDropZone {
+        label: root.text-drop-compress;
+        dropped(data) => { root.drop-files(data, 7); }
+    }
+
+    VerticalLayout {
+        spacing: 4px;
+        Text {
+            text: root.text-compress-mode;
+            color: ThemeTokens.text-muted;
+            font-size: 11px;
+            font-weight: 600;
+        }
+        SegmentedTrack {
+            SegmentedItem {
+                label: root.text-compress-light;
+                active: root.compress-mode == 0;
+                enabled: !root.is-working;
+                clicked => { root.compress-mode = 0; }
+            }
+            SegmentedItem {
+                label: root.text-compress-balanced;
+                active: root.compress-mode == 1;
+                enabled: !root.is-working;
+                clicked => { root.compress-mode = 1; }
+            }
+            SegmentedItem {
+                label: root.text-compress-maximum;
+                active: root.compress-mode == 2;
+                enabled: !root.is-working;
+                clicked => { root.compress-mode = 2; }
+            }
+        }
+    }
+
+    // Mode details + Vector lossless guarantee box
+    Rectangle {
+        border-radius: 6px;
+        background: ThemeTokens.layer;
+        border-width: 1px;
+        border-color: ThemeTokens.stroke;
+
+        VerticalLayout {
+            padding: 14px;
+            spacing: 10px;
+
+            HorizontalLayout {
+                alignment: space-between;
+                spacing: 8px;
+                Text {
+                    text: root.compress-mode == 0 ? root.text-compress-light-detail
+                        : root.compress-mode == 1 ? root.text-compress-balanced-detail
+                        : root.text-compress-maximum-detail;
+                    color: ThemeTokens.text;
+                    font-size: 12px;
+                    font-weight: 600;
+                    wrap: word-wrap;
+                    horizontal-stretch: 1;
+                }
+                if root.compress-source-size != "" : Rectangle {
+                    width: size-pill.preferred-width + 16px;
+                    height: 22px;
+                    border-radius: 11px;
+                    background: ThemeTokens.control;
+                    border-width: 1px;
+                    border-color: ThemeTokens.stroke;
+                    size-pill := Text {
+                        text: root.compress-source-size;
+                        color: ThemeTokens.text-muted;
+                        font-size: 11px;
+                        font-weight: 600;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                }
+            }
+
+            Rectangle { height: 1px; background: ThemeTokens.divider; }
+
+            Rectangle {
+                border-radius: 5px;
+                background: ThemeTokens.info-soft;
+                border-width: 1px;
+                border-color: ThemeTokens.info.with-alpha(0.30);
+
+                HorizontalLayout {
+                    padding: 9px;
+                    spacing: 8px;
+                    Rectangle {
+                        width: 18px;
+                        height: 18px;
+                        y: (parent.height - self.height) / 2;
+                        border-radius: 9px;
+                        background: ThemeTokens.info.with-alpha(0.20);
+                        Text {
+                            text: "✓";
+                            color: ThemeTokens.info;
+                            font-size: 11px;
+                            font-weight: 700;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+                    }
+                    Text {
+                        text: root.text-compress-vector-note;
+                        color: ThemeTokens.text;
+                        font-size: 11.5px;
+                        wrap: word-wrap;
+                        horizontal-stretch: 1;
+                        vertical-alignment: center;
+                    }
+                }
+            }
+        }
+    }
+
+    // Compression result summary card (before, after, % saved)
+    if root.compress-has-result : Rectangle {
+        border-radius: 6px;
+        background: root.compress-unchanged
+            ? ThemeTokens.info-soft
+            : ThemeTokens.success-soft;
+        border-width: 1px;
+        border-color: root.compress-unchanged
+            ? ThemeTokens.info.with-alpha(0.35)
+            : ThemeTokens.success.with-alpha(0.42);
+
+        VerticalLayout {
+            padding: 14px;
+            spacing: 10px;
+
+            HorizontalLayout {
+                alignment: space-between;
+                Text {
+                    text: root.compress-unchanged
+                        ? root.text-compress-result-unchanged
+                        : root.text-compress-result-title;
+                    color: ThemeTokens.text;
+                    font-size: 12.5px;
+                    font-weight: 700;
+                }
+                if root.compress-output-path != "" : TextButton {
+                    text: root.text-compress-open-output;
+                    primary: true;
+                    compact: true;
+                    clicked => { root.compress-open-output(); }
+                }
+            }
+
+            HorizontalLayout {
+                spacing: 10px;
+                Rectangle {
+                    horizontal-stretch: 1;
+                    height: 54px;
+                    border-radius: 4px;
+                    background: ThemeTokens.layer-elevated;
+                    border-width: 1px;
+                    border-color: ThemeTokens.stroke;
+                    VerticalLayout {
+                        alignment: center;
+                        padding: 8px;
+                        spacing: 2px;
+                        Text { text: root.text-compress-before; color: ThemeTokens.text-muted; font-size: 10.5px; horizontal-alignment: center; }
+                        Text { text: root.compress-before-size; color: ThemeTokens.text; font-size: 13px; font-weight: 700; horizontal-alignment: center; }
+                    }
+                }
+                Rectangle {
+                    horizontal-stretch: 1;
+                    height: 54px;
+                    border-radius: 4px;
+                    background: ThemeTokens.layer-elevated;
+                    border-width: 1px;
+                    border-color: ThemeTokens.stroke;
+                    VerticalLayout {
+                        alignment: center;
+                        padding: 8px;
+                        spacing: 2px;
+                        Text { text: root.text-compress-after; color: ThemeTokens.text-muted; font-size: 10.5px; horizontal-alignment: center; }
+                        Text { text: root.compress-after-size; color: ThemeTokens.text; font-size: 13px; font-weight: 700; horizontal-alignment: center; }
+                    }
+                }
+                Rectangle {
+                    horizontal-stretch: 1;
+                    height: 54px;
+                    border-radius: 4px;
+                    background: root.compress-unchanged ? ThemeTokens.layer-elevated : ThemeTokens.success.with-alpha(0.16);
+                    border-width: 1px;
+                    border-color: root.compress-unchanged ? ThemeTokens.stroke : ThemeTokens.success.with-alpha(0.48);
+                    VerticalLayout {
+                        alignment: center;
+                        padding: 8px;
+                        spacing: 2px;
+                        Text { text: root.text-compress-saved; color: ThemeTokens.text-muted; font-size: 10.5px; horizontal-alignment: center; }
+                        Text {
+                            text: root.compress-saved-percent;
+                            color: root.compress-unchanged ? ThemeTokens.text : ThemeTokens.success;
+                            font-size: 13.5px;
+                            font-weight: 700;
+                            horizontal-alignment: center;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    Rectangle { vertical-stretch: 1; }
+}

@@ -1,0 +1,133 @@
+import { ThemeTokens } from "../tokens.slint";
+
+export component UnsavedDrawingsDialog inherits Rectangle {
+    callback confirm-close();
+    callback cancel-close();
+
+    z: 998;
+    x: 0px;
+    y: 0px;
+    width: 100%;
+    height: 100%;
+    background: #00000088;
+
+    TouchArea {
+        scroll-event(event) => { return accept; }
+        // Absorb clicks on backdrop so they do not pass through
+    }
+
+    FocusScope {
+        x: (parent.width - self.width) / 2;
+        y: ThemeTokens.smartboard-mode ? (parent.height - self.height) / 2 + 40px : (parent.height - self.height) / 2;
+        width: 400px;
+        height: 220px;
+
+        key-pressed(event) => {
+            if (event.text == "\u{001b}" || event.text == Key.Escape) {
+                root.cancel-close();
+                return accept;
+            }
+            return reject;
+        }
+
+        dialog-card := Rectangle {
+            width: 100%;
+            height: 100%;
+            border-radius: 12px;
+            background: ThemeTokens.layer-elevated;
+            border-width: 1px;
+            border-color: ThemeTokens.stroke;
+            drop-shadow-blur: ThemeTokens.overlay-shadow-blur;
+            drop-shadow-color: ThemeTokens.overlay-shadow;
+            drop-shadow-offset-y: ThemeTokens.overlay-shadow-offset-y;
+
+            VerticalLayout {
+                padding-left: 24px;
+                padding-right: 24px;
+                padding-top: 24px;
+                padding-bottom: 24px;
+                spacing: 16px;
+
+                Text {
+                    text: "Kaydedilmemiş Çizimler Var";
+                    color: ThemeTokens.text;
+                    font-size: 20px;
+                    font-weight: 700;
+                    wrap: word-wrap;
+                }
+
+                Text {
+                    text: "Bu sekmede henüz kaydedilmemiş çizimler veya notlar bulunuyor. Kapatmak istediğinize emin misiniz?";
+                    color: ThemeTokens.text-muted;
+                    font-size: 14px;
+                    wrap: word-wrap;
+                }
+
+                HorizontalLayout {
+                    spacing: 12px;
+                    alignment: end;
+
+                    Rectangle {
+                        height: 48px;
+                        min-width: 140px;
+                        border-radius: ThemeTokens.control-radius;
+                        background: discard-touch.pressed ? #a82315 : (discard-touch.has-hover ? #d13426 : #c42b1c);
+                        accessible-role: button;
+                        accessible-label: "Kaydetmeden Kapat";
+                        animate background { duration: ThemeTokens.motion-fast; }
+
+                        discard-touch := TouchArea {
+                            clicked => {
+                                root.confirm-close();
+                            }
+                        }
+
+                        HorizontalLayout {
+                            padding-left: 16px;
+                            padding-right: 16px;
+                            alignment: center;
+                            Text {
+                                text: "Kaydetmeden Kapat";
+                                color: #ffffff;
+                                font-size: 14px;
+                                font-weight: 600;
+                                vertical-alignment: center;
+                            }
+                        }
+                    }
+
+                    Rectangle {
+                        height: 48px;
+                        min-width: 90px;
+                        border-radius: ThemeTokens.control-radius;
+                        background: cancel-touch.pressed ? ThemeTokens.control-pressed : (cancel-touch.has-hover ? ThemeTokens.control-hover : ThemeTokens.control);
+                        border-width: 1px;
+                        border-color: ThemeTokens.stroke;
+                        accessible-role: button;
+                        accessible-label: "İptal";
+                        animate background { duration: ThemeTokens.motion-fast; }
+
+                        cancel-touch := TouchArea {
+                            clicked => {
+                                root.cancel-close();
+                            }
+                        }
+
+                        HorizontalLayout {
+                            padding-left: 16px;
+                            padding-right: 16px;
+                            alignment: center;
+                            Text {
+                                text: "İptal";
+                                color: ThemeTokens.text;
+                                font-size: 14px;
+                                font-weight: 500;
+                                vertical-alignment: center;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

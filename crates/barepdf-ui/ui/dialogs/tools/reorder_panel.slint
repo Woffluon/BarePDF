@@ -1,0 +1,298 @@
+import { LineEdit, ScrollView } from "std-widgets.slint";
+import { ThemeTokens } from "../../tokens.slint";
+import { ThumbnailItem } from "../../types.slint";
+import { TextButton } from "../../components/button.slint";
+import { ToolDropZone } from "./primitives.slint";
+
+export component ReorderPanel inherits VerticalLayout {
+    in property <[ThumbnailItem]> reorder-items: [];
+    in property <[ThumbnailItem]> page-thumbnails: [];
+    in-out property <int> selected-reorder-index: -1;
+    in-out property <int> reorder-drag-index: -1;
+    in-out property <int> reorder-hover-index: -1;
+    in-out property <string> reorder-sequence-input: "";
+    in-out property <length> tool-thumbnail-scroll-y: 0px;
+    in-out property <length> tool-thumbnail-viewport-height: 240px;
+    in-out property <int> tool-thumbnail-cols: 4;
+
+    in property <string> text-drop-reorder: "";
+    in property <string> text-reorder-hint: "";
+    in property <string> text-reorder-move-earlier: "";
+    in property <string> text-reorder-move-later: "";
+    in property <string> text-reorder-reset: "";
+    in property <string> text-pages-empty-hint: "";
+    in property <string> text-reorder-sequence-label: "";
+
+    callback drop-files(data-transfer, int);
+    callback reorder-move(int, int);
+    callback reorder-reset();
+    callback visible-range-changed(int, int);
+
+    vertical-stretch: 1;
+    spacing: 10px;
+
+    ToolDropZone {
+        label: root.text-drop-reorder;
+        dropped(data) => { root.drop-files(data, 6); }
+    }
+
+    HorizontalLayout {
+        spacing: 8px;
+        alignment: space-between;
+        Text {
+            text: root.text-reorder-hint;
+            color: ThemeTokens.text-muted;
+            font-size: 11px;
+            vertical-alignment: center;
+            overflow: elide;
+            horizontal-stretch: 1;
+        }
+        HorizontalLayout {
+            spacing: 6px;
+            TextButton {
+                text: root.text-reorder-move-earlier;
+                compact: true;
+                enabled: root.selected-reorder-index > 0;
+                clicked => { root.reorder-move(root.selected-reorder-index, root.selected-reorder-index - 1); }
+            }
+            TextButton {
+                text: root.text-reorder-move-later;
+                compact: true;
+                enabled: root.selected-reorder-index >= 0 && root.selected-reorder-index + 1 < root.reorder-items.length;
+                clicked => { root.reorder-move(root.selected-reorder-index, root.selected-reorder-index + 1); }
+            }
+            TextButton {
+                text: root.text-reorder-reset;
+                compact: true;
+                enabled: root.reorder-items.length > 1;
+                clicked => { root.reorder-reset(); }
+            }
+        }
+    }
+
+    Rectangle {
+        vertical-stretch: 1;
+        border-radius: ThemeTokens.control-radius;
+        background: ThemeTokens.layer;
+        border-width: 1px;
+        border-color: ThemeTokens.stroke;
+        clip: true;
+
+        if root.reorder-items.length == 0 : Text {
+            text: root.text-pages-empty-hint;
+            color: ThemeTokens.text-muted;
+            font-size: 12px;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+            wrap: word-wrap;
+            width: parent.width - 32px;
+        }
+
+        if root.reorder-items.length > 0 : reorder-scroll := ScrollView {
+            width: 100%;
+            height: 100%;
+            horizontal-scrollbar-policy: ScrollBarPolicy.always-off;
+            content-y <=> root.tool-thumbnail-scroll-y;
+
+            property <length> card-w: 96px;
+            property <length> card-h: 126px;
+            property <length> gap: 8px;
+            property <length> pad: 8px;
+            property <length> inner-w: Math.max(self.width - 24px, self.card-w);
+            property <int> cols: Math.max(1, Math.floor((self.inner-w + self.gap) / (self.card-w + self.gap)));
+            property <int> rows: Math.max(1, Math.ceil(root.reorder-items.length / self.cols));
+            property <int> item-count: root.reorder-items.length;
+
+            function report-visible() {
+                let view-h = Math.max(self.height, 120px);
+                let sy = Math.max(0px, -self.content-y);
+                let stride = self.card-h + self.gap;
+                let first-row = Math.max(0, Math.floor((sy - self.pad) / stride));
+                let last-row = Math.max(first-row, Math.floor((sy + view-h - self.pad) / stride));
+                let first-idx = root.reorder-items.length > 0 ? Math.min(root.reorder-items.length - 1, first-row * self.cols) : 0;
+                let vis-count = root.reorder-items.length > 0 ? Math.min(root.reorder-items.length - first-idx, (last-row - first-row + 1) * self.cols) : 0;
+                root.tool-thumbnail-viewport-height = view-h;
+                root.tool-thumbnail-cols = self.cols;
+                root.visible-range-changed(first-idx, vis-count);
+            }
+
+            init => { self.report-visible(); }
+            changed content-y => { self.report-visible(); }
+            changed height => { self.report-visible(); }
+            changed cols => { self.report-visible(); }
+            changed item-count => { self.report-visible(); }
+            scrolled => { self.report-visible(); }
+
+            reorder-canvas := Rectangle {
+                width: reorder-scroll.inner-w + reorder-scroll.pad * 2;
+                height: reorder-scroll.pad * 2 + reorder-scroll.rows * reorder-scroll.card-h + Math.max(0, reorder-scroll.rows - 1) * reorder-scroll.gap;
+
+                for ritem[ridx] in root.reorder-items : Rectangle {
+                    property <int> grid-col: Math.mod(ridx, reorder-scroll.cols);
+                    property <int> grid-row: Math.floor(ridx / reorder-scroll.cols);
+                    property <bool> is-sel: root.selected-reorder-index == ridx;
+                    property <bool> is-drag-src: root.reorder-drag-index == ridx;
+                    property <bool> is-drop-target: root.reorder-drag-index >= 0 && root.reorder-drag-index != ridx && root.reorder-hover-index == ridx;
+                    property <bool> thumb-ready: ritem.has-bitmap || (ritem.page-index >= 0 && ritem.page-index < root.page-thumbnails.length && root.page-thumbnails[ritem.page-index].has-bitmap);
+
+                    x: reorder-scroll.pad + self.grid-col * (reorder-scroll.card-w + reorder-scroll.gap);
+                    y: reorder-scroll.pad + self.grid-row * (reorder-scroll.card-h + reorder-scroll.gap);
+                    width: reorder-scroll.card-w;
+                    height: reorder-scroll.card-h;
+                    border-radius: 6px;
+                    background: self.is-drop-target ? ThemeTokens.accent-soft
+                        : self.is-sel || self.is-drag-src ? ThemeTokens.accent-soft
+                        : r-touch.has-hover ? ThemeTokens.control-hover
+                        : ThemeTokens.control;
+                    border-width: r-focus.has-focus ? ThemeTokens.focus-width
+                        : (self.is-drop-target ? 2px : (self.is-sel ? 1.5px : 1px));
+                    border-color: r-focus.has-focus ? ThemeTokens.focus
+                        : (self.is-drop-target ? ThemeTokens.accent : (self.is-sel ? ThemeTokens.accent-border : ThemeTokens.stroke));
+                    opacity: self.is-drag-src && root.reorder-hover-index != ridx ? 0.65 : 1.0;
+                    animate background { duration: ThemeTokens.motion-fast; }
+                    accessible-role: button;
+                    accessible-label: "Position " + (ridx + 1) + ", Page " + (ritem.page-index + 1);
+
+                    r-touch := TouchArea {
+                        mouse-cursor: pointer;
+                        pointer-event(event) => {
+                            if (event.kind == PointerEventKind.down && event.button == PointerEventButton.left) {
+                                r-focus.focus();
+                                root.selected-reorder-index = ridx;
+                                root.reorder-drag-index = ridx;
+                                root.reorder-hover-index = ridx;
+                            }
+                            if (event.kind == PointerEventKind.move && root.reorder-drag-index >= 0) {
+                                root.reorder-hover-index = Math.min(
+                                    Math.max(
+                                        Math.max(0, Math.floor((self.absolute-position.y + self.mouse-y - reorder-canvas.absolute-position.y - reorder-scroll.pad) / (reorder-scroll.card-h + reorder-scroll.gap))) * reorder-scroll.cols
+                                        + Math.min(Math.max(Math.floor((self.absolute-position.x + self.mouse-x - reorder-canvas.absolute-position.x - reorder-scroll.pad) / (reorder-scroll.card-w + reorder-scroll.gap)), 0), reorder-scroll.cols - 1),
+                                        0
+                                    ),
+                                    root.reorder-items.length - 1
+                                );
+                            }
+                            if (event.kind == PointerEventKind.up && event.button == PointerEventButton.left) {
+                                if (root.reorder-drag-index >= 0 && root.reorder-hover-index >= 0 && root.reorder-drag-index != root.reorder-hover-index) {
+                                    root.reorder-move(root.reorder-drag-index, root.reorder-hover-index);
+                                }
+                                root.reorder-drag-index = -1;
+                                root.reorder-hover-index = -1;
+                            }
+                        }
+                    }
+
+                    r-focus := FocusScope {
+                        x: 0px; width: 0px;
+                        key-pressed(event) => {
+                            if (event.text == Key.LeftArrow && ridx > 0) {
+                                root.reorder-move(ridx, ridx - 1);
+                                return accept;
+                            }
+                            if (event.text == Key.RightArrow && ridx + 1 < root.reorder-items.length) {
+                                root.reorder-move(ridx, ridx + 1);
+                                return accept;
+                            }
+                            if (event.text == Key.UpArrow && ridx >= reorder-scroll.cols) {
+                                root.reorder-move(ridx, ridx - reorder-scroll.cols);
+                                return accept;
+                            }
+                            if (event.text == Key.DownArrow && ridx + reorder-scroll.cols < root.reorder-items.length) {
+                                root.reorder-move(ridx, ridx + reorder-scroll.cols);
+                                return accept;
+                            }
+                            return reject;
+                        }
+                    }
+
+                    VerticalLayout {
+                        padding: 6px;
+                        spacing: 4px;
+                        Rectangle {
+                            min-height: 78px;
+                            horizontal-stretch: 1;
+                            vertical-stretch: 1;
+                            border-radius: 3px;
+                            background: white;
+                            border-width: 1px;
+                            border-color: #00000020;
+                            clip: true;
+
+                            if ritem.has-bitmap : Image {
+                                source: ritem.bitmap;
+                                width: 100%;
+                                height: 100%;
+                                image-fit: contain;
+                            }
+                            if !ritem.has-bitmap && ritem.page-index >= 0 && ritem.page-index < root.page-thumbnails.length && root.page-thumbnails[ritem.page-index].has-bitmap : Image {
+                                source: root.page-thumbnails[ritem.page-index].bitmap;
+                                width: 100%;
+                                height: 100%;
+                                image-fit: contain;
+                            }
+                            if !thumb-ready : Image {
+                                source: @image-url("../../../../../assets/icons/document_pdf_20_regular.svg");
+                                width: 22px;
+                                height: 22px;
+                                x: (parent.width - self.width) / 2;
+                                y: (parent.height - self.height) / 2;
+                                colorize: #8a929a;
+                                image-fit: contain;
+                            }
+
+                            // Slot index badge
+                            Rectangle {
+                                x: 4px;
+                                y: 4px;
+                                width: 22px;
+                                height: 16px;
+                                border-radius: 3px;
+                                background: is-sel ? ThemeTokens.accent : #00000099;
+                                Text {
+                                    text: "#" + (ridx + 1);
+                                    color: is-sel ? ThemeTokens.accent-content : white;
+                                    font-size: 9.5px;
+                                    font-weight: 700;
+                                    horizontal-alignment: center;
+                                    vertical-alignment: center;
+                                }
+                            }
+                        }
+
+                        Text {
+                            text: ritem.page-number;
+                            color: is-sel ? ThemeTokens.accent : ThemeTokens.text;
+                            font-size: 11px;
+                            font-weight: is-sel ? 700 : 500;
+                            horizontal-alignment: center;
+                            overflow: elide;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    HorizontalLayout {
+        spacing: 8px;
+        height: 30px;
+        Text {
+            text: root.text-reorder-sequence-label;
+            color: ThemeTokens.text-muted;
+            font-size: 11px;
+            vertical-alignment: center;
+        }
+        LineEdit {
+            text <=> root.reorder-sequence-input;
+            horizontal-stretch: 1;
+            height: 30px;
+            key-pressed(event) => {
+                if (event.modifiers.control && (event.text == "V" || event.text == "\u{0016}")) {
+                    self.paste();
+                    return accept;
+                }
+                return reject;
+            }
+        }
+    }
+}

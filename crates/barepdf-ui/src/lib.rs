@@ -394,9 +394,14 @@ mod tests {
         assert!(window_slint.contains("slide_play_20_regular.svg"));
 
         let tools_slint = include_str!("../ui/dialogs/tools_dialog.slint");
-        assert!(tools_slint.contains("scrolled => { self.report-visible(); }"));
+        let tools_primitives_slint = include_str!("../ui/dialogs/tools/primitives.slint");
+        let tools_crop_slint = include_str!("../ui/dialogs/tools/crop_panel.slint");
+        let tools_reorder_slint = include_str!("../ui/dialogs/tools/reorder_panel.slint");
+        assert!(tools_primitives_slint.contains("scrolled => { self.report-visible(); }"));
+        assert!(tools_reorder_slint.contains("scrolled => { self.report-visible(); }"));
         assert!(tools_slint.contains("tool-thumbnail-first-visible"));
         assert!(tools_slint.contains("tool-thumbnail-visible-count"));
         assert!(tools_slint.contains("crop-preview-has-image"));
+        assert!(tools_crop_slint.contains("crop-preview-has-image"));
     }
 }

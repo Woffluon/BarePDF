@@ -30,6 +30,9 @@ import { SignatureDialog } from "./dialogs/signature_dialog.slint";
 import { TextAnnotationDialog } from "./dialogs/text_annotation_dialog.slint";
 import { ThemeStudioDialog } from "./dialogs/theme_studio_dialog.slint";
 import { ToolsModal } from "./dialogs/tools_dialog.slint";
+import { DrawingToolbar } from "./components/drawing_toolbar.slint";
+import { SettingsDrawer } from "./dialogs/settings_drawer.slint";
+import { UnsavedDrawingsDialog } from "./dialogs/unsaved_drawings_dialog.slint";
 import { FloatingToastCard, FloatingPrintCard } from "./components/toast.slint";
 import { OnboardingTour } from "./components/onboarding_tour.slint";
 
@@ -2641,236 +2644,43 @@ export component AppWindow inherits Window {
                 }
 
                 // Floating Drawing & Annotations Toolbar
-                if root.has-document && (root.drawing-mode-active || root.has-unsaved-annotations) : Rectangle {
+                if root.has-document && (root.drawing-mode-active || root.has-unsaved-annotations) : DrawingToolbar {
                     x: Math.max(8px, (parent.width - self.width) / 2);
                     y: root.drawing-toolbar-at-bottom ? parent.height - self.height - 16px : 12px;
-                    height: 52px;
-                    background: ThemeTokens.layer-elevated;
-                    border-radius: ThemeTokens.overlay-radius;
-                    border-width: 1px;
-                    border-color: ThemeTokens.stroke;
-                    drop-shadow-blur: ThemeTokens.overlay-shadow-blur;
-                    drop-shadow-offset-y: ThemeTokens.overlay-shadow-offset-y;
-                    drop-shadow-color: ThemeTokens.overlay-shadow;
-                    animate y { duration: ThemeTokens.motion-medium; }
-
-                    HorizontalLayout {
-                        padding-left: 10px;
-                        padding-right: 10px;
-                        padding-top: 6px;
-                        padding-bottom: 6px;
-                        spacing: 6px;
-                        alignment: center;
-
-                        // Dock position toggle (bottom / top)
-                        IconButton {
-                            height: 40px;
-                            icon: @image-url("../../../assets/icons/chevron_down_20_regular.svg");
-                            tooltip: root.drawing-toolbar-at-bottom ? root.text-toolbar-dock-top : root.text-toolbar-dock-bottom;
-                            clicked => {
-                                root.drawing-toolbar-at-bottom = !root.drawing-toolbar-at-bottom;
-                                root.toggle-drawing-toolbar-position();
-                            }
-                        }
-
-                        Rectangle { width: 1px; height: 26px; background: ThemeTokens.divider; }
-
-                        // Pan mode button
-                        IconButton {
-                            height: 40px;
-                            icon: @image-url("../../../assets/icons/hand_right_20_regular.svg");
-                            tooltip: root.text-toolbar-pan;
-                            active: root.pan-mode-active;
-                            clicked => {
-                                root.pan-mode-active = true;
-                                root.drawing-eraser-active = false;
-                                root.drawing-typewriter-active = false;
-                                root.select-drawing-tool(0);
-                            }
-                        }
-
-                        if root.drawing-mode-active : HorizontalLayout {
-                            spacing: 4px;
-                            TextButton {
-                                height: 40px;
-                                min-width: 44px;
-                                text: root.text-draw-pen;
-                                active: !root.pan-mode-active && !root.drawing-eraser-active && !root.drawing-typewriter-active;
-                                clicked => {
-                                    root.pan-mode-active = false;
-                                    root.drawing-eraser-active = false;
-                                    root.drawing-typewriter-active = false;
-                                    root.select-drawing-tool(1);
-                                }
-                            }
-                            TextButton {
-                                height: 40px;
-                                min-width: 44px;
-                                text: root.text-draw-eraser;
-                                active: !root.pan-mode-active && root.drawing-eraser-active;
-                                clicked => {
-                                    root.pan-mode-active = false;
-                                    root.drawing-eraser-active = true;
-                                    root.drawing-typewriter-active = false;
-                                    root.select-drawing-tool(2);
-                                }
-                            }
-                            TextButton {
-                                height: 40px;
-                                min-width: 44px;
-                                text: root.text-draw-typewriter;
-                                active: !root.pan-mode-active && root.drawing-typewriter-active;
-                                clicked => {
-                                    root.pan-mode-active = false;
-                                    root.drawing-eraser-active = false;
-                                    root.drawing-typewriter-active = true;
-                                    root.select-drawing-tool(3);
-                                }
-                            }
-
-                            Rectangle { width: 1px; height: 26px; background: ThemeTokens.divider; }
-
-                            if !root.drawing-eraser-active : HorizontalLayout {
-                                spacing: 4px;
-                                // 4 Color Swatches: Black (0), Red (1), Blue (2), Yellow (3)
-                                for swatch-color[cidx] in [#181a1f, #e03131, #1971c2, #f59f00] : Rectangle {
-                                    width: 40px;
-                                    height: 40px;
-                                    border-radius: ThemeTokens.control-radius;
-                                    background: root.drawing-color-index == cidx ? ThemeTokens.selection : #00000000;
-                                    border-width: root.drawing-color-index == cidx ? 1px : 0px;
-                                    border-color: ThemeTokens.accent;
-                                    Rectangle {
-                                        width: 24px;
-                                        height: 24px;
-                                        x: (parent.width - self.width) / 2;
-                                        y: (parent.height - self.height) / 2;
-                                        border-radius: 6px;
-                                        background: swatch-color;
-                                        border-width: 1px;
-                                        border-color: ThemeTokens.stroke;
-
-                                        // WCAG 1.4.1: Contrast inner indicator for colorblind accessibility
-                                        if root.drawing-color-index == cidx : Rectangle {
-                                            width: 6px;
-                                            height: 6px;
-                                            x: (parent.width - self.width) / 2;
-                                            y: (parent.height - self.height) / 2;
-                                            border-radius: 3px;
-                                            background: cidx == 3 ? #181a1f : #ffffff;
-                                        }
-                                    }
-                                    TouchArea {
-                                        clicked => {
-                                            root.drawing-color-index = cidx;
-                                            root.set-drawing-color(cidx);
-                                        }
-                                    }
-                                }
-
-                                Rectangle { width: 1px; height: 26px; background: ThemeTokens.divider; }
-
-                                // 3 Stroke Widths: Thin (0), Medium (1), Thick (2)
-                                for dot-size[widx] in [4px, 7px, 12px] : Rectangle {
-                                    width: 40px;
-                                    height: 40px;
-                                    border-radius: ThemeTokens.control-radius;
-                                    background: root.drawing-width-index == widx ? ThemeTokens.selection : ThemeTokens.control;
-                                    border-width: 1px;
-                                    border-color: root.drawing-width-index == widx ? ThemeTokens.accent : ThemeTokens.stroke;
-                                    Rectangle {
-                                        width: dot-size;
-                                        height: dot-size;
-                                        x: (parent.width - self.width) / 2;
-                                        y: (parent.height - self.height) / 2;
-                                        border-radius: dot-size / 2;
-                                        background: ThemeTokens.text;
-                                    }
-                                    TouchArea {
-                                        clicked => {
-                                            root.drawing-width-index = widx;
-                                            root.set-drawing-width(widx);
-                                        }
-                                    }
-                                }
-                            }
-
-                            if root.drawing-eraser-active : HorizontalLayout {
-                                spacing: 4px;
-                                // 4 Eraser Sizes: 0 (Small), 1 (Medium), 2 (Large), 3 (X-Large)
-                                for eraser-size[eidx] in [8px, 14px, 20px, 26px] : Rectangle {
-                                    width: 40px;
-                                    height: 40px;
-                                    border-radius: ThemeTokens.control-radius;
-                                    background: root.drawing-eraser-size-index == eidx ? ThemeTokens.selection : ThemeTokens.control;
-                                    border-width: 1px;
-                                    border-color: root.drawing-eraser-size-index == eidx ? ThemeTokens.accent : ThemeTokens.stroke;
-                                    Rectangle {
-                                        width: eraser-size;
-                                        height: eraser-size;
-                                        x: (parent.width - self.width) / 2;
-                                        y: (parent.height - self.height) / 2;
-                                        border-radius: eraser-size / 2;
-                                        background: #e0313125;
-                                        border-width: 1.5px;
-                                        border-color: #e03131cc;
-                                    }
-                                    TouchArea {
-                                        clicked => {
-                                            root.drawing-eraser-size-index = eidx;
-                                            root.drawing-eraser-diameter-norm = eidx == 0 ? 0.025 : (eidx == 1 ? 0.05 : (eidx == 2 ? 0.08 : 0.12));
-                                            root.set-drawing-eraser-size(eidx);
-                                        }
-                                    }
-                                }
-                            }
-
-                            Rectangle { width: 1px; height: 26px; background: ThemeTokens.divider; }
-                        }
-
-                        TextButton {
-                            height: 40px;
-                            min-width: 44px;
-                            text: root.text-draw-undo;
-                            enabled: root.drawing-can-undo;
-                            clicked => { root.drawing-undo(); }
-                        }
-                        TextButton {
-                            height: 40px;
-                            min-width: 44px;
-                            text: root.text-draw-redo;
-                            enabled: root.drawing-can-redo;
-                            clicked => { root.drawing-redo(); }
-                        }
-                        TextButton {
-                            height: 40px;
-                            min-width: 44px;
-                            text: root.text-draw-clear;
-                            clicked => { root.drawing-clear-page(); }
-                        }
-
-                        Rectangle { width: 1px; height: 26px; background: ThemeTokens.divider; }
-
-                        TextButton {
-                            height: 40px;
-                            min-width: 44px;
-                            text: root.text-draw-save;
-                            primary: true;
-                            clicked => { root.save-annotations(); }
-                        }
-                        TextButton {
-                            height: 40px;
-                            min-width: 44px;
-                            text: root.text-draw-save-as;
-                            clicked => { root.save-annotations-as(); }
-                        }
-                        TextButton {
-                            height: 40px;
-                            min-width: 44px;
-                            text: root.text-draw-discard;
-                            clicked => { root.discard-annotations(); }
-                        }
-                    }
+                    drawing-toolbar-at-bottom <=> root.drawing-toolbar-at-bottom;
+                    drawing-mode-active: root.drawing-mode-active;
+                    pan-mode-active <=> root.pan-mode-active;
+                    drawing-eraser-active <=> root.drawing-eraser-active;
+                    drawing-typewriter-active <=> root.drawing-typewriter-active;
+                    drawing-color-index <=> root.drawing-color-index;
+                    drawing-width-index <=> root.drawing-width-index;
+                    drawing-eraser-size-index <=> root.drawing-eraser-size-index;
+                    drawing-eraser-diameter-norm <=> root.drawing-eraser-diameter-norm;
+                    drawing-can-undo: root.drawing-can-undo;
+                    drawing-can-redo: root.drawing-can-redo;
+                    text-toolbar-dock-top: root.text-toolbar-dock-top;
+                    text-toolbar-dock-bottom: root.text-toolbar-dock-bottom;
+                    text-toolbar-pan: root.text-toolbar-pan;
+                    text-draw-pen: root.text-draw-pen;
+                    text-draw-eraser: root.text-draw-eraser;
+                    text-draw-typewriter: root.text-draw-typewriter;
+                    text-draw-undo: root.text-draw-undo;
+                    text-draw-redo: root.text-draw-redo;
+                    text-draw-clear: root.text-draw-clear;
+                    text-draw-save: root.text-draw-save;
+                    text-draw-save-as: root.text-draw-save-as;
+                    text-draw-discard: root.text-draw-discard;
+                    toggle-drawing-toolbar-position => { root.toggle-drawing-toolbar-position(); }
+                    select-drawing-tool(tool) => { root.select-drawing-tool(tool); }
+                    set-drawing-color(cidx) => { root.set-drawing-color(cidx); }
+                    set-drawing-width(widx) => { root.set-drawing-width(widx); }
+                    set-drawing-eraser-size(eidx) => { root.set-drawing-eraser-size(eidx); }
+                    drawing-undo => { root.drawing-undo(); }
+                    drawing-redo => { root.drawing-redo(); }
+                    drawing-clear-page => { root.drawing-clear-page(); }
+                    save-annotations => { root.save-annotations(); }
+                    save-annotations-as => { root.save-annotations-as(); }
+                    discard-annotations => { root.discard-annotations(); }
                 }
 
                 if root.password-required : password-popup := PasswordPopover {
@@ -2893,399 +2703,61 @@ export component AppWindow inherits Window {
                     }
                 }
 
-                if root.settings-open : Rectangle {
-                    background: #00000001;
-                    TouchArea {
-                        scroll-event(event) => { return accept; }
-                        clicked => { root.settings-open = false; }
-                    }
-                    Rectangle {
-                        x: parent.width - 368px; y: root.settings-open ? 8px : 14px; width: 360px; height: parent.height - 16px;
-                        background: ThemeTokens.layer-elevated;
-                        border-radius: ThemeTokens.overlay-radius;
-                        border-width: 1px;
-                        border-color: ThemeTokens.stroke;
-                        drop-shadow-blur: ThemeTokens.overlay-shadow-blur;
-                        drop-shadow-offset-y: ThemeTokens.overlay-shadow-offset-y;
-                        drop-shadow-color: ThemeTokens.overlay-shadow;
-                        accessible-role: groupbox;
-                        accessible-label: root.text-settings;
-                        opacity: root.settings-open ? 1 : 0;
-                        animate opacity { duration: ThemeTokens.motion-medium; }
-                        animate y { duration: ThemeTokens.motion-medium; easing: ease-out; }
-                        TouchArea {
-                            scroll-event(event) => { return accept; }
-                            clicked => { }
-                        }
-                        VerticalLayout {
-                            padding: 16px;
-                            spacing: 12px;
-                            HorizontalLayout {
-                                height: 36px;
-                                Text { text: root.text-settings; color: ThemeTokens.text; font-size: 19px; font-weight: 700; vertical-alignment: center; horizontal-stretch: 1; }
-                                IconButton { icon: @image-url("../../../assets/icons/dismiss_20_regular.svg"); tooltip: root.text-close; clicked => { root.settings-open = false; } }
-                            }
-                            Rectangle { height: 1px; background: ThemeTokens.divider; }
-                            ScrollView {
-                                VerticalLayout {
-                                    padding-top: 4px;
-                                    padding-right: 4px;
-                                    spacing: 12px;
-
-                                    Text { text: root.text-settings-appearance; color: ThemeTokens.text; font-size: 13px; font-weight: 700; }
-                                    Text { text: root.text-settings-theme; color: ThemeTokens.text-muted; font-size: 11px; font-weight: 600; }
-                                    VerticalLayout {
-                                        spacing: 6px;
-                                        HorizontalLayout {
-                                            spacing: 6px;
-                                            for t-opt in [
-                                                { idx: 0, label: root.text-settings-system, bg: ThemeTokens.swatch-system-bg, ac: ThemeTokens.swatch-system-accent },
-                                                { idx: 1, label: root.text-settings-light, bg: ThemeTokens.swatch-light-bg, ac: ThemeTokens.swatch-light-accent },
-                                                { idx: 2, label: root.text-settings-dark, bg: ThemeTokens.swatch-dark-bg, ac: ThemeTokens.swatch-dark-accent },
-                                            ] : Rectangle {
-                                                horizontal-stretch: 1;
-                                                height: 32px;
-                                                border-radius: ThemeTokens.control-radius;
-                                                background: (root.active-custom-theme-id == "" && root.current-theme == t-opt.idx) ? ThemeTokens.accent-soft
-                                                    : (theme-opt-touch-1.pressed ? ThemeTokens.control-pressed
-                                                    : (theme-opt-touch-1.has-hover ? ThemeTokens.control-hover : ThemeTokens.control));
-                                                border-width: 1px;
-                                                border-color: (root.active-custom-theme-id == "" && root.current-theme == t-opt.idx) ? ThemeTokens.accent : ThemeTokens.stroke;
-                                                animate background { duration: ThemeTokens.motion-fast; }
-                                                accessible-role: button;
-                                                accessible-label: t-opt.label;
-
-                                                theme-opt-touch-1 := TouchArea {
-                                                    clicked => { root.request-change-theme(t-opt.idx); }
-                                                }
-
-                                                HorizontalLayout {
-                                                    padding-left: 8px;
-                                                    padding-right: 8px;
-                                                    spacing: 6px;
-                                                    alignment: center;
-
-                                                    Rectangle {
-                                                        width: 14px;
-                                                        height: 14px;
-                                                        y: (parent.height - self.height) / 2;
-                                                        border-radius: 3px;
-                                                        background: t-opt.bg;
-                                                        border-width: 1px;
-                                                        border-color: ThemeTokens.stroke;
-                                                        Rectangle {
-                                                            x: (parent.width - self.width) / 2;
-                                                            y: (parent.height - self.height) / 2;
-                                                            width: 6px;
-                                                            height: 6px;
-                                                            border-radius: 3px;
-                                                            background: t-opt.ac;
-                                                        }
-                                                    }
-
-                                                    Text {
-                                                        text: t-opt.label;
-                                                        color: ThemeTokens.text;
-                                                        font-size: 12px;
-                                                        font-weight: (root.active-custom-theme-id == "" && root.current-theme == t-opt.idx) ? 600 : 500;
-                                                        vertical-alignment: center;
-                                                        overflow: elide;
-                                                    }
-                                                }
-                                            }
-                                        }
-                                        HorizontalLayout {
-                                            spacing: 6px;
-                                            for t-opt in [
-                                                { idx: 3, label: root.text-settings-sepia, bg: ThemeTokens.swatch-sepia-bg, ac: ThemeTokens.swatch-sepia-accent },
-                                                { idx: 4, label: root.text-settings-midnight, bg: ThemeTokens.swatch-midnight-bg, ac: ThemeTokens.swatch-midnight-accent },
-                                            ] : Rectangle {
-                                                horizontal-stretch: 1;
-                                                height: 32px;
-                                                border-radius: ThemeTokens.control-radius;
-                                                background: (root.active-custom-theme-id == "" && root.current-theme == t-opt.idx) ? ThemeTokens.accent-soft
-                                                    : (theme-opt-touch-2.pressed ? ThemeTokens.control-pressed
-                                                    : (theme-opt-touch-2.has-hover ? ThemeTokens.control-hover : ThemeTokens.control));
-                                                border-width: 1px;
-                                                border-color: (root.active-custom-theme-id == "" && root.current-theme == t-opt.idx) ? ThemeTokens.accent : ThemeTokens.stroke;
-                                                animate background { duration: ThemeTokens.motion-fast; }
-                                                accessible-role: button;
-                                                accessible-label: t-opt.label;
-
-                                                theme-opt-touch-2 := TouchArea {
-                                                    clicked => { root.request-change-theme(t-opt.idx); }
-                                                }
-
-                                                HorizontalLayout {
-                                                    padding-left: 8px;
-                                                    padding-right: 8px;
-                                                    spacing: 6px;
-                                                    alignment: center;
-
-                                                    Rectangle {
-                                                        width: 14px;
-                                                        height: 14px;
-                                                        y: (parent.height - self.height) / 2;
-                                                        border-radius: 3px;
-                                                        background: t-opt.bg;
-                                                        border-width: 1px;
-                                                        border-color: ThemeTokens.stroke;
-                                                        Rectangle {
-                                                            x: (parent.width - self.width) / 2;
-                                                            y: (parent.height - self.height) / 2;
-                                                            width: 6px;
-                                                            height: 6px;
-                                                            border-radius: 3px;
-                                                            background: t-opt.ac;
-                                                        }
-                                                    }
-
-                                                    Text {
-                                                        text: t-opt.label;
-                                                        color: ThemeTokens.text;
-                                                        font-size: 12px;
-                                                        font-weight: (root.active-custom-theme-id == "" && root.current-theme == t-opt.idx) ? 600 : 500;
-                                                        vertical-alignment: center;
-                                                        overflow: elide;
-                                                    }
-                                                }
-                                            }
-                                        }
-                                    }
-                                    if root.custom-theme-items.length > 0 : VerticalLayout {
-                                        spacing: 6px;
-                                        Text { text: root.text-custom-themes-title; color: ThemeTokens.text-muted; font-size: 11px; font-weight: 600; }
-                                        for c-item in root.custom-theme-items : Rectangle {
-                                            height: 32px;
-                                            border-radius: ThemeTokens.control-radius;
-                                            background: c-item.is_active ? ThemeTokens.accent-soft
-                                                : (custom-opt-touch.pressed ? ThemeTokens.control-pressed
-                                                : (custom-opt-touch.has-hover ? ThemeTokens.control-hover : ThemeTokens.control));
-                                            border-width: 1px;
-                                            border-color: c-item.is_active ? ThemeTokens.accent : ThemeTokens.stroke;
-                                            animate background { duration: ThemeTokens.motion-fast; }
-                                            accessible-role: button;
-                                            accessible-label: c-item.name;
-
-                                            custom-opt-touch := TouchArea {
-                                                clicked => { root.request-select-custom-theme(c-item.id); }
-                                            }
-
-                                            HorizontalLayout {
-                                                padding-left: 8px;
-                                                padding-right: 8px;
-                                                spacing: 8px;
-
-                                                Rectangle {
-                                                    width: 14px;
-                                                    height: 14px;
-                                                    y: (parent.height - self.height) / 2;
-                                                    border-radius: 3px;
-                                                    background: c-item.canvas_color;
-                                                    border-width: 1px;
-                                                    border-color: ThemeTokens.stroke;
-                                                    Rectangle {
-                                                        x: (parent.width - self.width) / 2;
-                                                        y: (parent.height - self.height) / 2;
-                                                        width: 6px;
-                                                        height: 6px;
-                                                        border-radius: 3px;
-                                                        background: c-item.accent_color;
-                                                    }
-                                                }
-
-                                                Text {
-                                                    text: c-item.name;
-                                                    color: ThemeTokens.text;
-                                                    font-size: 12px;
-                                                    font-weight: c-item.is_active ? 600 : 500;
-                                                    vertical-alignment: center;
-                                                    overflow: elide;
-                                                    horizontal-stretch: 1;
-                                                }
-                                            }
-                                        }
-                                    }
-                                    HorizontalLayout {
-                                        TextButton {
-                                            horizontal-stretch: 1;
-                                            primary: true;
-                                            text: root.text-theme-customize;
-                                            clicked => {
-                                                root.settings-open = false;
-                                                root.request-open-theme-studio();
-                                            }
-                                        }
-                                    }
-                                    Text { text: root.text-paper-tint-label; color: ThemeTokens.text-muted; font-size: 11px; font-weight: 600; }
-                                    VerticalLayout {
-                                        spacing: 6px;
-                                        HorizontalLayout {
-                                            spacing: 6px;
-                                            for tint-opt in [
-                                                { idx: 0, label: root.text-paper-tint-normal, swatch: ThemeTokens.window },
-                                                { idx: 1, label: root.text-paper-tint-sepia, swatch: #f4ecd8 },
-                                            ] : Rectangle {
-                                                horizontal-stretch: 1;
-                                                height: 32px;
-                                                border-radius: ThemeTokens.control-radius;
-                                                background: root.paper-tint == tint-opt.idx ? ThemeTokens.accent-soft
-                                                    : (tint-opt-touch-1.pressed ? ThemeTokens.control-pressed
-                                                    : (tint-opt-touch-1.has-hover ? ThemeTokens.control-hover : ThemeTokens.control));
-                                                border-width: 1px;
-                                                border-color: root.paper-tint == tint-opt.idx ? ThemeTokens.accent : ThemeTokens.stroke;
-                                                animate background { duration: ThemeTokens.motion-fast; }
-                                                accessible-role: button;
-                                                accessible-label: tint-opt.label;
-
-                                                tint-opt-touch-1 := TouchArea {
-                                                    clicked => { root.request-set-paper-tint(tint-opt.idx); }
-                                                }
-
-                                                HorizontalLayout {
-                                                    padding-left: 8px;
-                                                    padding-right: 8px;
-                                                    spacing: 6px;
-                                                    alignment: center;
-
-                                                    Rectangle {
-                                                        width: 12px;
-                                                        height: 12px;
-                                                        y: (parent.height - self.height) / 2;
-                                                        border-radius: 6px;
-                                                        background: tint-opt.swatch;
-                                                        border-width: 1px;
-                                                        border-color: ThemeTokens.stroke;
-                                                    }
-
-                                                    Text {
-                                                        text: tint-opt.label;
-                                                        color: ThemeTokens.text;
-                                                        font-size: 12px;
-                                                        font-weight: root.paper-tint == tint-opt.idx ? 600 : 500;
-                                                        vertical-alignment: center;
-                                                        overflow: elide;
-                                                    }
-                                                }
-                                            }
-                                        }
-                                        HorizontalLayout {
-                                            spacing: 6px;
-                                            for tint-opt in [
-                                                { idx: 2, label: root.text-paper-tint-night, swatch: #111111 },
-                                                { idx: 3, label: root.text-paper-tint-amber, swatch: #1a1600 },
-                                            ] : Rectangle {
-                                                horizontal-stretch: 1;
-                                                height: 32px;
-                                                border-radius: ThemeTokens.control-radius;
-                                                background: root.paper-tint == tint-opt.idx ? ThemeTokens.accent-soft
-                                                    : (tint-opt-touch-2.pressed ? ThemeTokens.control-pressed
-                                                    : (tint-opt-touch-2.has-hover ? ThemeTokens.control-hover : ThemeTokens.control));
-                                                border-width: 1px;
-                                                border-color: root.paper-tint == tint-opt.idx ? ThemeTokens.accent : ThemeTokens.stroke;
-                                                animate background { duration: ThemeTokens.motion-fast; }
-                                                accessible-role: button;
-                                                accessible-label: tint-opt.label;
-
-                                                tint-opt-touch-2 := TouchArea {
-                                                    clicked => { root.request-set-paper-tint(tint-opt.idx); }
-                                                }
-
-                                                HorizontalLayout {
-                                                    padding-left: 8px;
-                                                    padding-right: 8px;
-                                                    spacing: 6px;
-                                                    alignment: center;
-
-                                                    Rectangle {
-                                                        width: 12px;
-                                                        height: 12px;
-                                                        y: (parent.height - self.height) / 2;
-                                                        border-radius: 6px;
-                                                        background: tint-opt.swatch;
-                                                        border-width: 1px;
-                                                        border-color: ThemeTokens.stroke;
-                                                    }
-
-                                                    Text {
-                                                        text: tint-opt.label;
-                                                        color: ThemeTokens.text;
-                                                        font-size: 12px;
-                                                        font-weight: root.paper-tint == tint-opt.idx ? 600 : 500;
-                                                        vertical-alignment: center;
-                                                        overflow: elide;
-                                                    }
-                                                }
-                                            }
-                                        }
-                                    }
-                                    Text { text: root.text-settings-invert-colors; color: ThemeTokens.text-muted; font-size: 11px; font-weight: 600; }
-                                    HorizontalLayout {
-                                        spacing: 8px;
-                                        TextButton { text: "Off"; active: !root.invert-page-colors; clicked => { if (root.invert-page-colors) { root.request-toggle-invert-colors(); } } }
-                                        TextButton { text: "On"; active: root.invert-page-colors; clicked => { if (!root.invert-page-colors) { root.request-toggle-invert-colors(); } } }
-                                    }
-                                    Rectangle { height: 1px; background: ThemeTokens.divider; }
-
-                                    Text { text: root.text-settings-language; color: ThemeTokens.text; font-size: 13px; font-weight: 700; }
-                                    HorizontalLayout {
-                                        spacing: 8px;
-                                        TextButton { text: root.text-settings-system; active: root.current-language == 0; clicked => { root.request-change-language(0); } }
-                                        TextButton { text: root.text-settings-english; active: root.current-language == 1; clicked => { root.request-change-language(1); } }
-                                        TextButton { text: root.text-settings-turkish; active: root.current-language == 2; clicked => { root.request-change-language(2); } }
-                                    }
-                                    Rectangle { height: 1px; background: ThemeTokens.divider; }
-
-                                    Text { text: root.text-updates; color: ThemeTokens.text; font-size: 13px; font-weight: 700; }
-                                    Text { text: "BarePDF v" + root.current-version; color: ThemeTokens.text-muted; font-size: 11px; }
-                                    HorizontalLayout {
-                                        spacing: 8px;
-                                        TextButton { text: root.text-update-enabled; active: root.update-checks-enabled; clicked => { root.request-change-update-checks(true); } }
-                                        TextButton { text: root.text-update-disabled; active: !root.update-checks-enabled; clicked => { root.request-change-update-checks(false); } }
-                                    }
-                                    HorizontalLayout {
-                                        spacing: 8px;
-                                        TextButton { text: root.text-check-now; clicked => { root.request-check-update(); } }
-                                        if root.update-action-label != "" : TextButton {
-                                            text: root.update-action-label;
-                                            enabled: root.update-action-enabled;
-                                            clicked => { root.request-update-action(); }
-                                        }
-                                    }
-                                    Text { text: root.update-status; color: ThemeTokens.text-muted; font-size: 11px; wrap: word-wrap; }
-                                    Rectangle { height: 1px; background: ThemeTokens.divider; }
-
-                                    Text { text: root.text-settings-about; color: ThemeTokens.text; font-size: 13px; font-weight: 700; }
-                                    HorizontalLayout {
-                                        alignment: space-between;
-                                        Text { text: root.text-settings-developer; color: ThemeTokens.text-muted; font-size: 11px; font-weight: 600; vertical-alignment: center; }
-                                        TextButton { text: "Efe Arabacı ↗"; clicked => { root.request-open-url("https://xn--efearabac-3pb.com/"); } }
-                                    }
-                                    HorizontalLayout {
-                                        alignment: space-between;
-                                        Text { text: root.text-settings-website; color: ThemeTokens.text-muted; font-size: 11px; font-weight: 600; vertical-alignment: center; }
-                                        TextButton { text: "BarePDF Web ↗"; clicked => { root.request-open-url("https://woffluon.github.io/BarePDF/"); } }
-                                    }
-                                    HorizontalLayout {
-                                        alignment: space-between;
-                                        Text { text: root.text-settings-manifesto; color: ThemeTokens.text-muted; font-size: 11px; font-weight: 600; vertical-alignment: center; }
-                                        TextButton { text: root.text-settings-manifesto-button; clicked => { root.request-open-url("https://woffluon.github.io/BarePDF/manifesto/"); } }
-                                    }
-                                    HorizontalLayout {
-                                        alignment: center;
-                                        TextButton {
-                                            text: root.text-tour-replay;
-                                            clicked => {
-                                                root.settings-open = false;
-                                                root.request-start-onboarding();
-                                            }
-                                        }
-                                    }
-                                    Rectangle { height: 4px; }
-                                }
-                            }
-                        }
-                    }
+                if root.settings-open : SettingsDrawer {
+                    is-open: root.settings-open;
+                    active-custom-theme-id: root.active-custom-theme-id;
+                    current-theme: root.current-theme;
+                    custom-theme-items: root.custom-theme-items;
+                    paper-tint: root.paper-tint;
+                    invert-page-colors: root.invert-page-colors;
+                    current-language: root.current-language;
+                    current-version: root.current-version;
+                    update-checks-enabled: root.update-checks-enabled;
+                    update-action-label: root.update-action-label;
+                    update-action-enabled: root.update-action-enabled;
+                    update-status: root.update-status;
+                    text-settings: root.text-settings;
+                    text-close: root.text-close;
+                    text-settings-appearance: root.text-settings-appearance;
+                    text-settings-theme: root.text-settings-theme;
+                    text-settings-system: root.text-settings-system;
+                    text-settings-light: root.text-settings-light;
+                    text-settings-dark: root.text-settings-dark;
+                    text-settings-sepia: root.text-settings-sepia;
+                    text-settings-midnight: root.text-settings-midnight;
+                    text-custom-themes-title: root.text-custom-themes-title;
+                    text-theme-customize: root.text-theme-customize;
+                    text-paper-tint-label: root.text-paper-tint-label;
+                    text-paper-tint-normal: root.text-paper-tint-normal;
+                    text-paper-tint-sepia: root.text-paper-tint-sepia;
+                    text-paper-tint-night: root.text-paper-tint-night;
+                    text-paper-tint-amber: root.text-paper-tint-amber;
+                    text-settings-invert-colors: root.text-settings-invert-colors;
+                    text-settings-language: root.text-settings-language;
+                    text-settings-english: root.text-settings-english;
+                    text-settings-turkish: root.text-settings-turkish;
+                    text-updates: root.text-updates;
+                    text-update-enabled: root.text-update-enabled;
+                    text-update-disabled: root.text-update-disabled;
+                    text-check-now: root.text-check-now;
+                    text-settings-about: root.text-settings-about;
+                    text-settings-developer: root.text-settings-developer;
+                    text-settings-website: root.text-settings-website;
+                    text-settings-manifesto: root.text-settings-manifesto;
+                    text-settings-manifesto-button: root.text-settings-manifesto-button;
+                    text-tour-replay: root.text-tour-replay;
+                    close => { root.settings-open = false; }
+                    request-change-theme(idx) => { root.request-change-theme(idx); }
+                    request-select-custom-theme(id) => { root.request-select-custom-theme(id); }
+                    request-open-theme-studio => { root.request-open-theme-studio(); }
+                    request-set-paper-tint(idx) => { root.request-set-paper-tint(idx); }
+                    request-toggle-invert-colors => { root.request-toggle-invert-colors(); }
+                    request-change-language(idx) => { root.request-change-language(idx); }
+                    request-change-update-checks(enabled) => { root.request-change-update-checks(enabled); }
+                    request-check-update => { root.request-check-update(); }
+                    request-update-action => { root.request-update-action(); }
+                    request-open-url(url) => { root.request-open-url(url); }
+                    request-start-onboarding => { root.request-start-onboarding(); }
                 }
 
                 if root.tools-open : ToolsModal {
@@ -4144,135 +3616,14 @@ export component AppWindow inherits Window {
     }
 
     // Unsaved Drawings Modal Dialog
-    if root.unsaved-drawings-dialog-open : Rectangle {
-        z: 998;
-        x: 0px;
-        y: 0px;
-        width: 100%;
-        height: 100%;
-        background: #00000088;
-
-        TouchArea {
-            scroll-event(event) => { return accept; }
-            // Absorb clicks on backdrop so they do not pass through
+    if root.unsaved-drawings-dialog-open : UnsavedDrawingsDialog {
+        confirm-close => {
+            root.confirm-close-tab();
+            root.unsaved-drawings-dialog-open = false;
         }
-
-        FocusScope {
-            x: (parent.width - self.width) / 2;
-            y: ThemeTokens.smartboard-mode ? (parent.height - self.height) / 2 + 40px : (parent.height - self.height) / 2;
-            width: 400px;
-            height: 220px;
-
-            key-pressed(event) => {
-                if (event.text == "\u{001b}" || event.text == Key.Escape) {
-                    root.cancel-close-tab();
-                    root.unsaved-drawings-dialog-open = false;
-                    return accept;
-                }
-                return reject;
-            }
-
-            dialog-card := Rectangle {
-                width: 100%;
-                height: 100%;
-                border-radius: 12px;
-                background: ThemeTokens.layer-elevated;
-                border-width: 1px;
-                border-color: ThemeTokens.stroke;
-                drop-shadow-blur: ThemeTokens.overlay-shadow-blur;
-                drop-shadow-color: ThemeTokens.overlay-shadow;
-                drop-shadow-offset-y: ThemeTokens.overlay-shadow-offset-y;
-
-                VerticalLayout {
-                    padding-left: 24px;
-                    padding-right: 24px;
-                    padding-top: 24px;
-                    padding-bottom: 24px;
-                    spacing: 16px;
-
-                    Text {
-                        text: "Kaydedilmemiş Çizimler Var";
-                        color: ThemeTokens.text;
-                        font-size: 20px;
-                        font-weight: 700;
-                        wrap: word-wrap;
-                    }
-
-                    Text {
-                        text: "Bu sekmede henüz kaydedilmemiş çizimler veya notlar bulunuyor. Kapatmak istediğinize emin misiniz?";
-                        color: ThemeTokens.text-muted;
-                        font-size: 14px;
-                        wrap: word-wrap;
-                    }
-
-                    HorizontalLayout {
-                        spacing: 12px;
-                        alignment: end;
-
-                        Rectangle {
-                            height: 48px;
-                            min-width: 140px;
-                            border-radius: ThemeTokens.control-radius;
-                            background: discard-touch.pressed ? #a82315 : (discard-touch.has-hover ? #d13426 : #c42b1c);
-                            accessible-role: button;
-                            accessible-label: "Kaydetmeden Kapat";
-                            animate background { duration: ThemeTokens.motion-fast; }
-
-                            discard-touch := TouchArea {
-                                clicked => {
-                                    root.confirm-close-tab();
-                                    root.unsaved-drawings-dialog-open = false;
-                                }
-                            }
-
-                            HorizontalLayout {
-                                padding-left: 16px;
-                                padding-right: 16px;
-                                alignment: center;
-                                Text {
-                                    text: "Kaydetmeden Kapat";
-                                    color: #ffffff;
-                                    font-size: 14px;
-                                    font-weight: 600;
-                                    vertical-alignment: center;
-                                }
-                            }
-                        }
-
-                        Rectangle {
-                            height: 48px;
-                            min-width: 90px;
-                            border-radius: ThemeTokens.control-radius;
-                            background: cancel-touch.pressed ? ThemeTokens.control-pressed : (cancel-touch.has-hover ? ThemeTokens.control-hover : ThemeTokens.control);
-                            border-width: 1px;
-                            border-color: ThemeTokens.stroke;
-                            accessible-role: button;
-                            accessible-label: "İptal";
-                            animate background { duration: ThemeTokens.motion-fast; }
-
-                            cancel-touch := TouchArea {
-                                clicked => {
-                                    root.cancel-close-tab();
-                                    root.unsaved-drawings-dialog-open = false;
-                                }
-                            }
-
-                            HorizontalLayout {
-                                padding-left: 16px;
-                                padding-right: 16px;
-                                alignment: center;
-                                Text {
-                                    text: "İptal";
-                                    color: ThemeTokens.text;
-                                    font-size: 14px;
-                                    font-weight: 500;
-                                    vertical-alignment: center;
-                                }
-                            }
-                        }
-                    }
-                }
-            }
+        cancel-close => {
+            root.cancel-close-tab();
+            root.unsaved-drawings-dialog-open = false;
         }
     }
 

@@ -1,0 +1,497 @@
+import { LineEdit, ScrollView } from "std-widgets.slint";
+import { ThemeTokens } from "../../tokens.slint";
+import { ThumbnailItem } from "../../types.slint";
+import { TextButton } from "../../components/button.slint";
+
+export component ToolSidebarItem inherits Rectangle {
+    in property <string> label;
+    in property <image> icon;
+    in property <color> category-color: ThemeTokens.accent;
+    in property <bool> active: false;
+    in property <bool> enabled: true;
+    callback selected();
+
+    height: 40px;
+    border-radius: 6px;
+    background: !root.enabled ? transparent
+        : root.active ? root.category-color.with-alpha(ThemeTokens.dark ? 0.14 : 0.09)
+        : item-touch.pressed ? ThemeTokens.control-pressed
+        : item-touch.has-hover ? ThemeTokens.control-hover
+        : transparent;
+    border-width: item-focus.has-focus ? ThemeTokens.focus-width : (root.active ? 1px : 0px);
+    border-color: item-focus.has-focus ? ThemeTokens.focus : root.category-color.with-alpha(0.32);
+    animate background { duration: ThemeTokens.motion-fast; }
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-enabled: root.enabled;
+
+    item-touch := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: root.enabled ? pointer : default;
+        clicked => {
+            item-focus.focus();
+            root.selected();
+        }
+    }
+
+    item-focus := FocusScope {
+        x: 0px;
+        width: 0px;
+        enabled <=> root.enabled;
+        key-pressed(event) => {
+            if (event.text == " " || event.text == "\n") {
+                root.selected();
+                return accept;
+            }
+            return reject;
+        }
+    }
+
+    HorizontalLayout {
+        padding-left: 8px;
+        padding-right: 10px;
+        spacing: 9px;
+        Rectangle {
+            width: 26px;
+            height: 26px;
+            y: (parent.height - self.height) / 2;
+            border-radius: 6px;
+            background: !root.enabled ? ThemeTokens.control-subtle
+                : root.active ? root.category-color.with-alpha(ThemeTokens.dark ? 0.24 : 0.16)
+                : root.category-color.with-alpha(ThemeTokens.dark ? 0.11 : 0.08);
+            border-width: root.active ? 1px : 0px;
+            border-color: root.category-color.with-alpha(0.28);
+            animate background { duration: ThemeTokens.motion-fast; }
+            Image {
+                source: root.icon;
+                width: 16px;
+                height: 16px;
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2;
+                colorize: !root.enabled ? ThemeTokens.text-muted.with-alpha(0.5)
+                    : (root.active || item-touch.has-hover) ? root.category-color
+                    : root.category-color.with-alpha(0.85);
+                image-fit: contain;
+            }
+        }
+        Text {
+            text: root.label;
+            color: !root.enabled ? ThemeTokens.text-muted.with-alpha(0.55)
+                : (root.active ? ThemeTokens.text : ThemeTokens.text-muted);
+            font-size: 12px;
+            font-weight: root.active ? 600 : 500;
+            vertical-alignment: center;
+            overflow: elide;
+            horizontal-stretch: 1;
+        }
+    }
+}
+
+export component SegmentedTrack inherits Rectangle {
+    height: 32px;
+    border-radius: 6px;
+    background: ThemeTokens.control;
+    border-width: 1px;
+    border-color: ThemeTokens.stroke;
+    HorizontalLayout {
+        padding: 3px;
+        spacing: 3px;
+        @children
+    }
+}
+
+export component SegmentedItem inherits Rectangle {
+    in property <string> label;
+    in property <bool> active: false;
+    in property <bool> enabled: true;
+    callback clicked();
+
+    horizontal-stretch: 1;
+    min-width: 40px;
+    height: 100%;
+    border-radius: 4px;
+    background: !root.enabled ? transparent
+        : root.active ? ThemeTokens.layer-elevated
+        : seg-touch.pressed ? ThemeTokens.control-pressed
+        : seg-touch.has-hover ? ThemeTokens.control-hover
+        : transparent;
+    border-width: seg-focus.has-focus ? ThemeTokens.focus-width : (root.active ? 1px : 0px);
+    border-color: seg-focus.has-focus ? ThemeTokens.focus
+        : (root.active ? ThemeTokens.accent-border : transparent);
+    animate background { duration: ThemeTokens.motion-fast; }
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-checked: root.active;
+    accessible-enabled: root.enabled;
+
+    seg-touch := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: root.enabled ? pointer : default;
+        clicked => {
+            seg-focus.focus();
+            root.clicked();
+        }
+    }
+
+    seg-focus := FocusScope {
+        x: 0px;
+        width: 0px;
+        enabled <=> root.enabled;
+        key-pressed(event) => {
+            if (event.text == " " || event.text == "\n") {
+                root.clicked();
+                return accept;
+            }
+            return reject;
+        }
+    }
+
+    Text {
+        text: root.label;
+        color: !root.enabled ? ThemeTokens.text-muted.with-alpha(0.5)
+            : (root.active ? ThemeTokens.text : ThemeTokens.text-muted);
+        font-size: 11px;
+        font-weight: root.active ? 600 : 500;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+}
+
+export component ToolDropZone inherits Rectangle {
+    in property <string> label: "Drop PDF files here";
+    callback dropped(data-transfer);
+
+    height: 36px;
+    border-radius: ThemeTokens.control-radius;
+    background: drop-target.has-drag ? ThemeTokens.accent-soft : ThemeTokens.control-subtle;
+    border-width: drop-target.has-drag ? 2px : 1px;
+    border-color: drop-target.has-drag ? ThemeTokens.accent-border : ThemeTokens.stroke;
+    animate background { duration: ThemeTokens.motion-fast; }
+
+    drop-target := DropArea {
+        can-drop(event) => { return DragAction.copy; }
+        dropped(event) => { root.dropped(event.data); return DragAction.copy; }
+    }
+
+    HorizontalLayout {
+        alignment: center;
+        spacing: 8px;
+        padding-left: 12px;
+        padding-right: 12px;
+        Rectangle {
+            width: 16px;
+            height: parent.height;
+            Image {
+                source: @image-url("../../../../../assets/icons/document_pdf_20_regular.svg");
+                width: 15px;
+                height: 15px;
+                x: 0px;
+                y: (parent.height - self.height) / 2;
+                colorize: drop-target.has-drag ? ThemeTokens.accent : ThemeTokens.text-muted;
+                image-fit: contain;
+            }
+        }
+        Text {
+            text: root.label;
+            color: drop-target.has-drag ? ThemeTokens.text : ThemeTokens.text-muted;
+            font-size: 11.5px;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+    }
+}
+
+export component PageSelectionCard inherits Rectangle {
+    in property <ThumbnailItem> item;
+    in property <bool> interactive: true;
+    in property <bool> destructive: false;
+    callback clicked(bool, bool);
+
+    property <color> active-accent: root.destructive ? ThemeTokens.danger : ThemeTokens.accent;
+
+    border-radius: 6px;
+    background: !root.interactive ? ThemeTokens.control.with-alpha(0.55)
+        : root.item.is-selected ? (root.destructive ? ThemeTokens.danger-soft : ThemeTokens.accent-soft)
+        : card-touch.pressed ? ThemeTokens.control-pressed
+        : card-touch.has-hover ? ThemeTokens.control-hover
+        : ThemeTokens.control;
+    border-width: card-focus.has-focus ? ThemeTokens.focus-width : (root.item.is-selected ? 1.5px : 1px);
+    border-color: card-focus.has-focus ? ThemeTokens.focus
+        : (root.item.is-selected ? root.active-accent : ThemeTokens.stroke);
+    animate background { duration: ThemeTokens.motion-fast; }
+    accessible-role: button;
+    accessible-label: root.item.page-number;
+    accessible-checked: root.item.is-selected;
+    accessible-enabled: root.interactive;
+
+    card-touch := TouchArea {
+        enabled: root.interactive;
+        mouse-cursor: root.interactive ? pointer : default;
+        pointer-event(event) => {
+            if (event.kind == PointerEventKind.down && event.button == PointerEventButton.left) {
+                card-focus.focus();
+                root.clicked(event.modifiers.control, event.modifiers.shift);
+            }
+        }
+    }
+
+    card-focus := FocusScope {
+        x: 0px;
+        width: 0px;
+        enabled <=> root.interactive;
+        key-pressed(event) => {
+            if (event.text == " " || event.text == "\n") {
+                root.clicked(false, false);
+                return accept;
+            }
+            return reject;
+        }
+    }
+
+    VerticalLayout {
+        padding: 6px;
+        spacing: 4px;
+
+        // Large legible page thumbnail frame (72x94px target inside 96x126px card)
+        Rectangle {
+            min-height: 78px;
+            horizontal-stretch: 1;
+            vertical-stretch: 1;
+            border-radius: 3px;
+            background: white;
+            border-width: 1px;
+            border-color: #00000020;
+            clip: true;
+
+            if root.item.has-bitmap : Image {
+                source: root.item.bitmap;
+                width: 100%;
+                height: 100%;
+                image-fit: contain;
+                opacity: root.interactive ? 1.0 : 0.55;
+            }
+            if !root.item.has-bitmap : Rectangle {
+                width: 100%;
+                height: 100%;
+                background: #f5f5f5;
+                Image {
+                    source: @image-url("../../../../../assets/icons/document_pdf_20_regular.svg");
+                    width: 22px;
+                    height: 22px;
+                    x: (parent.width - self.width) / 2;
+                    y: (parent.height - self.height) / 2;
+                    colorize: #8a929a;
+                    image-fit: contain;
+                }
+            }
+
+            // Selection checkmark pill in top-right
+            if root.item.is-selected : Rectangle {
+                x: parent.width - self.width - 4px;
+                y: 4px;
+                width: 16px;
+                height: 16px;
+                border-radius: 8px;
+                background: root.active-accent;
+                Text {
+                    text: root.destructive ? "×" : "✓";
+                    color: root.destructive ? (ThemeTokens.dark ? ThemeTokens.window : #ffffff) : ThemeTokens.accent-content;
+                    font-size: 10px;
+                    font-weight: 700;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+            }
+        }
+
+        Text {
+            text: root.item.page-number;
+            color: root.item.is-selected ? root.active-accent : ThemeTokens.text;
+            font-size: 11px;
+            font-weight: root.item.is-selected ? 700 : 500;
+            horizontal-alignment: center;
+            overflow: elide;
+        }
+    }
+}
+
+export component PageSelectionGrid inherits Rectangle {
+    in property <[ThumbnailItem]> items: [];
+    in property <string> empty-hint: "";
+    in property <bool> interactive: true;
+    in property <bool> destructive: false;
+    in property <length> card-width: 96px;
+    in property <length> card-height: 126px;
+    in-out property <length> scroll-y: 0px;
+    in-out property <length> viewport-height: 240px;
+    in-out property <int> grid-cols: 4;
+    callback page-clicked(int, bool, bool);
+    callback visible-range-changed(int, int);
+
+    border-radius: ThemeTokens.control-radius;
+    background: ThemeTokens.layer;
+    border-width: 1px;
+    border-color: ThemeTokens.stroke;
+    clip: true;
+
+    property <int> outer-item-count: root.items.length;
+    changed outer-item-count => {
+        if (self.outer-item-count == 0) {
+            root.visible-range-changed(0, 0);
+        }
+    }
+
+    if root.items.length == 0 : Text {
+        text: root.empty-hint;
+        color: ThemeTokens.text-muted;
+        font-size: 12px;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        wrap: word-wrap;
+        width: parent.width - 32px;
+    }
+
+    if root.items.length > 0 : grid-scroll := ScrollView {
+        width: 100%;
+        height: 100%;
+        horizontal-scrollbar-policy: ScrollBarPolicy.always-off;
+        content-y <=> root.scroll-y;
+
+        property <length> gap: 8px;
+        property <length> pad: 8px;
+        property <length> inner-w: Math.max(self.width - 24px, root.card-width);
+        property <int> cols: Math.max(1, Math.floor((self.inner-w + self.gap) / (root.card-width + self.gap)));
+        property <int> rows: Math.max(1, Math.ceil(root.items.length / self.cols));
+        property <int> item-count: root.items.length;
+
+        function report-visible() {
+            let view-h = Math.max(self.height, 120px);
+            let sy = Math.max(0px, -self.content-y);
+            let stride = root.card-height + self.gap;
+            let first-row = Math.max(0, Math.floor((sy - self.pad) / stride));
+            let last-row = Math.max(first-row, Math.floor((sy + view-h - self.pad) / stride));
+            let first-idx = root.items.length > 0 ? Math.min(root.items.length - 1, first-row * self.cols) : 0;
+            let vis-count = root.items.length > 0 ? Math.min(root.items.length - first-idx, (last-row - first-row + 1) * self.cols) : 0;
+            root.viewport-height = view-h;
+            root.grid-cols = self.cols;
+            root.visible-range-changed(first-idx, vis-count);
+        }
+
+        init => { self.report-visible(); }
+        changed content-y => { self.report-visible(); }
+        changed height => { self.report-visible(); }
+        changed cols => { self.report-visible(); }
+        changed item-count => { self.report-visible(); }
+        scrolled => { self.report-visible(); }
+
+        Rectangle {
+            width: grid-scroll.inner-w + grid-scroll.pad * 2;
+            height: grid-scroll.pad * 2 + grid-scroll.rows * root.card-height + Math.max(0, grid-scroll.rows - 1) * grid-scroll.gap;
+
+            for page-item[pidx] in root.items : PageSelectionCard {
+                property <int> grid-col: Math.mod(pidx, grid-scroll.cols);
+                property <int> grid-row: Math.floor(pidx / grid-scroll.cols);
+                x: grid-scroll.pad + self.grid-col * (root.card-width + grid-scroll.gap);
+                y: grid-scroll.pad + self.grid-row * (root.card-height + grid-scroll.gap);
+                width: root.card-width;
+                height: root.card-height;
+                item: page-item;
+                interactive: root.interactive;
+                destructive: root.destructive;
+                clicked(ctrl, shift) => { root.page-clicked(pidx, ctrl, shift); }
+            }
+        }
+    }
+}
+
+export component PageRangeBar inherits HorizontalLayout {
+    in-out property <string> range-text: "";
+    in property <string> placeholder-text: "";
+    in property <string> btn-select-all: "Select All";
+    in property <string> btn-clear: "Clear";
+    in property <bool> enabled: true;
+    callback select-all();
+    callback clear();
+
+    spacing: 8px;
+    height: 32px;
+
+    LineEdit {
+        text <=> root.range-text;
+        placeholder-text: root.placeholder-text;
+        enabled: root.enabled;
+        min-width: 80px;
+        horizontal-stretch: 1;
+        height: 32px;
+        key-pressed(event) => {
+            if (event.modifiers.control && (event.text == "V" || event.text == "\u{0016}")) {
+                self.paste();
+                return accept;
+            }
+            return reject;
+        }
+    }
+    TextButton {
+        text: root.btn-select-all;
+        compact: true;
+        enabled: root.enabled;
+        clicked => { root.select-all(); }
+    }
+    TextButton {
+        text: root.btn-clear;
+        compact: true;
+        enabled: root.enabled;
+        clicked => { root.clear(); }
+    }
+}
+
+export component CropDragHandle inherits Rectangle {
+    in property <MouseCursor> cursor: default;
+    in property <length> knob-width: 8px;
+    in property <length> knob-height: 8px;
+    in property <length> knob-radius: 2px;
+    in property <bool> enabled: true;
+    out property <bool> interacting: handle-touch.pressed || handle-touch.has-hover;
+    callback drag-started();
+    callback drag-moved(length, length);
+
+    property <length> start-abs-x: 0px;
+    property <length> start-abs-y: 0px;
+
+    width: Math.max(self.knob-width + 10px, 18px);
+    height: Math.max(self.knob-height + 10px, 18px);
+    background: transparent;
+
+    handle-touch := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: root.enabled ? root.cursor : default;
+        pointer-event(event) => {
+            if (event.kind == PointerEventKind.down && event.button == PointerEventButton.left) {
+                root.start-abs-x = self.absolute-position.x + self.mouse-x;
+                root.start-abs-y = self.absolute-position.y + self.mouse-y;
+                root.drag-started();
+            } else if (event.kind == PointerEventKind.move && self.pressed) {
+                root.drag-moved(
+                    (self.absolute-position.x + self.mouse-x) - root.start-abs-x,
+                    (self.absolute-position.y + self.mouse-y) - root.start-abs-y
+                );
+            }
+        }
+    }
+
+    Rectangle {
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        width: root.knob-width;
+        height: root.knob-height;
+        border-radius: root.knob-radius;
+        background: root.interacting ? ThemeTokens.accent : ThemeTokens.layer-elevated;
+        border-width: 1.5px;
+        border-color: root.interacting ? ThemeTokens.accent-content : ThemeTokens.accent;
+        drop-shadow-blur: 2px;
+        drop-shadow-color: ThemeTokens.overlay-shadow;
+        animate background { duration: ThemeTokens.motion-fast; }
+    }
+}
