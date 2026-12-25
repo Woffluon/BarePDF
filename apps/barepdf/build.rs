@@ -20,7 +20,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         println!("cargo:rerun-if-changed={}", ico_path.display());
 
-        let mut res = winres::WindowsResource::new();
+        let mut res = winresource::WindowsResource::new();
         let ico_path = ico_path
             .to_str()
             .ok_or_else(|| std::io::Error::other("Icon path is not UTF-8"))?;

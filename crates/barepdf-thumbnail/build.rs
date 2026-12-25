@@ -32,7 +32,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             println!("cargo:rustc-cdylib-link-arg=/DEF:{def_path_str}");
         }
 
-        let mut res = winres::WindowsResource::new();
+        let mut res = winresource::WindowsResource::new();
         res.set("OriginalFilename", "BarePDF.Thumbnail.dll");
         res.set("InternalName", "barepdf_thumbnail");
         res.compile()?;

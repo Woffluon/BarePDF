@@ -10,7 +10,7 @@ publish = false
 description = "Internationalization engine and translation resources for BarePDF"
 
 [dependencies]
-barepdf-core = { path = "../barepdf-core" }
+barepdf-core.workspace = true
 
 [lints]
 workspace = true

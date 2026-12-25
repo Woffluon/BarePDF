@@ -10,12 +10,12 @@ publish = false
 description = "BarePDF: Local, memory-bounded PDF reader and editor built with Rust, Slint, and PDFium"
 
 [dependencies]
-barepdf-core = { path = "../../crates/barepdf-core" }
-barepdf-pdf = { path = "../../crates/barepdf-pdf" }
-barepdf-render = { path = "../../crates/barepdf-render" }
-barepdf-platform = { path = "../../crates/barepdf-platform" }
-barepdf-i18n = { path = "../../crates/barepdf-i18n" }
-barepdf-ui = { path = "../../crates/barepdf-ui" }
+barepdf-core.workspace = true
+barepdf-pdf.workspace = true
+barepdf-render.workspace = true
+barepdf-platform.workspace = true
+barepdf-i18n.workspace = true
+barepdf-ui.workspace = true
 crossbeam-channel.workspace = true
 slint = { workspace = true, features = ["raw-window-handle-06"] }
 lru.workspace = true
@@ -35,16 +35,16 @@ i-slint-backend-winit.workspace = true
 winit.workspace = true
 
 [target.'cfg(windows)'.build-dependencies]
-winres.workspace = true
+winresource.workspace = true
 
 [target.'cfg(windows)'.dependencies]
-barepdf-platform-windows = { path = "../../crates/barepdf-platform-windows" }
+barepdf-platform-windows.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
-barepdf-platform-linux = { path = "../../crates/barepdf-platform-linux" }
+barepdf-platform-linux.workspace = true
 
 [dev-dependencies]
-barepdf-core = { path = "../../crates/barepdf-core", features = ["test-util"] }
+barepdf-core = { workspace = true, features = ["test-util"] }
 
 [package.metadata.deb]
 name = "barepdf"

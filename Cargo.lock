@@ -467,7 +467,7 @@ dependencies = [
 
 [[package]]
 name = "barepdf"
-version = "1.33.24"
+version = "1.33.25"
 dependencies = [
  "barepdf-core",
  "barepdf-i18n",
@@ -494,12 +494,12 @@ dependencies = [
  "ureq",
  "uuid",
  "winit",
- "winres",
+ "winresource",
 ]
 
 [[package]]
 name = "barepdf-core"
-version = "1.33.24"
+version = "1.33.25"
 dependencies = [
  "serde",
  "serde_json",
@@ -510,14 +510,14 @@ dependencies = [
 
 [[package]]
 name = "barepdf-i18n"
-version = "1.33.24"
+version = "1.33.25"
 dependencies = [
  "barepdf-core",
 ]
 
 [[package]]
 name = "barepdf-pdf"
-version = "1.33.24"
+version = "1.33.25"
 dependencies = [
  "barepdf-core",
  "criterion",
@@ -531,7 +531,7 @@ dependencies = [
 
 [[package]]
 name = "barepdf-platform"
-version = "1.33.24"
+version = "1.33.25"
 dependencies = [
  "barepdf-core",
  "thiserror 2.0.21",
@@ -539,7 +539,7 @@ dependencies = [
 
 [[package]]
 name = "barepdf-platform-linux"
-version = "1.33.24"
+version = "1.33.25"
 dependencies = [
  "arboard",
  "barepdf-core",
@@ -553,7 +553,7 @@ dependencies = [
 
 [[package]]
 name = "barepdf-platform-windows"
-version = "1.33.24"
+version = "1.33.25"
 dependencies = [
  "arboard",
  "barepdf-core",
@@ -568,7 +568,7 @@ dependencies = [
 
 [[package]]
 name = "barepdf-render"
-version = "1.33.24"
+version = "1.33.25"
 dependencies = [
  "barepdf-core",
  "barepdf-pdf",
@@ -581,18 +581,18 @@ dependencies = [
 
 [[package]]
 name = "barepdf-thumbnail"
-version = "1.33.24"
+version = "1.33.25"
 dependencies = [
  "pdfium-render",
  "tempfile",
  "windows",
  "windows-core",
- "winres",
+ "winresource",
 ]
 
 [[package]]
 name = "barepdf-ui"
-version = "1.33.24"
+version = "1.33.25"
 dependencies = [
  "slint",
  "slint-build",
@@ -4553,7 +4553,7 @@ dependencies = [
  "regex",
  "serde_json",
  "tar",
- "toml 1.1.4+spec-1.1.0",
+ "toml",
 ]
 
 [[package]]
@@ -5114,15 +5114,6 @@ name = "tinyvec_macros"
 version = "0.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1f3ccbac311fea05f86f61904b462b55fb3df8837a366dfc601a0161d0532f20"
-
-[[package]]
-name = "toml"
-version = "0.5.11"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f4f7f0dd8d50a853a531c426359045b1998f04219d88799810762cd4ad314234"
-dependencies = [
- "serde",
-]
 
 [[package]]
 name = "toml"
@@ -6162,12 +6153,12 @@ dependencies = [
 ]
 
 [[package]]
-name = "winres"
-version = "0.1.12"
+name = "winresource"
+version = "0.1.34"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b68db261ef59e9e52806f688020631e987592bd83619edccda9c47d42cde4f6c"
+checksum = "a2bc6d36480b829272a5bdabf08e6dca8004761c1da7e35efef800540c66221b"
 dependencies = [
- "toml 0.5.11",
+ "version_check",
 ]
 
 [[package]]

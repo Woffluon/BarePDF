@@ -10,8 +10,8 @@ publish = false
 description = "Windows OS implementation of file dialogs, clipboard, and printing for BarePDF"
 
 [dependencies]
-barepdf-core = { path = "../barepdf-core" }
-barepdf-platform = { path = "../barepdf-platform" }
+barepdf-core.workspace = true
+barepdf-platform.workspace = true
 raw-window-handle.workspace = true
 rfd.workspace = true
 arboard.workspace = true

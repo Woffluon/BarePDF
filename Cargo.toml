@@ -14,7 +14,7 @@ members = [
 resolver = "2"
 
 [workspace.package]
-version = "1.33.24"
+version = "1.33.25"
 edition = "2021"
 rust-version = "1.100"
 authors = ["BarePDF Contributors"]
@@ -22,6 +22,14 @@ license = "MIT"
 repository = "https://github.com/Woffluon/BarePDF"
 
 [workspace.dependencies]
+barepdf-core = { path = "crates/barepdf-core" }
+barepdf-pdf = { path = "crates/barepdf-pdf" }
+barepdf-render = { path = "crates/barepdf-render" }
+barepdf-platform = { path = "crates/barepdf-platform" }
+barepdf-platform-windows = { path = "crates/barepdf-platform-windows" }
+barepdf-platform-linux = { path = "crates/barepdf-platform-linux" }
+barepdf-i18n = { path = "crates/barepdf-i18n" }
+barepdf-ui = { path = "crates/barepdf-ui" }
 arboard = { version = "3.4", default-features = false }
 criterion = { version = "0.5", default-features = false }
 crossbeam-channel = "0.5"
@@ -48,7 +56,7 @@ windows = { version = "0.62" }
 windows-core = "0.62"
 windows-sys = { version = "0.61" }
 winit = { version = "0.30", default-features = false }
-winres = "0.1"
+winresource = { version = "0.1.34", default-features = false }
 zeroize = { version = "1.8", default-features = false, features = ["alloc", "derive"] }
 
 [workspace.lints.rust]

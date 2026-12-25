@@ -10,8 +10,8 @@ publish = false
 description = "Linux platform implementation for BarePDF"
 
 [dependencies]
-barepdf-core = { path = "../barepdf-core" }
-barepdf-platform = { path = "../barepdf-platform" }
+barepdf-core.workspace = true
+barepdf-platform.workspace = true
 arboard = { workspace = true }
 rfd = { workspace = true }
 tempfile = { workspace = true }

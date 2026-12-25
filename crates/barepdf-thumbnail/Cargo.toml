@@ -13,7 +13,7 @@ description = "Windows Explorer PDF Thumbnail Handler for BarePDF"
 crate-type = ["cdylib", "rlib"]
 name = "barepdf_thumbnail"
 
-[dependencies]
+[target.'cfg(windows)'.dependencies]
 pdfium-render.workspace = true
 windows-core.workspace = true
 windows = { workspace = true, features = [
@@ -28,7 +28,7 @@ windows = { workspace = true, features = [
 ] }
 
 [target.'cfg(windows)'.build-dependencies]
-winres.workspace = true
+winresource.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
