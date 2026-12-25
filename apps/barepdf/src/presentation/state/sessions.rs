@@ -366,8 +366,8 @@ pub(crate) struct DrawingSession {
     pub(crate) annotation_history: HashMap<DocumentId, barepdf_core::AnnotationHistory>,
     pub(crate) committed_overlay_cache: Option<CommittedOverlayCache>,
     pub(crate) page_overlay_cache: PageOverlayCache,
-    pub(crate) sign_pad_strokes: Vec<Vec<(f32, f32)>>,
-    pub(crate) sign_pad_active_stroke: Option<Vec<(f32, f32)>>,
+    pub(crate) sign_pad_strokes: Vec<Vec<barepdf_core::NormalizedPoint>>,
+    pub(crate) sign_pad_active_stroke: Option<Vec<barepdf_core::NormalizedPoint>>,
     pub(crate) sign_uploaded_image: Option<(u32, u32, Vec<u8>)>,
     pub(crate) sign_pen_thickness: f32,
 }

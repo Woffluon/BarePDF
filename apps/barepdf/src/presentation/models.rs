@@ -703,8 +703,8 @@ pub(crate) fn render_page_annotation_overlay(
 }
 
 pub(crate) fn render_signature_pad_preview(
-    strokes: &[Vec<(f32, f32)>],
-    active: Option<&Vec<(f32, f32)>>,
+    strokes: &[Vec<barepdf_core::NormalizedPoint>],
+    active: Option<&Vec<barepdf_core::NormalizedPoint>>,
     uploaded: Option<&(u32, u32, Vec<u8>)>,
     stroke_width: f32,
 ) -> Image {
@@ -834,7 +834,7 @@ fn draw_normalized_polyline_in_box(
     canvas_w: u32,
     canvas_h: u32,
     rect: (i32, i32, i32, i32),
-    points: &[(f32, f32)],
+    points: &[barepdf_core::NormalizedPoint],
     color: (u8, u8, u8, u8),
     radius: f32,
 ) {
@@ -843,16 +843,16 @@ fn draw_normalized_polyline_in_box(
         return;
     }
     if points.len() == 1 {
-        let x = bx as f32 + points[0].0 * bw as f32;
-        let y = by as f32 + points[0].1 * bh as f32;
+        let x = bx as f32 + points[0].x * bw as f32;
+        let y = by as f32 + points[0].y * bh as f32;
         draw_capsule_segment_aa(bytes, canvas_w, canvas_h, (x, y), (x, y), radius, color);
         return;
     }
     for pair in points.windows(2) {
-        let x0 = bx as f32 + pair[0].0 * bw as f32;
-        let y0 = by as f32 + pair[0].1 * bh as f32;
-        let x1 = bx as f32 + pair[1].0 * bw as f32;
-        let y1 = by as f32 + pair[1].1 * bh as f32;
+        let x0 = bx as f32 + pair[0].x * bw as f32;
+        let y0 = by as f32 + pair[0].y * bh as f32;
+        let x1 = bx as f32 + pair[1].x * bw as f32;
+        let y1 = by as f32 + pair[1].y * bh as f32;
         draw_capsule_segment_aa(bytes, canvas_w, canvas_h, (x0, y0), (x1, y1), radius, color);
     }
 }

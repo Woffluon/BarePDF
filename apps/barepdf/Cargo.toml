@@ -43,6 +43,9 @@ barepdf-platform-windows = { path = "../../crates/barepdf-platform-windows" }
 [target.'cfg(target_os = "linux")'.dependencies]
 barepdf-platform-linux = { path = "../../crates/barepdf-platform-linux" }
 
+[dev-dependencies]
+barepdf-core = { path = "../../crates/barepdf-core", features = ["test-util"] }
+
 [package.metadata.deb]
 name = "barepdf"
 maintainer = "BarePDF Contributors <contact@barepdf.app>"

@@ -1133,6 +1133,9 @@ fn execute_convert(
             barepdf_pdf::conversion::ConversionError::Pdf(pdf_error) => {
                 operation_error(Some(source), pdf_error)
             }
+            barepdf_pdf::conversion::ConversionError::OcrNotSupported { pages } => {
+                operation_error(Some(source), PdfError::OcrNotSupported { pages })
+            }
             barepdf_pdf::conversion::ConversionError::Cancelled => ToolFailure::Cancelled,
             other => ToolFailure::Failed(format_error_with_source(&other)),
         })
@@ -1250,8 +1253,25 @@ fn operation_error(source: Option<&Path>, error: PdfError) -> ToolFailure {
             source: source.map_or_else(PathBuf::new, Path::to_path_buf),
             wrong_password: true,
         },
+        PdfError::OcrNotSupported { pages } => {
+            ToolFailure::Failed(format_ocr_not_supported_message(&pages))
+        }
         other => ToolFailure::Failed(format_error_with_source(&other)),
     }
+}
+
+fn format_ocr_not_supported_message(pages: &[PageIndex]) -> String {
+    if pages.is_empty() {
+        return "Selected pages contain no embedded text; OCR conversion is not supported for scanned PDFs.".to_owned();
+    }
+    let page_list = pages
+        .iter()
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!(
+        "No embedded text found on page(s) {page_list}. OCR conversion is not supported for scanned PDFs."
+    )
 }
 
 fn check_cancel(request: &ToolRequest) -> Result<(), ToolFailure> {
@@ -1364,8 +1384,8 @@ fn move_staging_to_unique_dir(
 #[allow(deprecated)]
 mod tests {
     use super::{
-        persist_file, ExecutionResult, SecretPassword, ToolEvent, ToolJobKey, ToolOperation,
-        ToolTask, ToolWorker, ToolWorkerError,
+        operation_error, persist_file, ExecutionResult, PageIndex, PdfError, SecretPassword,
+        ToolEvent, ToolFailure, ToolJobKey, ToolOperation, ToolTask, ToolWorker, ToolWorkerError,
     };
     use std::fs;
     use std::path::PathBuf;
@@ -2012,6 +2032,22 @@ mod tests {
             .expect("terminal event must arrive without dropping");
         assert!(matches!(terminal, ToolEvent::Completed { key: k, .. } if k == key));
         assert_eq!(worker.progress_receiver.len(), super::EVENT_CAPACITY - 1);
+    }
+
+    #[test]
+    fn operation_error_formats_ocr_not_supported_with_page_numbers() {
+        let err = PdfError::OcrNotSupported {
+            pages: vec![
+                PageIndex::zero(),
+                PageIndex::try_from_raw(2).expect("valid page index"),
+            ],
+        };
+        let failure = operation_error(None, err);
+        assert!(matches!(
+            failure,
+            ToolFailure::Failed(message)
+                if message.contains("1, 3") && message.contains("OCR")
+        ));
     }
 
     #[test]

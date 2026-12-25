@@ -111,9 +111,28 @@ struct InstallerManifest {
     size: u64,
 }
 
+pub(crate) fn check_not_rollback(
+    candidate_version: &str,
+    last_seen_version: Option<&str>,
+) -> Result<Version, UpdateFailure> {
+    let candidate = Version::parse(candidate_version).map_err(|source| UpdateFailure::Version {
+        operation: "Invalid release version",
+        source,
+    })?;
+    if let Some(last_seen_raw) = last_seen_version {
+        if let Ok(last_seen) = Version::parse(last_seen_raw) {
+            if candidate < last_seen {
+                return Err(UpdateFailure::Rejected("Update version rollback detected"));
+            }
+        }
+    }
+    Ok(candidate)
+}
+
 pub(super) fn check_for_update(
     agent: &Agent,
     cancelled: &AtomicBool,
+    last_seen_version: Option<&str>,
 ) -> Result<Option<VerifiedUpdate>, UpdateFailure> {
     let (mut response, _manifest_url, manifest_tag) = get_with_redirects_with_tag(
         agent,
@@ -180,6 +199,7 @@ pub(super) fn check_for_update(
                 "Update metadata release tag does not match manifest version",
             ));
         }
+        check_not_rollback(verified.version(), last_seen_version)?;
     }
     Ok(update)
 }
@@ -890,5 +910,21 @@ mod tests {
             validate_manifest_signature_tags(Some("v1.2.3"), Some("v1.2.3")).ok(),
             Some("v1.2.3")
         );
+    }
+
+    #[test]
+    fn check_not_rollback_rejects_downgrade_and_allows_equal_or_newer() {
+        assert!(check_not_rollback("2.0.0", None).is_ok());
+        assert!(check_not_rollback("2.0.0", Some("2.0.0")).is_ok());
+        assert!(check_not_rollback("2.1.0", Some("2.0.0")).is_ok());
+        assert!(check_not_rollback("2.0.0", Some("not-a-semver")).is_ok());
+        assert!(matches!(
+            check_not_rollback("1.9.9", Some("2.0.0")),
+            Err(UpdateFailure::Rejected("Update version rollback detected"))
+        ));
+        assert!(matches!(
+            check_not_rollback("invalid", Some("2.0.0")),
+            Err(UpdateFailure::Version { .. })
+        ));
     }
 }

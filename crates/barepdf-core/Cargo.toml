@@ -9,6 +9,9 @@ repository.workspace = true
 publish = false
 description = "Core domain types, layout algorithms, commands, and preferences for BarePDF"
 
+[features]
+test-util = []
+
 [dependencies]
 serde.workspace = true
 serde_json.workspace = true

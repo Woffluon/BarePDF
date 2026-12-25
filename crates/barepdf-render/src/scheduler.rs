@@ -406,7 +406,7 @@ mod tests {
 
         fn render_page(
             &self,
-            _page_index: PageIndex,
+            page_index: PageIndex,
             _target_width: u32,
             _target_height: u32,
             _rotation: Rotation,
@@ -418,7 +418,7 @@ mod tests {
                 let _ = release.recv_timeout(Duration::from_secs(5));
             }
             RawBitmap::new(1, 1, vec![0; 4]).map_err(|_| PdfError::RenderingFailed {
-                page_index: 0,
+                page_index,
                 reason: "mock bitmap layout is invalid".into(),
             })
         }
@@ -1007,7 +1007,7 @@ mod tests {
         }
         fn render_page(
             &self,
-            _page_index: PageIndex,
+            page_index: PageIndex,
             _target_width: u32,
             _target_height: u32,
             _rotation: Rotation,
@@ -1017,7 +1017,7 @@ mod tests {
                 let _ = self.render_release.recv_timeout(Duration::from_secs(5));
             }
             RawBitmap::new(1, 1, vec![0; 4]).map_err(|_| PdfError::RenderingFailed {
-                page_index: 0,
+                page_index,
                 reason: "mock bitmap layout is invalid".into(),
             })
         }

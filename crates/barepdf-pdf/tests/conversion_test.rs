@@ -467,9 +467,9 @@ fn conversion_error_maps_losslessly_to_pdf_error_and_preserves_source_chain() {
     ));
     assert!(matches!(
         PdfError::from(ConversionError::OcrNotSupported {
-            pages: vec![idx(0)]
+            pages: vec![idx(0), idx(3)]
         }),
-        PdfError::UnsupportedCapability { capability: "ocr" }
+        PdfError::OcrNotSupported { ref pages } if pages == &[idx(0), idx(3)]
     ));
     assert!(matches!(
         PdfError::from(ConversionError::ImageEncoderUnavailable),

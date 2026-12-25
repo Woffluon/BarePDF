@@ -1,3 +1,4 @@
+use crate::PageIndex;
 use std::sync::Arc;
 use thiserror::Error;
 
@@ -46,10 +47,16 @@ pub enum PdfError {
     },
 
     #[error("Failed to render page {page_index}: {reason}")]
-    RenderingFailed { page_index: u32, reason: String },
+    RenderingFailed {
+        page_index: PageIndex,
+        reason: String,
+    },
 
     #[error("Text extraction failed for page {page_index}: {reason}")]
-    TextExtractionFailed { page_index: u32, reason: String },
+    TextExtractionFailed {
+        page_index: PageIndex,
+        reason: String,
+    },
 
     #[error("Operation cancelled due to memory budget ceiling ({0} bytes)")]
     OutOfMemoryBudget(usize),
@@ -68,6 +75,9 @@ pub enum PdfError {
 
     #[error("PDF backend does not support capability '{capability}'")]
     UnsupportedCapability { capability: &'static str },
+
+    #[error("Selected pages contain no embedded text; OCR conversion is not supported")]
+    OcrNotSupported { pages: Vec<PageIndex> },
 
     #[error("Operation cancelled")]
     Cancelled,
@@ -91,5 +101,18 @@ mod tests {
     #[test]
     fn cancelled_displays_expected_message() {
         assert_eq!(PdfError::Cancelled.to_string(), "Operation cancelled");
+    }
+
+    #[test]
+    fn ocr_not_supported_preserves_pages_and_displays_message() {
+        let pages = vec![
+            crate::PageIndex::zero(),
+            crate::PageIndex::try_from_raw(2).expect("valid page index"),
+        ];
+        let err = PdfError::OcrNotSupported {
+            pages: pages.clone(),
+        };
+        assert!(err.to_string().contains("OCR"));
+        assert!(matches!(err, PdfError::OcrNotSupported { pages: ref p } if p == &pages));
     }
 }

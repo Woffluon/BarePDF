@@ -654,10 +654,37 @@ pub struct HighlightQuad {
     pub h_norm: f32,
 }
 
+/// Normalized 2D coordinate within `[0.0, 1.0]`.
+#[derive(Copy, Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct NormalizedPoint {
+    pub x: f32,
+    pub y: f32,
+}
+
+impl NormalizedPoint {
+    #[must_use]
+    pub const fn new(x: f32, y: f32) -> Self {
+        Self { x, y }
+    }
+
+    #[must_use]
+    pub fn clamped(x: f32, y: f32) -> Self {
+        Self {
+            x: x.clamp(0.0, 1.0),
+            y: y.clamp(0.0, 1.0),
+        }
+    }
+
+    #[must_use]
+    pub const fn as_tuple(self) -> (f32, f32) {
+        (self.x, self.y)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum SignaturePayload {
     /// Normalized points in `[0.0, 1.0]` within the signature stamp box.
-    Drawn(Vec<Vec<(f32, f32)>>),
+    Drawn(Vec<Vec<NormalizedPoint>>),
     /// Raw RGBA pixels + dimensions.
     Image {
         width: u32,
@@ -1801,6 +1828,14 @@ mod tests {
     }
 
     #[test]
+    fn normalized_point_clamps_and_converts_to_tuple() {
+        let p = NormalizedPoint::new(0.25, 0.75);
+        assert_eq!(p.as_tuple(), (0.25, 0.75));
+        let clamped = NormalizedPoint::clamped(-0.5, 1.5);
+        assert_eq!(clamped, NormalizedPoint::new(0.0, 1.0));
+    }
+
+    #[test]
     fn signature_stamp_stroke_width_serialization_and_default() {
         let json_without_stroke = r#"{
             "page": 0,
@@ -1808,7 +1843,7 @@ mod tests {
             "y_norm": 0.2,
             "w_norm": 0.3,
             "h_norm": 0.4,
-            "payload": { "Drawn": [[[0.0, 0.0], [1.0, 1.0]]] }
+            "payload": { "Drawn": [[{"x": 0.0, "y": 0.0}, {"x": 1.0, "y": 1.0}]] }
         }"#;
         let stamp: SignatureStamp =
             serde_json::from_str(json_without_stroke).expect("deserialization succeeds");
@@ -1820,7 +1855,10 @@ mod tests {
             y_norm: 0.2,
             w_norm: 0.3,
             h_norm: 0.4,
-            payload: SignaturePayload::Drawn(vec![vec![(0.0, 0.0), (1.0, 1.0)]]),
+            payload: SignaturePayload::Drawn(vec![vec![
+                NormalizedPoint::new(0.0, 0.0),
+                NormalizedPoint::new(1.0, 1.0),
+            ]]),
             stroke_width: 5.5,
         };
         let serialized = serde_json::to_string(&stamp_custom).expect("serialization succeeds");

@@ -1031,7 +1031,8 @@ fn connect_signature_pad_pointer_callbacks(window: &AppWindow, state: &Rc<RefCel
         };
         let mut app = state_sign_down.borrow_mut();
         app.drawing.sign_uploaded_image = None;
-        app.drawing.sign_pad_active_stroke = Some(vec![(nx.clamp(0.0, 1.0), ny.clamp(0.0, 1.0))]);
+        app.drawing.sign_pad_active_stroke =
+            Some(vec![barepdf_core::NormalizedPoint::clamped(nx, ny)]);
         let preview = render_signature_pad_preview(
             &app.drawing.sign_pad_strokes,
             app.drawing.sign_pad_active_stroke.as_ref(),
@@ -1051,7 +1052,7 @@ fn connect_signature_pad_pointer_callbacks(window: &AppWindow, state: &Rc<RefCel
         let mut app = state_sign_move.borrow_mut();
         if let Some(stroke) = app.drawing.sign_pad_active_stroke.as_mut() {
             if stroke.len() < 2048 {
-                stroke.push((nx.clamp(0.0, 1.0), ny.clamp(0.0, 1.0)));
+                stroke.push(barepdf_core::NormalizedPoint::clamped(nx, ny));
                 let preview = render_signature_pad_preview(
                     &app.drawing.sign_pad_strokes,
                     app.drawing.sign_pad_active_stroke.as_ref(),

@@ -74,7 +74,7 @@ impl PdfDocument for FakeAnnotationDocument {
         let page_count = self.page_count()?.get();
         if page.get() >= page_count {
             return Err(PdfError::RenderingFailed {
-                page_index: page.get(),
+                page_index: page,
                 reason: "Page index out of bounds".into(),
             });
         }
@@ -175,7 +175,7 @@ fn test_fake_document_annotations_reading() {
 }
 
 fn create_annotated_pdf_fixture(path: &Path) {
-    let _lock = barepdf_pdf::pdfium_ffi_lock();
+    let _lock = barepdf_pdf::pdfium_ffi_lock().expect("acquire pdfium ffi lock");
     let _engine = PdfiumEngine::new().expect("PDFium engine initializes");
     let pdfium = Pdfium::default();
     let mut doc = pdfium.create_new_pdf().expect("create new pdf");
@@ -392,7 +392,7 @@ fn test_pdfium_engine_reads_annotations_with_zero_loss_guarantee() {
 }
 
 fn create_blank_pdf(path: &Path, page_count: usize) {
-    let _lock = barepdf_pdf::pdfium_ffi_lock();
+    let _lock = barepdf_pdf::pdfium_ffi_lock().expect("acquire pdfium ffi lock");
     let _engine = PdfiumEngine::new().expect("PDFium engine initializes");
     let pdfium = Pdfium::default();
     let mut doc = pdfium.create_new_pdf().expect("create new pdf");
@@ -437,7 +437,11 @@ fn sample_document_annotations(p0: PageIndex) -> DocumentAnnotations {
         y_norm: 0.7,
         w_norm: 0.25,
         h_norm: 0.1,
-        payload: SignaturePayload::Drawn(vec![vec![(0.0, 0.2), (0.5, 0.8), (1.0, 0.2)]]),
+        payload: SignaturePayload::Drawn(vec![vec![
+            barepdf_core::NormalizedPoint::new(0.0, 0.2),
+            barepdf_core::NormalizedPoint::new(0.5, 0.8),
+            barepdf_core::NormalizedPoint::new(1.0, 0.2),
+        ]]),
         stroke_width: 2.0,
     });
     annotations

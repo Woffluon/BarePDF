@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
-pub(crate) use manifest::VerifiedUpdate;
+pub(crate) use manifest::{check_not_rollback, VerifiedUpdate};
 
 pub const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const AUTO_CHECK_INTERVAL_SECONDS: u64 = 24 * 60 * 60;
@@ -67,7 +67,10 @@ impl UpdateFailure {
 
 #[derive(Debug)]
 pub(crate) enum UpdateCommand {
-    Check(Arc<AtomicBool>),
+    Check {
+        cancelled: Arc<AtomicBool>,
+        last_seen_version: Option<String>,
+    },
     Download(VerifiedUpdate),
     Install {
         path: PathBuf,
@@ -365,9 +368,18 @@ fn run_worker(
             break;
         }
         let event = execute_command_catching_panic(|| match command {
-            UpdateCommand::Check(check_cancelled) => {
+            UpdateCommand::Check {
+                cancelled: check_cancelled,
+                last_seen_version,
+            } => {
                 match check_with_retry(
-                    || manifest::check_for_update(&agent, &check_cancelled),
+                    || {
+                        manifest::check_for_update(
+                            &agent,
+                            &check_cancelled,
+                            last_seen_version.as_deref(),
+                        )
+                    },
                     &check_cancelled,
                     cancelled,
                     shutdown_rx,
@@ -568,7 +580,10 @@ mod tests {
         let cancelled = Arc::new(AtomicBool::new(false));
         let check_cancelled = Arc::new(AtomicBool::new(true));
         assert!(command_sender
-            .send(UpdateCommand::Check(check_cancelled))
+            .send(UpdateCommand::Check {
+                cancelled: check_cancelled,
+                last_seen_version: None,
+            })
             .is_ok());
         assert!(command_sender.send(UpdateCommand::Shutdown).is_ok());
 
@@ -687,7 +702,10 @@ mod tests {
             shutdown_timed_out: false,
         };
         assert!(command_sender
-            .send(UpdateCommand::Check(Arc::new(AtomicBool::new(true))))
+            .send(UpdateCommand::Check {
+                cancelled: Arc::new(AtomicBool::new(true)),
+                last_seen_version: None,
+            })
             .is_ok());
         std::thread::sleep(Duration::from_millis(10));
 

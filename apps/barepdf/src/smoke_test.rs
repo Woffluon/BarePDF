@@ -61,7 +61,7 @@ fn run_with_backend(backend: &dyn PdfBackend) -> Result<(), AppError> {
     )?;
     if bitmap.width() == 0 || bitmap.height() == 0 || bitmap.pixels().is_empty() {
         return Err(PdfError::RenderingFailed {
-            page_index: 0,
+            page_index: PageIndex::zero(),
             reason: "smoke test rendered an empty bitmap".to_owned(),
         }
         .into());
@@ -126,12 +126,12 @@ mod tests {
                 .and_then(|w| usize::try_from(target_height).ok()?.checked_mul(w))
                 .and_then(|pixels| pixels.checked_mul(4))
                 .ok_or_else(|| PdfError::RenderingFailed {
-                    page_index: page_index.get(),
+                    page_index,
                     reason: "bitmap size overflow".to_owned(),
                 })?;
             RawBitmap::new(target_width, target_height, vec![0; pixel_len]).map_err(|error| {
                 PdfError::RenderingFailed {
-                    page_index: page_index.get(),
+                    page_index,
                     reason: error.to_string(),
                 }
             })

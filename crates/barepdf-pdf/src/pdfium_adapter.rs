@@ -103,12 +103,11 @@ impl PdfiumDocumentOwned {
                         "Rejected out-of-bounds render dimensions"
                     );
                     match error {
-                        PdfError::RenderingFailed { reason, .. } => PdfError::RenderingFailed {
-                            page_index: page_index.as_u32(),
-                            reason,
-                        },
+                        PdfError::RenderingFailed { reason, .. } => {
+                            PdfError::RenderingFailed { page_index, reason }
+                        }
                         other => PdfError::RenderingFailed {
-                            page_index: page_index.as_u32(),
+                            page_index,
                             reason: other.to_string(),
                         },
                     }
@@ -116,12 +115,12 @@ impl PdfiumDocumentOwned {
             )?;
         let target_width =
             i32::try_from(target_width).map_err(|err| PdfError::RenderingFailed {
-                page_index: page_index.get(),
+                page_index,
                 reason: format!("target width exceeds PDFium's supported range: {err}"),
             })?;
         let target_height =
             i32::try_from(target_height).map_err(|err| PdfError::RenderingFailed {
-                page_index: page_index.get(),
+                page_index,
                 reason: format!("target height exceeds PDFium's supported range: {err}"),
             })?;
         let p_idx = to_pdfium_index(page_index)?;
@@ -138,10 +137,10 @@ impl PdfiumDocumentOwned {
             .limit_render_image_cache_size(true);
 
         let (w, h, pixels) = {
-            let _ffi_guard = acquire_pdfium_ffi(priority);
+            let _ffi_guard = acquire_pdfium_ffi(priority)?;
             let pages = self.doc()?.pages();
             let page = pages.get(p_idx).map_err(|e| PdfError::RenderingFailed {
-                page_index: page_index.get(),
+                page_index,
                 reason: e.to_string(),
             })?;
 
@@ -153,17 +152,17 @@ impl PdfiumDocumentOwned {
                     "PDFium page render failed"
                 );
                 PdfError::RenderingFailed {
-                    page_index: page_index.get(),
+                    page_index,
                     reason: e.to_string(),
                 }
             })?;
 
             let w = u32::try_from(bitmap.width()).map_err(|err| PdfError::RenderingFailed {
-                page_index: page_index.get(),
+                page_index,
                 reason: format!("PDFium returned a negative bitmap width: {err}"),
             })?;
             let h = u32::try_from(bitmap.height()).map_err(|err| PdfError::RenderingFailed {
-                page_index: page_index.get(),
+                page_index,
                 reason: format!("PDFium returned a negative bitmap height: {err}"),
             })?;
             let pixels = bitmap.as_rgba_bytes();
@@ -171,7 +170,7 @@ impl PdfiumDocumentOwned {
         };
 
         RawBitmap::new(w, h, pixels).map_err(|error| PdfError::RenderingFailed {
-            page_index: page_index.get(),
+            page_index,
             reason: error.to_string(),
         })
     }
@@ -182,7 +181,7 @@ impl PdfiumDocumentOwned {
     ///
     /// Returns `PdfError` if serialization fails within `PDFium`.
     pub fn save_to_bytes(&self) -> Result<Vec<u8>, PdfError> {
-        let _ffi_guard = acquire_pdfium_ffi(FfiPriority::Interactive);
+        let _ffi_guard = acquire_pdfium_ffi(FfiPriority::Interactive)?;
         self.doc()?
             .save_to_bytes()
             .map_err(|error| PdfError::Backend {
@@ -199,7 +198,7 @@ impl PdfiumDocumentOwned {
         &self,
         writer: &mut W,
     ) -> Result<(), PdfError> {
-        let _ffi_guard = acquire_pdfium_ffi(FfiPriority::Interactive);
+        let _ffi_guard = acquire_pdfium_ffi(FfiPriority::Interactive)?;
         self.doc()?
             .save_to_writer(writer)
             .map_err(|error| match error {
@@ -216,8 +215,12 @@ impl PdfiumDocumentOwned {
 impl Drop for PdfiumDocumentOwned {
     fn drop(&mut self) {
         if let Some(doc) = self.doc.take() {
-            let _ffi_guard = acquire_pdfium_ffi(FfiPriority::Interactive);
-            drop(doc);
+            if let Ok(_ffi_guard) = acquire_pdfium_ffi(FfiPriority::Interactive) {
+                drop(doc);
+            } else {
+                tracing::error!("Skipping PDFium document drop because FFI gate is poisoned");
+                std::mem::forget(doc);
+            }
         }
     }
 }
@@ -229,7 +232,7 @@ impl PdfBackend for PdfiumEngine {
         password: Option<&str>,
     ) -> Result<Box<dyn CorePdfDocument>, PdfError> {
         let mut ffi_password = ZeroizingFfiPassword::new(password)?;
-        let ffi_guard = acquire_pdfium_ffi(FfiPriority::Interactive);
+        let ffi_guard = acquire_pdfium_ffi(FfiPriority::Interactive)?;
         let load_result = self.pdfium.load_pdf_from_file(
             path,
             ffi_password.as_ref().map(ZeroizingFfiPassword::expose),
@@ -249,7 +252,7 @@ impl PdfBackend for PdfiumEngine {
         password: Option<&str>,
     ) -> Result<Box<dyn CorePdfDocument>, PdfError> {
         let mut ffi_password = ZeroizingFfiPassword::new(password)?;
-        let ffi_guard = acquire_pdfium_ffi(FfiPriority::Interactive);
+        let ffi_guard = acquire_pdfium_ffi(FfiPriority::Interactive)?;
         let load_result = self.pdfium.load_pdf_from_byte_vec(
             bytes,
             ffi_password.as_ref().map(ZeroizingFfiPassword::expose),
@@ -276,16 +279,16 @@ impl CorePdfDocument for PdfiumDocumentOwned {
     }
 
     fn page_count(&self) -> Result<PageCount, PdfError> {
-        let _ffi_guard = acquire_pdfium_ffi(FfiPriority::Interactive);
+        let _ffi_guard = acquire_pdfium_ffi(FfiPriority::Interactive)?;
         validate_loaded_page_count(self.doc()?.pages().len())
     }
 
     fn page_dimensions(&self, page_index: PageIndex) -> Result<(f32, f32), PdfError> {
         let p_idx = to_pdfium_index(page_index)?;
-        let _ffi_guard = acquire_pdfium_ffi(FfiPriority::Interactive);
+        let _ffi_guard = acquire_pdfium_ffi(FfiPriority::Interactive)?;
         let pages = self.doc()?.pages();
         let page = pages.get(p_idx).map_err(|e| PdfError::RenderingFailed {
-            page_index: page_index.get(),
+            page_index,
             reason: e.to_string(),
         })?;
 
@@ -328,17 +331,17 @@ impl CorePdfDocument for PdfiumDocumentOwned {
 
     fn extract_text(&self, page_index: PageIndex) -> Result<String, PdfError> {
         let p_idx = to_pdfium_index(page_index)?;
-        let _ffi_guard = acquire_pdfium_ffi(FfiPriority::Interactive);
+        let _ffi_guard = acquire_pdfium_ffi(FfiPriority::Interactive)?;
         let pages = self.doc()?.pages();
         let page = pages
             .get(p_idx)
             .map_err(|e| PdfError::TextExtractionFailed {
-                page_index: page_index.get(),
+                page_index,
                 reason: e.to_string(),
             })?;
 
         let text_page = page.text().map_err(|e| PdfError::TextExtractionFailed {
-            page_index: page_index.get(),
+            page_index,
             reason: e.to_string(),
         })?;
 
@@ -348,17 +351,17 @@ impl CorePdfDocument for PdfiumDocumentOwned {
 
     fn extract_text_spans(&self, page_index: PageIndex) -> Result<Vec<TextSpan>, PdfError> {
         let p_idx = to_pdfium_index(page_index)?;
-        let _ffi_guard = acquire_pdfium_ffi(FfiPriority::Interactive);
+        let _ffi_guard = acquire_pdfium_ffi(FfiPriority::Interactive)?;
         let pages = self.doc()?.pages();
         let page = pages
             .get(p_idx)
             .map_err(|e| PdfError::TextExtractionFailed {
-                page_index: page_index.get(),
+                page_index,
                 reason: e.to_string(),
             })?;
 
         let text_page = page.text().map_err(|e| PdfError::TextExtractionFailed {
-            page_index: page_index.get(),
+            page_index,
             reason: e.to_string(),
         })?;
 
@@ -394,7 +397,7 @@ impl CorePdfDocument for PdfiumDocumentOwned {
     }
 
     fn get_outline(&self) -> Result<Vec<OutlineNode>, PdfError> {
-        let _ffi_guard = acquire_pdfium_ffi(FfiPriority::Interactive);
+        let _ffi_guard = acquire_pdfium_ffi(FfiPriority::Interactive)?;
         let mut nodes = Vec::new();
         let mut current = self.doc()?.bookmarks().root();
         let mut visited = 0;
@@ -407,10 +410,10 @@ impl CorePdfDocument for PdfiumDocumentOwned {
 
     fn annotations(&self, page_index: PageIndex) -> Result<Vec<AnnotationRecord>, PdfError> {
         let p_idx = to_pdfium_index(page_index)?;
-        let _ffi_guard = acquire_pdfium_ffi(FfiPriority::Interactive);
+        let _ffi_guard = acquire_pdfium_ffi(FfiPriority::Interactive)?;
         let pages = self.doc()?.pages();
         let page = pages.get(p_idx).map_err(|e| PdfError::RenderingFailed {
-            page_index: page_index.get(),
+            page_index,
             reason: e.to_string(),
         })?;
 
@@ -484,12 +487,12 @@ impl CorePdfDocument for PdfiumDocumentOwned {
     }
 
     fn write_annotations(&mut self, annotations: &DocumentAnnotations) -> Result<(), PdfError> {
-        let _ffi_guard = acquire_pdfium_ffi(FfiPriority::Interactive);
+        let _ffi_guard = acquire_pdfium_ffi(FfiPriority::Interactive)?;
         crate::operations::write_annotations_to_pdfium_doc(self.doc_mut()?, annotations)
     }
 
     fn form_fields(&self) -> Result<Vec<FormFieldRecord>, PdfError> {
-        let _ffi_guard = acquire_pdfium_ffi(FfiPriority::Interactive);
+        let _ffi_guard = acquire_pdfium_ffi(FfiPriority::Interactive)?;
         let pages = self.doc()?.pages();
         let page_count = pages.len();
         let mut records = Vec::new();
@@ -558,7 +561,7 @@ impl CorePdfDocument for PdfiumDocumentOwned {
     fn set_form_field_value(&mut self, name: &str, value: &str) -> Result<(), PdfError> {
         validate_form_field_text_bytes("name", name)?;
         validate_form_field_text_bytes("value", value)?;
-        let _ffi_guard = acquire_pdfium_ffi(FfiPriority::Interactive);
+        let _ffi_guard = acquire_pdfium_ffi(FfiPriority::Interactive)?;
         let pages = self.doc()?.pages();
         let page_count = pages.len();
         let mut matched = false;
@@ -656,17 +659,17 @@ impl PdfiumDocumentOwned {
         priority: FfiPriority,
     ) -> Result<barepdf_core::PageTextGeometry, PdfError> {
         let p_idx = to_pdfium_index(page_index)?;
-        let _ffi_guard = acquire_pdfium_ffi(priority);
+        let _ffi_guard = acquire_pdfium_ffi(priority)?;
         let pages = self.doc()?.pages();
         let page = pages
             .get(p_idx)
             .map_err(|e| PdfError::TextExtractionFailed {
-                page_index: page_index.get(),
+                page_index,
                 reason: e.to_string(),
             })?;
 
         let text_page = page.text().map_err(|e| PdfError::TextExtractionFailed {
-            page_index: page_index.get(),
+            page_index,
             reason: e.to_string(),
         })?;
 
@@ -676,7 +679,7 @@ impl PdfiumDocumentOwned {
         glyphs
             .try_reserve_exact(chars.len())
             .map_err(|err| PdfError::TextExtractionFailed {
-                page_index: page_index.get(),
+                page_index,
                 reason: format!("could not allocate page text geometry: {err}"),
             })?;
         for char_info in chars.iter() {
@@ -1002,7 +1005,7 @@ fn map_load_error(error: PdfiumError, password_supplied: bool) -> PdfError {
 fn validate_glyph_count(page_index: PageIndex, count: usize) -> Result<(), PdfError> {
     if count > MAX_TEXT_GLYPHS_PER_PAGE {
         return Err(PdfError::TextExtractionFailed {
-            page_index: page_index.get(),
+            page_index,
             reason: "page text geometry exceeds limit".into(),
         });
     }

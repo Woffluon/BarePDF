@@ -13,9 +13,11 @@ description = "PDF Backend traits and PDFium engine adapter for BarePDF"
 barepdf-core = { path = "../barepdf-core" }
 pdfium-render.workspace = true
 thiserror.workspace = true
+sha2.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]
+barepdf-core = { path = "../barepdf-core", features = ["test-util"] }
 criterion.workspace = true
 tempfile.workspace = true
 uuid.workspace = true

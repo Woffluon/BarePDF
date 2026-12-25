@@ -1,14 +1,14 @@
 use std::path::{Path, PathBuf};
 use tempfile::tempdir;
 
-use barepdf_core::{PageIndex, PdfError, Rotation};
-use barepdf_pdf::{PdfOperationInput, PdfOperations, PdfiumEngine};
+use barepdf_core::{AnnotationSaveMode, NormalizedPoint, PageIndex, PdfError, Rotation};
+use barepdf_pdf::{OperationContext, PdfOperationInput, PdfOperations, PdfiumEngine};
 use pdfium_render::prelude::*;
 
 /// Helper to create a test PDF with `count` pages, where each page `i` (0-indexed)
 /// has width `(i + 1) * 100` and height `(i + 1) * 200` points.
 fn create_test_pdf(path: &Path, count: usize) {
-    let _lock = barepdf_pdf::pdfium_ffi_lock();
+    let _lock = barepdf_pdf::pdfium_ffi_lock().expect("acquire pdfium ffi lock");
     let _engine = PdfiumEngine::new().expect("PDFium engine initializes");
     let pdfium = Pdfium::default();
     let mut doc = pdfium.create_new_pdf().expect("create new pdf");
@@ -55,7 +55,7 @@ fn decode_base64(value: &str) -> Vec<u8> {
 
 /// Helper to inspect page count, dimensions, and rotations of a saved PDF.
 fn inspect_pdf(path: &Path) -> (usize, Vec<(f32, f32)>, Vec<PdfPageRenderRotation>) {
-    let _lock = barepdf_pdf::pdfium_ffi_lock();
+    let _lock = barepdf_pdf::pdfium_ffi_lock().expect("acquire pdfium ffi lock");
     let _engine = PdfiumEngine::new().expect("PDFium engine initializes");
     let pdfium = Pdfium::default();
     let doc = pdfium.load_pdf_from_file(path, None).expect("load pdf");
@@ -89,8 +89,12 @@ fn test_merge_files_success() {
     create_test_pdf(&pdf1, 2); // pages with w=100, 200
     create_test_pdf(&pdf2, 3); // pages with w=100, 200, 300
 
-    let inputs = vec![pdf1, pdf2];
-    PdfOperations::merge_files(&inputs, &output).expect("merge succeeds");
+    let inputs = [
+        PdfOperationInput::new(&pdf1, None),
+        PdfOperationInput::new(&pdf2, None),
+    ];
+    PdfOperations::merge_files_with_context(&inputs, &output, OperationContext::default())
+        .expect("merge succeeds");
 
     let (count, dims, _) = inspect_pdf(&output);
     assert_eq!(count, 5);
@@ -113,8 +117,13 @@ fn test_merge_files_three_documents() {
     create_test_pdf(&p2, 2);
     create_test_pdf(&p3, 1);
 
-    let inputs = vec![p1, p2, p3];
-    PdfOperations::merge_files(&inputs, &output).expect("merge succeeds");
+    let inputs = [
+        PdfOperationInput::new(&p1, None),
+        PdfOperationInput::new(&p2, None),
+        PdfOperationInput::new(&p3, None),
+    ];
+    PdfOperations::merge_files_with_context(&inputs, &output, OperationContext::default())
+        .expect("merge succeeds");
 
     let (count, _, _) = inspect_pdf(&output);
     assert_eq!(count, 4);
@@ -127,7 +136,12 @@ fn test_merge_files_single_input() {
     let output = dir.path().join("merged_single.pdf");
 
     create_test_pdf(&p1, 3);
-    PdfOperations::merge_files(&[p1], &output).expect("merge single file");
+    PdfOperations::merge_files_with_context(
+        &[PdfOperationInput::new(&p1, None)],
+        &output,
+        OperationContext::default(),
+    )
+    .expect("merge single file");
 
     let (count, _, _) = inspect_pdf(&output);
     assert_eq!(count, 3);
@@ -138,8 +152,9 @@ fn test_merge_files_empty_inputs_fails() {
     let dir = tempdir().expect("tempdir");
     let output = dir.path().join("empty_merged.pdf");
 
-    let inputs: Vec<PathBuf> = vec![];
-    let result = PdfOperations::merge_files(&inputs, &output);
+    let inputs: Vec<PdfOperationInput<'_>> = vec![];
+    let result =
+        PdfOperations::merge_files_with_context(&inputs, &output, OperationContext::default());
     assert!(result.is_err());
     match result {
         Err(PdfError::InvalidPdfReason(msg)) => {
@@ -157,7 +172,11 @@ fn test_merge_files_non_existent_input_fails() {
     let p1 = dir.path().join("non_existent.pdf");
     let output = dir.path().join("out.pdf");
 
-    let result = PdfOperations::merge_files(&[p1], &output);
+    let result = PdfOperations::merge_files_with_context(
+        &[PdfOperationInput::new(&p1, None)],
+        &output,
+        OperationContext::default(),
+    );
     assert!(result.is_err());
     assert!(matches!(
         result,
@@ -178,7 +197,7 @@ fn password_aware_merge_accepts_borrowed_per_input_credentials() {
         PdfOperationInput::new(&plain, None),
     ];
 
-    PdfOperations::merge_files_with_passwords(&inputs, &output)
+    PdfOperations::merge_files_with_context(&inputs, &output, OperationContext::default())
         .expect("password-aware merge unlocks only the encrypted input");
 
     assert_eq!(inspect_pdf(&output).0, 3);
@@ -196,7 +215,14 @@ fn test_extract_pages_subset() {
 
     create_test_pdf(&src, 4); // pages 0(100), 1(200), 2(300), 3(400)
 
-    PdfOperations::extract_pages(&src, &[idx(0), idx(2)], &output).expect("extract pages");
+    PdfOperations::extract_pages_with_context(
+        &src,
+        &[idx(0), idx(2)],
+        &output,
+        None,
+        OperationContext::default(),
+    )
+    .expect("extract pages");
 
     let (count, dims, _) = inspect_pdf(&output);
     assert_eq!(count, 2);
@@ -212,7 +238,14 @@ fn test_extract_pages_single_page() {
 
     create_test_pdf(&src, 4);
 
-    PdfOperations::extract_pages(&src, &[idx(1)], &output).expect("extract page");
+    PdfOperations::extract_pages_with_context(
+        &src,
+        &[idx(1)],
+        &output,
+        None,
+        OperationContext::default(),
+    )
+    .expect("extract page");
 
     let (count, dims, _) = inspect_pdf(&output);
     assert_eq!(count, 1);
@@ -227,7 +260,14 @@ fn test_extract_pages_custom_order() {
 
     create_test_pdf(&src, 4);
 
-    PdfOperations::extract_pages(&src, &[idx(3), idx(1)], &output).expect("extract custom order");
+    PdfOperations::extract_pages_with_context(
+        &src,
+        &[idx(3), idx(1)],
+        &output,
+        None,
+        OperationContext::default(),
+    )
+    .expect("extract custom order");
 
     let (count, dims, _) = inspect_pdf(&output);
     assert_eq!(count, 2);
@@ -243,7 +283,13 @@ fn test_extract_pages_empty_list_fails() {
 
     create_test_pdf(&src, 3);
 
-    let result = PdfOperations::extract_pages(&src, &[], &output);
+    let result = PdfOperations::extract_pages_with_context(
+        &src,
+        &[],
+        &output,
+        None,
+        OperationContext::default(),
+    );
     assert!(result.is_err());
 }
 
@@ -255,7 +301,13 @@ fn test_extract_pages_out_of_bounds_fails() {
 
     create_test_pdf(&src, 3); // pages 0, 1, 2
 
-    let result = PdfOperations::extract_pages(&src, &[idx(0), idx(5)], &output);
+    let result = PdfOperations::extract_pages_with_context(
+        &src,
+        &[idx(0), idx(5)],
+        &output,
+        None,
+        OperationContext::default(),
+    );
     assert!(result.is_err());
 }
 
@@ -265,7 +317,13 @@ fn test_extract_pages_non_existent_source_fails() {
     let src = dir.path().join("missing.pdf");
     let output = dir.path().join("extracted.pdf");
 
-    let result = PdfOperations::extract_pages(&src, &[idx(0)], &output);
+    let result = PdfOperations::extract_pages_with_context(
+        &src,
+        &[idx(0)],
+        &output,
+        None,
+        OperationContext::default(),
+    );
     assert!(result.is_err());
 }
 
@@ -282,8 +340,14 @@ fn test_split_into_single_pages_success() {
 
     create_test_pdf(&src, 3); // 3 pages: 100, 200, 300
 
-    let files = PdfOperations::split_into_single_pages(&src, &out_dir, "doc")
-        .expect("split into single pages");
+    let files = PdfOperations::split_into_single_pages_with_context(
+        &src,
+        &out_dir,
+        "doc",
+        None,
+        OperationContext::default(),
+    )
+    .expect("split into single pages");
 
     assert_eq!(files.len(), 3);
     for (i, file_path) in files.iter().enumerate() {
@@ -306,8 +370,14 @@ fn test_split_single_page_doc() {
 
     create_test_pdf(&src, 1);
 
-    let files =
-        PdfOperations::split_into_single_pages(&src, &out_dir, "page").expect("split single page");
+    let files = PdfOperations::split_into_single_pages_with_context(
+        &src,
+        &out_dir,
+        "page",
+        None,
+        OperationContext::default(),
+    )
+    .expect("split single page");
 
     assert_eq!(files.len(), 1);
     assert!(files[0].is_file());
@@ -324,7 +394,13 @@ fn test_split_empty_base_name_fails() {
 
     create_test_pdf(&src, 2);
 
-    let result = PdfOperations::split_into_single_pages(&src, &out_dir, "   ");
+    let result = PdfOperations::split_into_single_pages_with_context(
+        &src,
+        &out_dir,
+        "   ",
+        None,
+        OperationContext::default(),
+    );
     assert!(result.is_err());
 }
 
@@ -336,7 +412,13 @@ fn test_split_non_existent_output_dir_fails() {
 
     create_test_pdf(&src, 2);
 
-    let result = PdfOperations::split_into_single_pages(&src, &out_dir, "split");
+    let result = PdfOperations::split_into_single_pages_with_context(
+        &src,
+        &out_dir,
+        "split",
+        None,
+        OperationContext::default(),
+    );
     assert!(result.is_err());
 }
 
@@ -347,7 +429,13 @@ fn test_split_non_existent_source_fails() {
     let out_dir = dir.path().join("out");
     std::fs::create_dir_all(&out_dir).expect("create out_dir");
 
-    let result = PdfOperations::split_into_single_pages(&src, &out_dir, "split");
+    let result = PdfOperations::split_into_single_pages_with_context(
+        &src,
+        &out_dir,
+        "split",
+        None,
+        OperationContext::default(),
+    );
     assert!(result.is_err());
 }
 
@@ -363,7 +451,14 @@ fn test_delete_pages_middle() {
 
     create_test_pdf(&src, 4); // pages 0(100), 1(200), 2(300), 3(400)
 
-    PdfOperations::delete_pages(&src, &[idx(1), idx(2)], &output).expect("delete middle pages");
+    PdfOperations::delete_pages_with_context(
+        &src,
+        &[idx(1), idx(2)],
+        &output,
+        None,
+        OperationContext::default(),
+    )
+    .expect("delete middle pages");
 
     let (count, dims, _) = inspect_pdf(&output);
     assert_eq!(count, 2);
@@ -379,7 +474,14 @@ fn test_delete_pages_first_and_last() {
 
     create_test_pdf(&src, 4);
 
-    PdfOperations::delete_pages(&src, &[idx(0), idx(3)], &output).expect("delete ends");
+    PdfOperations::delete_pages_with_context(
+        &src,
+        &[idx(0), idx(3)],
+        &output,
+        None,
+        OperationContext::default(),
+    )
+    .expect("delete ends");
 
     let (count, dims, _) = inspect_pdf(&output);
     assert_eq!(count, 2);
@@ -395,7 +497,8 @@ fn test_delete_pages_empty_list_retains_all() {
 
     create_test_pdf(&src, 3);
 
-    PdfOperations::delete_pages(&src, &[], &output).expect("delete no pages");
+    PdfOperations::delete_pages_with_context(&src, &[], &output, None, OperationContext::default())
+        .expect("delete no pages");
 
     let (count, dims, _) = inspect_pdf(&output);
     assert_eq!(count, 3);
@@ -412,7 +515,13 @@ fn test_delete_pages_all_fails() {
 
     create_test_pdf(&src, 3);
 
-    let result = PdfOperations::delete_pages(&src, &[idx(0), idx(1), idx(2)], &output);
+    let result = PdfOperations::delete_pages_with_context(
+        &src,
+        &[idx(0), idx(1), idx(2)],
+        &output,
+        None,
+        OperationContext::default(),
+    );
     assert!(result.is_err());
 }
 
@@ -424,7 +533,13 @@ fn test_delete_pages_out_of_bounds_fails() {
 
     create_test_pdf(&src, 3);
 
-    let result = PdfOperations::delete_pages(&src, &[idx(5)], &output);
+    let result = PdfOperations::delete_pages_with_context(
+        &src,
+        &[idx(5)],
+        &output,
+        None,
+        OperationContext::default(),
+    );
     assert!(result.is_err());
 }
 
@@ -434,7 +549,13 @@ fn test_delete_pages_non_existent_source_fails() {
     let src = dir.path().join("missing.pdf");
     let output = dir.path().join("deleted.pdf");
 
-    let result = PdfOperations::delete_pages(&src, &[idx(0)], &output);
+    let result = PdfOperations::delete_pages_with_context(
+        &src,
+        &[idx(0)],
+        &output,
+        None,
+        OperationContext::default(),
+    );
     assert!(result.is_err());
 }
 
@@ -454,7 +575,14 @@ fn test_rotate_pages_success() {
         (idx(0), Rotation::Degrees90),
         (idx(2), Rotation::Degrees270),
     ];
-    PdfOperations::rotate_pages(&src, &rotations, &output).expect("rotate pages");
+    PdfOperations::rotate_pages_with_context(
+        &src,
+        &rotations,
+        &output,
+        None,
+        OperationContext::default(),
+    )
+    .expect("rotate pages");
 
     let (count, _, rots) = inspect_pdf(&output);
     assert_eq!(count, 3);
@@ -477,7 +605,14 @@ fn test_rotate_pages_all_orientations() {
         (idx(2), Rotation::Degrees180),
         (idx(3), Rotation::Degrees270),
     ];
-    PdfOperations::rotate_pages(&src, &rotations, &output).expect("rotate all pages");
+    PdfOperations::rotate_pages_with_context(
+        &src,
+        &rotations,
+        &output,
+        None,
+        OperationContext::default(),
+    )
+    .expect("rotate all pages");
 
     let (count, _, rots) = inspect_pdf(&output);
     assert_eq!(count, 4);
@@ -495,7 +630,8 @@ fn test_rotate_pages_empty_rotations() {
 
     create_test_pdf(&src, 2);
 
-    PdfOperations::rotate_pages(&src, &[], &output).expect("rotate empty");
+    PdfOperations::rotate_pages_with_context(&src, &[], &output, None, OperationContext::default())
+        .expect("rotate empty");
 
     let (count, _, rots) = inspect_pdf(&output);
     assert_eq!(count, 2);
@@ -511,7 +647,13 @@ fn test_rotate_pages_out_of_bounds_fails() {
 
     create_test_pdf(&src, 2);
 
-    let result = PdfOperations::rotate_pages(&src, &[(idx(5), Rotation::Degrees90)], &output);
+    let result = PdfOperations::rotate_pages_with_context(
+        &src,
+        &[(idx(5), Rotation::Degrees90)],
+        &output,
+        None,
+        OperationContext::default(),
+    );
     assert!(result.is_err());
 }
 
@@ -521,7 +663,13 @@ fn test_rotate_pages_non_existent_source_fails() {
     let src = dir.path().join("missing.pdf");
     let output = dir.path().join("rotated.pdf");
 
-    let result = PdfOperations::rotate_pages(&src, &[(idx(0), Rotation::Degrees90)], &output);
+    let result = PdfOperations::rotate_pages_with_context(
+        &src,
+        &[(idx(0), Rotation::Degrees90)],
+        &output,
+        None,
+        OperationContext::default(),
+    );
     assert!(result.is_err());
 }
 
@@ -538,7 +686,14 @@ fn test_reorder_pages_success() {
     create_test_pdf(&src, 3); // pages 0(100), 1(200), 2(300)
 
     let new_order = vec![idx(2), idx(0), idx(1)];
-    PdfOperations::reorder_pages(&src, &new_order, &output).expect("reorder pages");
+    PdfOperations::reorder_pages_with_context(
+        &src,
+        &new_order,
+        &output,
+        None,
+        OperationContext::default(),
+    )
+    .expect("reorder pages");
 
     let (count, dims, _) = inspect_pdf(&output);
     assert_eq!(count, 3);
@@ -556,7 +711,14 @@ fn test_reorder_pages_identity() {
     create_test_pdf(&src, 3);
 
     let new_order = vec![idx(0), idx(1), idx(2)];
-    PdfOperations::reorder_pages(&src, &new_order, &output).expect("reorder identity");
+    PdfOperations::reorder_pages_with_context(
+        &src,
+        &new_order,
+        &output,
+        None,
+        OperationContext::default(),
+    )
+    .expect("reorder identity");
 
     let (count, dims, _) = inspect_pdf(&output);
     assert_eq!(count, 3);
@@ -573,7 +735,13 @@ fn test_reorder_pages_empty_order_fails() {
 
     create_test_pdf(&src, 3);
 
-    let result = PdfOperations::reorder_pages(&src, &[], &output);
+    let result = PdfOperations::reorder_pages_with_context(
+        &src,
+        &[],
+        &output,
+        None,
+        OperationContext::default(),
+    );
     assert!(result.is_err());
 }
 
@@ -585,7 +753,13 @@ fn test_reorder_pages_mismatched_length_fails() {
 
     create_test_pdf(&src, 3);
 
-    let result = PdfOperations::reorder_pages(&src, &[idx(0), idx(1)], &output);
+    let result = PdfOperations::reorder_pages_with_context(
+        &src,
+        &[idx(0), idx(1)],
+        &output,
+        None,
+        OperationContext::default(),
+    );
     assert!(result.is_err());
 }
 
@@ -597,7 +771,13 @@ fn test_reorder_pages_duplicate_indices_fails() {
 
     create_test_pdf(&src, 3);
 
-    let result = PdfOperations::reorder_pages(&src, &[idx(0), idx(0), idx(1)], &output);
+    let result = PdfOperations::reorder_pages_with_context(
+        &src,
+        &[idx(0), idx(0), idx(1)],
+        &output,
+        None,
+        OperationContext::default(),
+    );
     assert!(result.is_err());
 }
 
@@ -609,7 +789,13 @@ fn test_reorder_pages_out_of_bounds_fails() {
 
     create_test_pdf(&src, 3);
 
-    let result = PdfOperations::reorder_pages(&src, &[idx(0), idx(1), idx(5)], &output);
+    let result = PdfOperations::reorder_pages_with_context(
+        &src,
+        &[idx(0), idx(1), idx(5)],
+        &output,
+        None,
+        OperationContext::default(),
+    );
     assert!(result.is_err());
 }
 
@@ -619,7 +805,13 @@ fn test_reorder_pages_non_existent_source_fails() {
     let src = dir.path().join("missing.pdf");
     let output = dir.path().join("reordered.pdf");
 
-    let result = PdfOperations::reorder_pages(&src, &[idx(0)], &output);
+    let result = PdfOperations::reorder_pages_with_context(
+        &src,
+        &[idx(0)],
+        &output,
+        None,
+        OperationContext::default(),
+    );
     assert!(result.is_err());
 }
 
@@ -631,31 +823,55 @@ fn password_aware_single_input_operations_accept_borrowed_job_credentials() {
     let password = Some("ephemeral job password");
 
     let extracted = dir.path().join("extracted-password-aware.pdf");
-    PdfOperations::extract_pages_with_password(&source, &[idx(0)], &extracted, password)
-        .expect("password-aware extraction succeeds");
+    PdfOperations::extract_pages_with_context(
+        &source,
+        &[idx(0)],
+        &extracted,
+        password,
+        OperationContext::default(),
+    )
+    .expect("password-aware extraction succeeds");
 
     let split_dir = dir.path().join("split-password-aware");
     std::fs::create_dir(&split_dir).expect("create split directory");
-    let split =
-        PdfOperations::split_into_single_pages_with_password(&source, &split_dir, "page", password)
-            .expect("password-aware split succeeds");
+    let split = PdfOperations::split_into_single_pages_with_context(
+        &source,
+        &split_dir,
+        "page",
+        password,
+        OperationContext::default(),
+    )
+    .expect("password-aware split succeeds");
 
     let deleted = dir.path().join("deleted-password-aware.pdf");
-    PdfOperations::delete_pages_with_password(&source, &[idx(1)], &deleted, password)
-        .expect("password-aware deletion succeeds");
+    PdfOperations::delete_pages_with_context(
+        &source,
+        &[idx(1)],
+        &deleted,
+        password,
+        OperationContext::default(),
+    )
+    .expect("password-aware deletion succeeds");
 
     let rotated = dir.path().join("rotated-password-aware.pdf");
-    PdfOperations::rotate_pages_with_password(
+    PdfOperations::rotate_pages_with_context(
         &source,
         &[(idx(0), Rotation::Degrees90)],
         &rotated,
         password,
+        OperationContext::default(),
     )
     .expect("password-aware rotation succeeds");
 
     let reordered = dir.path().join("reordered-password-aware.pdf");
-    PdfOperations::reorder_pages_with_password(&source, &[idx(1), idx(0)], &reordered, password)
-        .expect("password-aware reorder succeeds");
+    PdfOperations::reorder_pages_with_context(
+        &source,
+        &[idx(1), idx(0)],
+        &reordered,
+        password,
+        OperationContext::default(),
+    )
+    .expect("password-aware reorder succeeds");
 
     assert_eq!(inspect_pdf(&extracted).0, 1);
     assert_eq!(split.len(), 2);
@@ -672,19 +888,25 @@ fn wrong_job_password_is_distinct_and_leaves_no_partial_tool_outputs() {
     let wrong_password = Some("wrong-password");
 
     let extracted = dir.path().join("wrong-extracted.pdf");
-    let error =
-        PdfOperations::extract_pages_with_password(&source, &[idx(0)], &extracted, wrong_password)
-            .expect_err("wrong extraction password fails");
+    let error = PdfOperations::extract_pages_with_context(
+        &source,
+        &[idx(0)],
+        &extracted,
+        wrong_password,
+        OperationContext::default(),
+    )
+    .expect_err("wrong extraction password fails");
     assert!(matches!(error, PdfError::IncorrectPassword));
     assert!(!extracted.exists());
 
     let split_dir = dir.path().join("wrong-split");
     std::fs::create_dir(&split_dir).expect("create split directory");
-    let error = PdfOperations::split_into_single_pages_with_password(
+    let error = PdfOperations::split_into_single_pages_with_context(
         &source,
         &split_dir,
         "page",
         wrong_password,
+        OperationContext::default(),
     )
     .expect_err("wrong split password fails");
     assert!(matches!(error, PdfError::IncorrectPassword));
@@ -696,42 +918,56 @@ fn wrong_job_password_is_distinct_and_leaves_no_partial_tool_outputs() {
     );
 
     let deleted = dir.path().join("wrong-deleted.pdf");
-    let error = PdfOperations::delete_pages_with_password(&source, &[], &deleted, wrong_password)
-        .expect_err("wrong delete password fails");
+    let error = PdfOperations::delete_pages_with_context(
+        &source,
+        &[],
+        &deleted,
+        wrong_password,
+        OperationContext::default(),
+    )
+    .expect_err("wrong delete password fails");
     assert!(matches!(error, PdfError::IncorrectPassword));
     assert!(!deleted.exists());
 
     let rotated = dir.path().join("wrong-rotated.pdf");
-    let error = PdfOperations::rotate_pages_with_password(
+    let error = PdfOperations::rotate_pages_with_context(
         &source,
         &[(idx(0), Rotation::Degrees90)],
         &rotated,
         wrong_password,
+        OperationContext::default(),
     )
     .expect_err("wrong rotate password fails");
     assert!(matches!(error, PdfError::IncorrectPassword));
     assert!(!rotated.exists());
 
     let reordered = dir.path().join("wrong-reordered.pdf");
-    let error =
-        PdfOperations::reorder_pages_with_password(&source, &[idx(0)], &reordered, wrong_password)
-            .expect_err("wrong reorder password fails");
+    let error = PdfOperations::reorder_pages_with_context(
+        &source,
+        &[idx(0)],
+        &reordered,
+        wrong_password,
+        OperationContext::default(),
+    )
+    .expect_err("wrong reorder password fails");
     assert!(matches!(error, PdfError::IncorrectPassword));
     assert!(!reordered.exists());
 
     let merged = dir.path().join("wrong-merged.pdf");
     let inputs = [PdfOperationInput::new(&source, wrong_password)];
-    let error = PdfOperations::merge_files_with_passwords(&inputs, &merged)
-        .expect_err("wrong merge password fails");
+    let error =
+        PdfOperations::merge_files_with_context(&inputs, &merged, OperationContext::default())
+            .expect_err("wrong merge password fails");
     assert!(matches!(error, PdfError::IncorrectPassword));
     assert!(!merged.exists());
 
     let unlocked = dir.path().join("unlocked.pdf");
-    PdfOperations::extract_pages_with_password(
+    PdfOperations::extract_pages_with_context(
         &source,
         &[idx(0)],
         &unlocked,
         Some("right-password"),
+        OperationContext::default(),
     )
     .expect("fixture unlocks with the correct password");
     assert_eq!(inspect_pdf(&unlocked).0, 1);
@@ -777,7 +1013,11 @@ fn test_save_with_annotations_embeds_highlights_strokes_and_signatures() {
                 y_norm: 0.7,
                 w_norm: 0.3,
                 h_norm: 0.12,
-                payload: SignaturePayload::Drawn(vec![vec![(0.0, 0.5), (0.5, 0.2), (1.0, 0.8)]]),
+                payload: SignaturePayload::Drawn(vec![vec![
+                    NormalizedPoint::new(0.0, 0.5),
+                    NormalizedPoint::new(0.5, 0.2),
+                    NormalizedPoint::new(1.0, 0.8),
+                ]]),
                 stroke_width: 2.0,
             },
             SignatureStamp {
@@ -799,15 +1039,29 @@ fn test_save_with_annotations_embeds_highlights_strokes_and_signatures() {
         free_texts: Vec::new(),
     };
 
-    PdfOperations::save_with_annotations(&source, &annotations, &output)
-        .expect("save_with_annotations to new file succeeds");
+    PdfOperations::save_annotations_with_mode_and_context(
+        &source,
+        &annotations,
+        &output,
+        None,
+        AnnotationSaveMode::Flatten,
+        OperationContext::default(),
+    )
+    .expect("save_with_annotations to new file succeeds");
     let (count, dims, _) = inspect_pdf(&output);
     assert_eq!(count, 2);
     assert_eq!(dims[0], (100.0, 200.0));
 
     // Also verify in-place saving (source == output)
-    PdfOperations::save_with_annotations(&output, &annotations, &output)
-        .expect("in-place save_with_annotations succeeds");
+    PdfOperations::save_annotations_with_mode_and_context(
+        &output,
+        &annotations,
+        &output,
+        None,
+        AnnotationSaveMode::Flatten,
+        OperationContext::default(),
+    )
+    .expect("in-place save_with_annotations succeeds");
     assert_eq!(inspect_pdf(&output).0, 2);
 }
 
@@ -847,7 +1101,14 @@ fn test_save_with_annotations_atomic_write_preserves_original_on_failure() {
         free_texts: Vec::new(),
     };
 
-    let result = PdfOperations::save_with_annotations(&source, &annotations, &output);
+    let result = PdfOperations::save_annotations_with_mode_and_context(
+        &source,
+        &annotations,
+        &output,
+        None,
+        AnnotationSaveMode::Flatten,
+        OperationContext::default(),
+    );
     assert!(
         result.is_err(),
         "saving over read-only destination must fail"
@@ -898,7 +1159,13 @@ fn test_split_rolls_back_created_files_when_later_page_fails() {
     let blocking_dir = out_dir.join("doc_page_2.pdf");
     std::fs::create_dir_all(&blocking_dir).expect("create blocking directory for page 2");
 
-    let result = PdfOperations::split_into_single_pages(&src, &out_dir, "doc");
+    let result = PdfOperations::split_into_single_pages_with_context(
+        &src,
+        &out_dir,
+        "doc",
+        None,
+        OperationContext::default(),
+    );
     assert!(
         result.is_err(),
         "split must fail when page 2 cannot be written"
@@ -965,7 +1232,14 @@ fn test_save_with_annotations_rejects_malformed_signature_images() {
             free_texts: Vec::new(),
         };
 
-        let result = PdfOperations::save_with_annotations(&source, &annotations, &output);
+        let result = PdfOperations::save_annotations_with_mode_and_context(
+            &source,
+            &annotations,
+            &output,
+            None,
+            AnnotationSaveMode::Flatten,
+            OperationContext::default(),
+        );
         assert!(
             matches!(result, Err(PdfError::InvalidPdfReason(_))),
             "expected InvalidPdfReason for malformed signature image, got: {result:?}"
@@ -1005,7 +1279,14 @@ fn test_crop_pages_modifies_page_dimensions() {
         },
     ];
 
-    PdfOperations::crop_pages(&src, &crops, &output).expect("crop succeeds");
+    PdfOperations::crop_pages_with_context(
+        &src,
+        &crops,
+        &output,
+        None,
+        OperationContext::default(),
+    )
+    .expect("crop succeeds");
 
     let (count, dims, _) = inspect_pdf(&output);
     assert_eq!(count, 2);
@@ -1021,7 +1302,8 @@ fn test_crop_pages_empty_crops_preserves_document() {
 
     create_test_pdf(&src, 2);
 
-    PdfOperations::crop_pages(&src, &[], &output).expect("empty crop succeeds");
+    PdfOperations::crop_pages_with_context(&src, &[], &output, None, OperationContext::default())
+        .expect("empty crop succeeds");
 
     let (count, dims, _) = inspect_pdf(&output);
     assert_eq!(count, 2);
@@ -1047,7 +1329,13 @@ fn test_crop_pages_out_of_bounds_fails() {
         top: 120.0,
     }];
 
-    let result = PdfOperations::crop_pages(&src, &crops, &output);
+    let result = PdfOperations::crop_pages_with_context(
+        &src,
+        &crops,
+        &output,
+        None,
+        OperationContext::default(),
+    );
     assert!(result.is_err());
     assert!(!output.exists());
 }
@@ -1069,7 +1357,14 @@ fn test_crop_pages_invalid_box_fails() {
         right: 10.0,
         top: 120.0,
     }];
-    assert!(PdfOperations::crop_pages(&src, &invalid_horizontal, &output).is_err());
+    assert!(PdfOperations::crop_pages_with_context(
+        &src,
+        &invalid_horizontal,
+        &output,
+        None,
+        OperationContext::default()
+    )
+    .is_err());
     assert!(!output.exists());
 
     let invalid_vertical = vec![PageCropRect {
@@ -1079,7 +1374,14 @@ fn test_crop_pages_invalid_box_fails() {
         right: 80.0,
         top: 20.0,
     }];
-    assert!(PdfOperations::crop_pages(&src, &invalid_vertical, &output).is_err());
+    assert!(PdfOperations::crop_pages_with_context(
+        &src,
+        &invalid_vertical,
+        &output,
+        None,
+        OperationContext::default()
+    )
+    .is_err());
     assert!(!output.exists());
 }
 
@@ -1099,7 +1401,13 @@ fn test_crop_pages_non_existent_source_fails() {
         top: 120.0,
     }];
 
-    let result = PdfOperations::crop_pages(&src, &crops, &output);
+    let result = PdfOperations::crop_pages_with_context(
+        &src,
+        &crops,
+        &output,
+        None,
+        OperationContext::default(),
+    );
     assert!(matches!(result, Err(PdfError::FileNotFound(_))));
 }
 
@@ -1119,7 +1427,8 @@ fn test_crop_pages_in_place_succeeds() {
         top: 80.0,
     }];
 
-    PdfOperations::crop_pages(&src, &crops, &src).expect("in-place crop succeeds");
+    PdfOperations::crop_pages_with_context(&src, &crops, &src, None, OperationContext::default())
+        .expect("in-place crop succeeds");
     let (count, dims, _) = inspect_pdf(&src);
     assert_eq!(count, 1);
     assert_eq!(dims[0], (50.0, 70.0));
@@ -1149,10 +1458,17 @@ fn test_save_with_annotations_flattens_free_text() {
         color_rgba: [0, 0, 0, 255],
     });
 
-    PdfOperations::save_with_annotations(&source, &annotations, &output)
-        .expect("save free text annotation succeeds");
+    PdfOperations::save_annotations_with_mode_and_context(
+        &source,
+        &annotations,
+        &output,
+        None,
+        AnnotationSaveMode::Flatten,
+        OperationContext::default(),
+    )
+    .expect("save free text annotation succeeds");
 
-    let _lock = barepdf_pdf::pdfium_ffi_lock();
+    let _lock = barepdf_pdf::pdfium_ffi_lock().expect("acquire pdfium ffi lock");
     let _engine = PdfiumEngine::new().expect("PDFium engine initializes");
     let pdfium = Pdfium::default();
     let doc = pdfium
@@ -1186,10 +1502,17 @@ fn test_save_with_annotations_flattens_multiline_free_text() {
         color_rgba: [255, 0, 0, 255],
     });
 
-    PdfOperations::save_with_annotations(&source, &annotations, &output)
-        .expect("save multiline free text annotation succeeds");
+    PdfOperations::save_annotations_with_mode_and_context(
+        &source,
+        &annotations,
+        &output,
+        None,
+        AnnotationSaveMode::Flatten,
+        OperationContext::default(),
+    )
+    .expect("save multiline free text annotation succeeds");
 
-    let _lock = barepdf_pdf::pdfium_ffi_lock();
+    let _lock = barepdf_pdf::pdfium_ffi_lock().expect("acquire pdfium ffi lock");
     let _engine = PdfiumEngine::new().expect("PDFium engine initializes");
     let pdfium = Pdfium::default();
     let doc = pdfium
@@ -1222,7 +1545,11 @@ fn signature_custom_stroke_width_is_preserved() {
             y_norm: 0.3,
             w_norm: 0.4,
             h_norm: 0.15,
-            payload: SignaturePayload::Drawn(vec![vec![(0.0, 0.0), (0.5, 0.5), (1.0, 0.0)]]),
+            payload: SignaturePayload::Drawn(vec![vec![
+                NormalizedPoint::new(0.0, 0.0),
+                NormalizedPoint::new(0.5, 0.5),
+                NormalizedPoint::new(1.0, 0.0),
+            ]]),
             stroke_width: custom_stroke,
         }],
         free_texts: Vec::new(),
@@ -1231,8 +1558,15 @@ fn signature_custom_stroke_width_is_preserved() {
     assert_eq!(annotations.signatures[0].stroke_width, 4.5);
 
     // Saving document with custom signature stroke succeeds
-    PdfOperations::save_with_annotations(&source, &annotations, &output)
-        .expect("save with custom signature stroke succeeds");
+    PdfOperations::save_annotations_with_mode_and_context(
+        &source,
+        &annotations,
+        &output,
+        None,
+        AnnotationSaveMode::Flatten,
+        OperationContext::default(),
+    )
+    .expect("save with custom signature stroke succeeds");
     assert!(output.exists());
 }
 
@@ -1269,7 +1603,7 @@ fn make_gradient_photo_bgra(width: i32, height: i32, alpha: u8) -> Vec<u8> {
 }
 
 fn create_hybrid_vector_and_image_pdf(path: &Path, img_w: i32, img_h: i32) {
-    let _lock = barepdf_pdf::pdfium_ffi_lock();
+    let _lock = barepdf_pdf::pdfium_ffi_lock().expect("acquire pdfium ffi lock");
     let _engine = PdfiumEngine::new().expect("PDFium engine initializes");
     let pdfium = Pdfium::default();
     let mut doc = pdfium.create_new_pdf().expect("create new pdf");
@@ -1356,12 +1690,30 @@ fn test_compress_pdf_preserves_text_vectors_zorder_and_shrinks_all_modes() {
     let out_balanced = dir.path().join("compressed_balanced.pdf");
     let out_max = dir.path().join("compressed_max.pdf");
 
-    let rep_light = PdfOperations::compress_pdf(&src, CompressionMode::LosslessLight, &out_light)
-        .expect("LosslessLight compress succeeds");
-    let rep_balanced = PdfOperations::compress_pdf(&src, CompressionMode::Balanced, &out_balanced)
-        .expect("Balanced compress succeeds");
-    let rep_max = PdfOperations::compress_pdf(&src, CompressionMode::Maximum, &out_max)
-        .expect("Maximum compress succeeds");
+    let rep_light = PdfOperations::compress_pdf_with_context(
+        &src,
+        CompressionMode::LosslessLight,
+        &out_light,
+        None,
+        OperationContext::default(),
+    )
+    .expect("LosslessLight compress succeeds");
+    let rep_balanced = PdfOperations::compress_pdf_with_context(
+        &src,
+        CompressionMode::Balanced,
+        &out_balanced,
+        None,
+        OperationContext::default(),
+    )
+    .expect("Balanced compress succeeds");
+    let rep_max = PdfOperations::compress_pdf_with_context(
+        &src,
+        CompressionMode::Maximum,
+        &out_max,
+        None,
+        OperationContext::default(),
+    )
+    .expect("Maximum compress succeeds");
 
     println!(
         "COMPRESS_METRICS 1200x900: orig={}B | Light={}B ({:.1}%) | Balanced={}B ({:.1}%) | Max={}B ({:.1}%)",
@@ -1381,7 +1733,7 @@ fn test_compress_pdf_preserves_text_vectors_zorder_and_shrinks_all_modes() {
     assert!(rep_max.compressed_bytes <= rep_balanced.compressed_bytes);
     assert!(rep_balanced.compressed_bytes <= rep_light.compressed_bytes);
 
-    let _lock = barepdf_pdf::pdfium_ffi_lock();
+    let _lock = barepdf_pdf::pdfium_ffi_lock().expect("acquire pdfium ffi lock");
     let _engine = PdfiumEngine::new().expect("PDFium engine initializes");
     let pdfium = Pdfium::default();
     for out_path in [&out_light, &out_balanced, &out_max] {
@@ -1437,7 +1789,7 @@ fn test_compress_pdf_skips_transparent_alpha_images() {
     let out = dir.path().join("alpha_out.pdf");
 
     {
-        let _lock = barepdf_pdf::pdfium_ffi_lock();
+        let _lock = barepdf_pdf::pdfium_ffi_lock().expect("acquire pdfium ffi lock");
         let _engine = PdfiumEngine::new().expect("PDFium engine initializes");
         let pdfium = Pdfium::default();
         let mut doc = pdfium.create_new_pdf().expect("create new pdf");
@@ -1463,7 +1815,7 @@ fn test_compress_pdf_skips_transparent_alpha_images() {
     }
 
     let before_raw_len = {
-        let _lock = barepdf_pdf::pdfium_ffi_lock();
+        let _lock = barepdf_pdf::pdfium_ffi_lock().expect("acquire pdfium ffi lock");
         let _engine = PdfiumEngine::new().expect("PDFium engine initializes");
         let pdfium = Pdfium::default();
         let doc = pdfium.load_pdf_from_file(&src, None).expect("load src");
@@ -1473,10 +1825,16 @@ fn test_compress_pdf_skips_transparent_alpha_images() {
         img.get_raw_image_data().expect("raw data").len()
     };
 
-    PdfOperations::compress_pdf(&src, CompressionMode::Maximum, &out)
-        .expect("compress alpha pdf succeeds");
+    PdfOperations::compress_pdf_with_context(
+        &src,
+        CompressionMode::Maximum,
+        &out,
+        None,
+        OperationContext::default(),
+    )
+    .expect("compress alpha pdf succeeds");
 
-    let _lock = barepdf_pdf::pdfium_ffi_lock();
+    let _lock = barepdf_pdf::pdfium_ffi_lock().expect("acquire pdfium ffi lock");
     let _engine = PdfiumEngine::new().expect("PDFium engine initializes");
     let pdfium = Pdfium::default();
     let doc = pdfium.load_pdf_from_file(&out, None).expect("load out");
@@ -1502,8 +1860,14 @@ fn test_compress_pdf_preserves_original_bytes_when_no_reduction() {
     create_test_pdf(&src, 1);
     let original_bytes = std::fs::read(&src).expect("read original");
 
-    let report = PdfOperations::compress_pdf(&src, CompressionMode::LosslessLight, &out)
-        .expect("compress minimal succeeds");
+    let report = PdfOperations::compress_pdf_with_context(
+        &src,
+        CompressionMode::LosslessLight,
+        &out,
+        None,
+        OperationContext::default(),
+    )
+    .expect("compress minimal succeeds");
     let output_bytes = std::fs::read(&out).expect("read output");
 
     if report.compressed_bytes == report.original_bytes {
@@ -1522,28 +1886,36 @@ fn test_compress_pdf_handles_missing_and_encrypted_sources() {
     let missing = dir.path().join("missing.pdf");
     let out = dir.path().join("out.pdf");
     assert!(matches!(
-        PdfOperations::compress_pdf(&missing, CompressionMode::Balanced, &out),
+        PdfOperations::compress_pdf_with_context(
+            &missing,
+            CompressionMode::Balanced,
+            &out,
+            None,
+            OperationContext::default()
+        ),
         Err(PdfError::FileNotFound(_))
     ));
 
     let encrypted = dir.path().join("encrypted.pdf");
     create_encrypted_test_pdf(&encrypted);
     assert!(matches!(
-        PdfOperations::compress_pdf_with_password(
+        PdfOperations::compress_pdf_with_context(
             &encrypted,
             CompressionMode::Balanced,
             &out,
-            Some("wrong-password")
+            Some("wrong-password"),
+            OperationContext::default()
         ),
         Err(PdfError::IncorrectPassword)
     ));
     assert!(!out.exists());
 
-    let report = PdfOperations::compress_pdf_with_password(
+    let report = PdfOperations::compress_pdf_with_context(
         &encrypted,
         CompressionMode::Balanced,
         &out,
         Some("right-password"),
+        OperationContext::default(),
     )
     .expect("compress with right password succeeds");
     assert!(out.is_file());
@@ -1560,9 +1932,14 @@ fn test_split_streaming_many_pages_produces_exact_outputs_without_temp_artifacts
     let page_count = 20_usize;
     create_test_pdf(&src, page_count);
 
-    let files =
-        PdfOperations::split_into_single_pages_with_password(&src, &out_dir, "stream_doc", None)
-            .expect("streaming split succeeds");
+    let files = PdfOperations::split_into_single_pages_with_context(
+        &src,
+        &out_dir,
+        "stream_doc",
+        None,
+        OperationContext::default(),
+    )
+    .expect("streaming split succeeds");
 
     assert_eq!(files.len(), page_count);
     for (i, file_path) in files.iter().enumerate() {
@@ -1599,11 +1976,12 @@ fn test_split_with_password_decrypts_encrypted_source_without_temp_artifacts() {
     std::fs::create_dir_all(&out_dir).expect("create out_dir");
     create_encrypted_test_pdf(&src);
 
-    let files = PdfOperations::split_into_single_pages_with_password(
+    let files = PdfOperations::split_into_single_pages_with_context(
         &src,
         &out_dir,
         "unlocked",
         Some("right-password"),
+        OperationContext::default(),
     )
     .expect("password-protected split succeeds");
 
@@ -1632,7 +2010,13 @@ fn test_split_rollback_leaves_no_staging_temp_files() {
     let blocking_dir = out_dir.join("doc_page_2.pdf");
     std::fs::create_dir_all(&blocking_dir).expect("create blocking directory for page 2");
 
-    let result = PdfOperations::split_into_single_pages(&src, &out_dir, "doc");
+    let result = PdfOperations::split_into_single_pages_with_context(
+        &src,
+        &out_dir,
+        "doc",
+        None,
+        OperationContext::default(),
+    );
     assert!(result.is_err());
 
     let leftover_names: Vec<_> = std::fs::read_dir(&out_dir)
@@ -1659,7 +2043,13 @@ fn test_split_concurrent_with_interactive_pdfium_render_and_reads() {
     let split_src = src.clone();
     let split_out = out_dir.clone();
     let bg_handle = std::thread::spawn(move || {
-        PdfOperations::split_into_single_pages_with_password(&split_src, &split_out, "bg", None)
+        PdfOperations::split_into_single_pages_with_context(
+            &split_src,
+            &split_out,
+            "bg",
+            None,
+            OperationContext::default(),
+        )
     });
 
     for page in 0..16_u32 {

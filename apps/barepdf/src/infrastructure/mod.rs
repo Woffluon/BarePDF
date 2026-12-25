@@ -24,8 +24,8 @@ pub(crate) use tool_worker::{
 #[cfg(test)]
 pub(crate) use update::UpdateFailure;
 pub(crate) use update::{
-    start_worker as start_update_worker, UpdateCheckCanceller, UpdateCommand, UpdateEvent,
-    UpdateWorker, VerifiedUpdate, AUTO_CHECK_INTERVAL_SECONDS, CURRENT_VERSION,
+    check_not_rollback, start_worker as start_update_worker, UpdateCheckCanceller, UpdateCommand,
+    UpdateEvent, UpdateWorker, VerifiedUpdate, AUTO_CHECK_INTERVAL_SECONDS, CURRENT_VERSION,
 };
 
 /// Formats an error along with its `source()` chain without duplicating substrings.

@@ -43,7 +43,7 @@ pub use printers::{enumerate_installed_printers, InstalledPrinter};
 #[cfg(windows)]
 pub use printing::{PrintOrientation, WindowsPrinterDialog, WindowsPrinterSink};
 #[cfg(windows)]
-pub use shell::{open_url, trigger_virtual_keyboard};
+pub use shell::{enable_safe_dll_search_order, open_url, trigger_virtual_keyboard};
 #[cfg(windows)]
 pub use watcher::{DocumentFileWatcher, FileChangeWatcher, WindowsDocumentFileWatcher};
 #[cfg(windows)]

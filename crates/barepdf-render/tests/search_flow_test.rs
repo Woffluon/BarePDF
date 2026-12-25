@@ -39,13 +39,13 @@ impl PdfDocument for MockSearchDocument {
 
     fn render_page(
         &self,
-        _page_index: PageIndex,
+        page_index: PageIndex,
         _target_width: u32,
         _target_height: u32,
         _rotation: Rotation,
     ) -> Result<RawBitmap, PdfError> {
         RawBitmap::new(1, 1, vec![0; 4]).map_err(|_| PdfError::RenderingFailed {
-            page_index: 0,
+            page_index,
             reason: "invalid bitmap".into(),
         })
     }

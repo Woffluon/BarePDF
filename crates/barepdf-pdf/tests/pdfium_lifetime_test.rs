@@ -1,3 +1,4 @@
+use barepdf_core::PdfError;
 use barepdf_pdf::pdfium_lifetime::{
     pdfium_ffi_lock, resolve_pdfium_library_path_with_policy, yield_ffi_between_pages, FfiPriority,
     PriorityFfiGate,
@@ -8,23 +9,35 @@ use std::time::{Duration, Instant};
 use tempfile::tempdir;
 
 #[test]
-fn pdfium_ffi_lock_synchronizes_and_recovers_from_poison() {
-    // 1. Basic lock acquisition
+fn priority_ffi_gate_synchronizes_and_fails_closed_on_poison() {
+    let gate = Arc::new(PriorityFfiGate::new());
+
+    // 1. Basic lock acquisition on an isolated gate (never poisons global PDFIUM_FFI_GATE)
     {
-        let _guard = pdfium_ffi_lock();
+        let _guard = gate.acquire(FfiPriority::Background).expect("acquire");
     }
 
-    // 2. Poison the lock in a child thread
-    let handle = std::thread::spawn(|| {
-        let _guard = pdfium_ffi_lock();
-        panic!("simulated worker thread panic while holding pdfium_ffi_lock");
+    // 2. Poison the isolated gate in a child thread
+    let panic_gate = Arc::clone(&gate);
+    let handle = std::thread::spawn(move || {
+        let _guard = panic_gate
+            .acquire(FfiPriority::Background)
+            .expect("acquire");
+        panic!("simulated worker thread panic while holding gate");
     });
     let join_result = handle.join();
     assert!(join_result.is_err(), "thread should have panicked");
 
-    // 3. Verify poison recovery: pdfium_ffi_lock must not panic or error
-    let recovered_guard = pdfium_ffi_lock();
-    drop(recovered_guard);
+    // 3. Verify fail-closed behavior after poison
+    assert!(gate.is_poisoned());
+    assert!(matches!(
+        gate.acquire(FfiPriority::Background),
+        Err(PdfError::PlatformError(_))
+    ));
+    assert!(matches!(
+        gate.acquire(FfiPriority::Interactive),
+        Err(PdfError::PlatformError(_))
+    ));
 }
 
 #[test]
@@ -84,13 +97,13 @@ fn interactive_priority_acquires_ahead_of_waiting_background_tasks() {
     let order = Arc::new(Mutex::new(Vec::<&'static str>::new()));
     let (bg_entering_tx, bg_entering_rx) = mpsc::channel();
 
-    let initial_guard = gate.acquire(FfiPriority::Background);
+    let initial_guard = gate.acquire(FfiPriority::Background).expect("acquire");
 
     let bg_gate = Arc::clone(&gate);
     let bg_order = Arc::clone(&order);
     let bg_handle = std::thread::spawn(move || {
         bg_entering_tx.send(()).expect("signal background start");
-        let _guard = bg_gate.acquire(FfiPriority::Background);
+        let _guard = bg_gate.acquire(FfiPriority::Background).expect("acquire");
         bg_order.lock().expect("lock order").push("background");
     });
 
@@ -102,7 +115,9 @@ fn interactive_priority_acquires_ahead_of_waiting_background_tasks() {
     let interactive_gate = Arc::clone(&gate);
     let interactive_order = Arc::clone(&order);
     let interactive_handle = std::thread::spawn(move || {
-        let _guard = interactive_gate.acquire(FfiPriority::Interactive);
+        let _guard = interactive_gate
+            .acquire(FfiPriority::Interactive)
+            .expect("acquire");
         interactive_order
             .lock()
             .expect("lock order")
@@ -139,7 +154,7 @@ fn yield_ffi_between_pages_hands_off_to_waiting_interactive_and_resumes_backgrou
     let bg_gate = Arc::clone(&gate);
     let bg_events = Arc::clone(&events);
     let bg_handle = std::thread::spawn(move || {
-        let mut guard = Some(bg_gate.acquire(FfiPriority::Background));
+        let mut guard = Some(bg_gate.acquire(FfiPriority::Background).expect("acquire"));
         for page in 0..4_u32 {
             bg_events
                 .lock()
@@ -156,7 +171,7 @@ fn yield_ffi_between_pages_hands_off_to_waiting_interactive_and_resumes_backgrou
                     std::thread::yield_now();
                 }
             }
-            yield_ffi_between_pages(&bg_gate, &mut guard);
+            yield_ffi_between_pages(&bg_gate, &mut guard).expect("yield succeeds");
             assert!(
                 guard.is_some(),
                 "background guard must be re-acquired after yielding"
@@ -171,7 +186,9 @@ fn yield_ffi_between_pages_hands_off_to_waiting_interactive_and_resumes_backgrou
     let interactive_gate = Arc::clone(&gate);
     let interactive_events = Arc::clone(&events);
     let interactive_handle = std::thread::spawn(move || {
-        let _guard = interactive_gate.acquire(FfiPriority::Interactive);
+        let _guard = interactive_gate
+            .acquire(FfiPriority::Interactive)
+            .expect("acquire");
         interactive_events
             .lock()
             .expect("lock events")
@@ -196,35 +213,44 @@ fn yield_ffi_between_pages_hands_off_to_waiting_interactive_and_resumes_backgrou
 #[test]
 fn yield_ffi_between_pages_keeps_guard_when_no_interactive_waiter() {
     let gate = PriorityFfiGate::new();
-    let mut guard = Some(gate.acquire(FfiPriority::Background));
+    let mut guard = Some(gate.acquire(FfiPriority::Background).expect("acquire"));
     assert!(!gate.has_interactive_waiters());
 
-    yield_ffi_between_pages(&gate, &mut guard);
+    yield_ffi_between_pages(&gate, &mut guard).expect("yield succeeds");
     assert!(guard.is_some());
 }
 
 #[test]
-fn priority_ffi_gate_recovers_from_panic_while_holding_interactive_guard() {
+fn priority_ffi_gate_fails_closed_after_panic_while_holding_interactive_guard() {
     let gate = Arc::new(PriorityFfiGate::new());
     let panic_gate = Arc::clone(&gate);
 
     let handle = std::thread::spawn(move || {
-        let _guard = panic_gate.acquire(FfiPriority::Interactive);
+        let _guard = panic_gate
+            .acquire(FfiPriority::Interactive)
+            .expect("acquire");
         panic!("simulated panic while holding interactive guard");
     });
     assert!(handle.join().is_err());
 
     assert!(!gate.has_interactive_waiters());
-    let bg_guard = gate.acquire(FfiPriority::Background);
-    drop(bg_guard);
-    let interactive_guard = gate.acquire(FfiPriority::Interactive);
-    drop(interactive_guard);
+    assert!(gate.is_poisoned());
+    assert!(matches!(
+        gate.acquire(FfiPriority::Background),
+        Err(PdfError::PlatformError(_))
+    ));
+    assert!(matches!(
+        gate.acquire(FfiPriority::Interactive),
+        Err(PdfError::PlatformError(_))
+    ));
 }
 
 #[test]
 fn background_batch_and_interactive_render_contention_completes_within_bounds() {
     use barepdf_core::{PageIndex, Rotation};
-    use barepdf_pdf::{PdfBackend, PdfOperations, PdfiumEngine};
+    use barepdf_pdf::{
+        OperationContext, PdfBackend, PdfOperationInput, PdfOperations, PdfiumEngine,
+    };
     use pdfium_render::prelude::{PdfPagePaperSize, Pdfium};
 
     let dir = tempdir().expect("tempdir");
@@ -232,7 +258,7 @@ fn background_batch_and_interactive_render_contention_completes_within_bounds() 
     let merged = dir.path().join("merged_50p.pdf");
 
     {
-        let _lock = pdfium_ffi_lock();
+        let _lock = pdfium_ffi_lock().expect("acquire pdfium ffi lock");
         let _engine = PdfiumEngine::new().expect("PDFium engine initializes");
         let pdfium = Pdfium::default();
         let mut doc = pdfium.create_new_pdf().expect("create pdf");
@@ -249,8 +275,13 @@ fn background_batch_and_interactive_render_contention_completes_within_bounds() 
 
     let bg_source = source.clone();
     let bg_merged = merged.clone();
-    let bg_handle =
-        std::thread::spawn(move || PdfOperations::merge_files(&[bg_source], &bg_merged));
+    let bg_handle = std::thread::spawn(move || {
+        PdfOperations::merge_files_with_context(
+            &[PdfOperationInput::new(&bg_source, None)],
+            &bg_merged,
+            OperationContext::default(),
+        )
+    });
 
     let mut interactive_latencies = Vec::with_capacity(10);
     for _ in 0..10 {

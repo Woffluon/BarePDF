@@ -6,5 +6,7 @@
 )]
 
 fn main() -> std::process::ExitCode {
+    #[cfg(windows)]
+    let _ = barepdf_platform_windows::enable_safe_dll_search_order();
     barepdf::run_entry()
 }

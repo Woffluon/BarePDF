@@ -1,10 +1,11 @@
 use super::state::AppState;
-use super::ui::persist_preferences;
+use super::ui::{persist_preferences, show_banner};
 use crate::application::UpdateUiState;
 use crate::diagnostics::{self, DiagnosticEvent};
 use crate::infrastructure::platform::is_installed_build;
 use crate::infrastructure::{
-    UpdateCheckCanceller, UpdateCommand, UpdateEvent, AUTO_CHECK_INTERVAL_SECONDS, CURRENT_VERSION,
+    check_not_rollback, UpdateCheckCanceller, UpdateCommand, UpdateEvent,
+    AUTO_CHECK_INTERVAL_SECONDS, CURRENT_VERSION,
 };
 use barepdf_core::UserPreferences;
 use barepdf_i18n::{LanguageExt as _, ResolvedLanguage};
@@ -26,9 +27,16 @@ pub(crate) fn queue_update_check(
         return;
     }
     let cancellation = canceller.begin_check();
+    let last_seen_version = app.preferences.last_seen_update_version.clone();
     app.wake_pump();
     render_update_ui(window, &app);
-    if sender.send(UpdateCommand::Check(cancellation)).is_err() {
+    if sender
+        .send(UpdateCommand::Check {
+            cancelled: cancellation,
+            last_seen_version,
+        })
+        .is_err()
+    {
         app.update.mark_failed();
         render_update_ui(window, &app);
     }
@@ -48,9 +56,33 @@ pub(crate) fn handle_update_event(
             app.update.mark_current();
         }
         UpdateEvent::Available(update) => {
-            app.preferences.last_update_check_unix = Some(unix_timestamp());
-            persist_preferences(&app.preferences, preferences_path, Some(window));
-            app.update.mark_available(update);
+            match check_not_rollback(
+                update.version(),
+                app.preferences.last_seen_update_version.as_deref(),
+            ) {
+                Ok(candidate) => {
+                    let should_advance = app
+                        .preferences
+                        .last_seen_update_version
+                        .as_deref()
+                        .and_then(|raw| semver::Version::parse(raw).ok())
+                        .is_none_or(|last_seen| candidate > last_seen);
+                    if should_advance {
+                        app.preferences.last_seen_update_version =
+                            Some(update.version().to_owned());
+                    }
+                    app.preferences.last_update_check_unix = Some(unix_timestamp());
+                    persist_preferences(&app.preferences, preferences_path, Some(window));
+                    app.update.mark_available(update);
+                }
+                Err(error) => {
+                    diagnostics::warn_redacted(DiagnosticEvent::Update, &error);
+                    app.update.mark_failed();
+                    render_update_ui(window, &app);
+                    show_banner(window, error.to_string(), false);
+                    return;
+                }
+            }
         }
         UpdateEvent::DownloadProgress {
             downloaded,
@@ -481,6 +513,61 @@ mod tests {
             assert!(!window.get_toast_visible());
             assert!((window.get_toast_progress() - 0.0).abs() < 1e-6);
             assert!(window.get_banner_visible());
+        });
+    }
+
+    #[test]
+    fn handle_update_event_enforces_anti_rollback_and_advances_high_water_mark() {
+        crate::presentation::test_support::run_on_ui_thread(|| {
+            let window = AppWindow::new().expect("slint app window");
+            let temp_dir = tempfile::tempdir().expect("temp dir");
+            let prefs_path = temp_dir.path().join("preferences.json");
+            let preferences = UserPreferences {
+                last_seen_update_version: Some("2.0.0".to_owned()),
+                ..Default::default()
+            };
+            let state = Rc::new(RefCell::new(AppState::new(preferences)));
+
+            // Downgrade must be rejected without lowering last_seen_update_version.
+            let older = VerifiedUpdate::for_test("1.9.0", "a".repeat(64), 1024);
+            handle_update_event(UpdateEvent::Available(older), &window, &state, &prefs_path);
+            assert_eq!(state.borrow().update.ui_state(), UpdateUiState::Error);
+            assert_eq!(
+                state
+                    .borrow()
+                    .preferences
+                    .last_seen_update_version
+                    .as_deref(),
+                Some("2.0.0")
+            );
+            assert!(window.get_banner_visible());
+            assert!(window.get_banner_text().as_str().contains("rollback"));
+
+            // Equal version is accepted without changing the high-water mark.
+            let equal = VerifiedUpdate::for_test("2.0.0", "b".repeat(64), 1024);
+            handle_update_event(UpdateEvent::Available(equal), &window, &state, &prefs_path);
+            assert_eq!(state.borrow().update.ui_state(), UpdateUiState::Available);
+            assert_eq!(
+                state
+                    .borrow()
+                    .preferences
+                    .last_seen_update_version
+                    .as_deref(),
+                Some("2.0.0")
+            );
+
+            // Newer version advances the high-water mark.
+            let newer = VerifiedUpdate::for_test("2.1.0", "c".repeat(64), 1024);
+            handle_update_event(UpdateEvent::Available(newer), &window, &state, &prefs_path);
+            assert_eq!(state.borrow().update.ui_state(), UpdateUiState::Available);
+            assert_eq!(
+                state
+                    .borrow()
+                    .preferences
+                    .last_seen_update_version
+                    .as_deref(),
+                Some("2.1.0")
+            );
         });
     }
 }

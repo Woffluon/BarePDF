@@ -241,7 +241,10 @@ fn render_page_dimension_bounds_and_invalid_page_index() {
     ] {
         let res = doc.render_page(PageIndex::zero(), w, h, Rotation::Degrees0);
         assert!(
-            matches!(res, Err(PdfError::RenderingFailed { page_index: 0, .. })),
+            matches!(
+                res,
+                Err(PdfError::RenderingFailed { page_index, .. }) if page_index == PageIndex::zero()
+            ),
             "render_page({w}, {h}) must fail with RenderingFailed"
         );
     }

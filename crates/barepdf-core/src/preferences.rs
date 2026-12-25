@@ -884,6 +884,8 @@ pub struct UserPreferences {
     pub sidebar_visible: bool,
     pub update_checks_enabled: Option<bool>,
     pub last_update_check_unix: Option<u64>,
+    #[serde(default)]
+    pub last_seen_update_version: Option<String>,
     pub active_tab_index: usize,
     #[serde(deserialize_with = "deserialize_open_tabs")]
     pub open_tabs: Vec<DocumentSession>,
@@ -916,6 +918,7 @@ impl Default for UserPreferences {
             sidebar_visible: true,
             update_checks_enabled: None,
             last_update_check_unix: None,
+            last_seen_update_version: None,
             active_tab_index: 0,
             open_tabs: Vec::new(),
             paper_tint: 0,
@@ -1073,8 +1076,19 @@ mod tests {
 
         assert_eq!(preferences.paper_tint, 0);
         assert_eq!(preferences.open_tabs, []);
+        assert_eq!(preferences.last_seen_update_version, None);
+        assert_eq!(legacy_preferences.last_seen_update_version, None);
         assert!(!preferences.welcome_manifesto_seen);
         assert!(!legacy_preferences.welcome_manifesto_seen);
+
+        let with_version: UserPreferences =
+            serde_json::from_str(r#"{"last_seen_update_version":"1.34.0"}"#).unwrap();
+        assert_eq!(
+            with_version.last_seen_update_version.as_deref(),
+            Some("1.34.0")
+        );
+        let serialized = serde_json::to_string(&with_version).unwrap();
+        assert!(serialized.contains(r#""last_seen_update_version":"1.34.0""#));
     }
 
     #[test]

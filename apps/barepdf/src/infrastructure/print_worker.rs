@@ -635,7 +635,7 @@ mod tests {
             _rotation: Rotation,
         ) -> Result<RawBitmap, PdfError> {
             let page = u8::try_from(page_index.get()).map_err(|_| PdfError::RenderingFailed {
-                page_index: page_index.get(),
+                page_index,
                 reason: "fake page index exceeds u8".into(),
             })?;
             let pixels = vec![page, 2, 3, 255];

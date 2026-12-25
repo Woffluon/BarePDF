@@ -35,6 +35,7 @@ impl SecretPassword {
     }
 
     /// Returns the raw internal bytes for unit tests.
+    #[cfg(any(test, feature = "test-util"))]
     #[doc(hidden)]
     #[must_use]
     pub fn bytes_for_test(&self) -> &[u8] {

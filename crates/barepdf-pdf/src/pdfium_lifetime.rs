@@ -1,8 +1,20 @@
 use barepdf_core::PdfError;
 use pdfium_render::prelude::Pdfium;
+use sha2::{Digest, Sha256};
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Condvar, Mutex, MutexGuard, OnceLock};
+
+#[cfg(windows)]
+const EXPECTED_WINDOWS_PDFIUM_DLL_SHA256: &str =
+    "03cc8de22238ea9ffbbf41703f8ef8aae77faeab735583815481f5c2c70a63c7";
+
+fn poisoned_gate_error() -> PdfError {
+    PdfError::PlatformError(
+        "PDFium FFI gate is poisoned; underlying PDFium state may be inconsistent".into(),
+    )
+}
 
 static PDFIUM: OnceLock<Pdfium> = OnceLock::new();
 static PDFIUM_INIT: Mutex<()> = Mutex::new(());
@@ -53,27 +65,53 @@ impl PriorityFfiGate {
     }
 
     /// Acquires exclusive access to the FFI gate according to `priority`.
-    #[must_use]
-    pub fn acquire(&self, priority: FfiPriority) -> PriorityFfiGuard<'_> {
+    ///
+    /// Fails closed if the gate has been poisoned by a prior panic while holding the guard or
+    /// locking its internal state.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`PdfError::PlatformError`] when the gate is poisoned.
+    pub fn acquire(&self, priority: FfiPriority) -> Result<PriorityFfiGuard<'_>, PdfError> {
+        if self.is_poisoned() {
+            return Err(poisoned_gate_error());
+        }
         let start = std::time::Instant::now();
         match priority {
             FfiPriority::Interactive => {
-                let mut state = self.lock_state();
+                let mut state = self.lock_state()?;
+                if self.is_poisoned() {
+                    return Err(poisoned_gate_error());
+                }
                 state.interactive_waiters = state.interactive_waiters.saturating_add(1);
                 self.interactive_waiters
                     .store(state.interactive_waiters, Ordering::Release);
-                while state.held {
-                    state = self.wait_state(&self.interactive_cvar, state);
+                while state.held && !self.is_poisoned() {
+                    state = match self.wait_state(&self.interactive_cvar, state) {
+                        Ok(s) => s,
+                        Err(err) => {
+                            self.interactive_waiters.fetch_sub(1, Ordering::Release);
+                            return Err(err);
+                        }
+                    };
                 }
                 state.interactive_waiters = state.interactive_waiters.saturating_sub(1);
                 self.interactive_waiters
                     .store(state.interactive_waiters, Ordering::Release);
+                if self.is_poisoned() {
+                    self.interactive_cvar.notify_all();
+                    self.background_cvar.notify_all();
+                    return Err(poisoned_gate_error());
+                }
                 state.held = true;
             }
             FfiPriority::Background => {
-                let mut state = self.lock_state();
-                while state.held || state.interactive_waiters > 0 {
-                    state = self.wait_state(&self.background_cvar, state);
+                let mut state = self.lock_state()?;
+                while !self.is_poisoned() && (state.held || state.interactive_waiters > 0) {
+                    state = self.wait_state(&self.background_cvar, state)?;
+                }
+                if self.is_poisoned() {
+                    return Err(poisoned_gate_error());
                 }
                 state.held = true;
             }
@@ -91,7 +129,7 @@ impl PriorityFfiGate {
                 "Background FFI gate wait exceeded 2s"
             );
         }
-        PriorityFfiGuard { gate: self }
+        Ok(PriorityFfiGuard { gate: self })
     }
 
     /// Returns `true` when at least one interactive caller is waiting to acquire the gate.
@@ -115,10 +153,12 @@ impl PriorityFfiGate {
         }
     }
 
-    fn lock_state(&self) -> MutexGuard<'_, GateState> {
-        self.state.lock().unwrap_or_else(|poisoned| {
+    fn lock_state(&self) -> Result<MutexGuard<'_, GateState>, PdfError> {
+        self.state.lock().map_err(|_| {
             self.mark_poisoned("FFI gate state mutex poisoned on lock");
-            poisoned.into_inner()
+            self.interactive_cvar.notify_all();
+            self.background_cvar.notify_all();
+            poisoned_gate_error()
         })
     }
 
@@ -126,10 +166,12 @@ impl PriorityFfiGate {
         &self,
         cvar: &Condvar,
         guard: MutexGuard<'a, GateState>,
-    ) -> MutexGuard<'a, GateState> {
-        cvar.wait(guard).unwrap_or_else(|poisoned| {
+    ) -> Result<MutexGuard<'a, GateState>, PdfError> {
+        cvar.wait(guard).map_err(|_| {
             self.mark_poisoned("FFI gate state mutex poisoned on wait");
-            poisoned.into_inner()
+            self.interactive_cvar.notify_all();
+            self.background_cvar.notify_all();
+            poisoned_gate_error()
         })
     }
 }
@@ -146,9 +188,16 @@ impl Drop for PriorityFfiGuard<'_> {
             self.gate
                 .mark_poisoned("thread panicked while holding PDFium FFI guard");
         }
-        let mut state = self.gate.lock_state();
+        let mut state = self.gate.state.lock().unwrap_or_else(|poisoned| {
+            self.gate
+                .mark_poisoned("FFI gate state mutex poisoned on drop");
+            poisoned.into_inner()
+        });
         state.held = false;
-        if state.interactive_waiters > 0 {
+        if self.gate.is_poisoned() {
+            self.gate.interactive_cvar.notify_all();
+            self.gate.background_cvar.notify_all();
+        } else if state.interactive_waiters > 0 {
             self.gate.interactive_cvar.notify_one();
         } else {
             self.gate.background_cvar.notify_one();
@@ -157,15 +206,20 @@ impl Drop for PriorityFfiGuard<'_> {
 }
 
 /// Yields the FFI gate between pages when a background operation detects a waiting interactive task.
+///
+/// # Errors
+///
+/// Returns [`PdfError::PlatformError`] if the gate becomes poisoned while re-acquiring.
 pub fn yield_ffi_between_pages<'a>(
     gate: &'a PriorityFfiGate,
     guard: &mut Option<PriorityFfiGuard<'a>>,
-) {
+) -> Result<(), PdfError> {
     if gate.has_interactive_waiters() {
         drop(guard.take());
         std::thread::yield_now();
-        *guard = Some(gate.acquire(FfiPriority::Background));
+        *guard = Some(gate.acquire(FfiPriority::Background)?);
     }
+    Ok(())
 }
 
 /// Returns the global process-wide `PDFium` priority FFI gate.
@@ -175,17 +229,23 @@ pub fn pdfium_ffi_gate() -> &'static PriorityFfiGate {
 }
 
 /// Acquires the global `PDFium` FFI gate with the specified priority.
-#[must_use]
-pub fn acquire_pdfium_ffi(priority: FfiPriority) -> PriorityFfiGuard<'static> {
+///
+/// # Errors
+///
+/// Returns [`PdfError::PlatformError`] if the global gate is poisoned.
+pub fn acquire_pdfium_ffi(priority: FfiPriority) -> Result<PriorityFfiGuard<'static>, PdfError> {
     PDFIUM_FFI_GATE.acquire(priority)
 }
 
-/// Acquires the global process-wide lock for thread-unsafe `PDFium` FFI interactions at [`FfiPriority::Background`] priority.
+/// Acquires the global process-wide lock for thread-unsafe `PDFium` FFI interactions at
+/// [`FfiPriority::Background`] priority.
 ///
-/// Automatically recovers from mutex poisoning if a previous thread panicked while
-/// holding the lock.
-#[must_use]
-pub fn pdfium_ffi_lock() -> PriorityFfiGuard<'static> {
+/// Fails closed if a previous thread panicked while holding the lock.
+///
+/// # Errors
+///
+/// Returns [`PdfError::PlatformError`] if the global gate is poisoned.
+pub fn pdfium_ffi_lock() -> Result<PriorityFfiGuard<'static>, PdfError> {
     acquire_pdfium_ffi(FfiPriority::Background)
 }
 
@@ -278,6 +338,46 @@ fn resolve_pdfium_library_path(exe: &Path, dll_name: impl AsRef<Path>) -> Option
     resolve_pdfium_library_path_with_policy(exe, dll_name, allow_fallbacks)
 }
 
+/// Computes the SHA-256 digest of `path` and verifies it matches `expected_hex` (case-insensitive).
+///
+/// # Errors
+///
+/// Returns [`PdfError::PlatformError`] if the file cannot be read or the digest does not match.
+#[doc(hidden)]
+pub fn verify_library_sha256(path: &Path, expected_hex: &str) -> Result<(), PdfError> {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut file = std::fs::File::open(path).map_err(|error| {
+        PdfError::PlatformError(format!(
+            "Failed to open PDFium library for integrity check: {error}"
+        ))
+    })?;
+    let mut hasher = Sha256::new();
+    let mut buffer = [0_u8; 16 * 1024];
+    loop {
+        let bytes_read = file.read(&mut buffer).map_err(|error| {
+            PdfError::PlatformError(format!(
+                "Failed to read PDFium library for integrity check: {error}"
+            ))
+        })?;
+        if bytes_read == 0 {
+            break;
+        }
+        hasher.update(&buffer[..bytes_read]);
+    }
+    let digest = hasher.finalize();
+    let mut actual = String::with_capacity(64);
+    for byte in digest {
+        actual.push(HEX[usize::from(byte >> 4)] as char);
+        actual.push(HEX[usize::from(byte & 0x0f)] as char);
+    }
+    if !actual.eq_ignore_ascii_case(expected_hex) {
+        return Err(PdfError::PlatformError(format!(
+            "PDFium library SHA-256 mismatch: expected {expected_hex}, got {actual}"
+        )));
+    }
+    Ok(())
+}
+
 pub(crate) fn process_pdfium() -> Result<&'static Pdfium, PdfError> {
     if let Some(pdfium) = PDFIUM.get() {
         return Ok(pdfium);
@@ -310,6 +410,8 @@ pub(crate) fn process_pdfium() -> Result<&'static Pdfium, PdfError> {
             "Resolved PDFium library path must be absolute".into(),
         ));
     }
+    #[cfg(windows)]
+    verify_library_sha256(&library_path, EXPECTED_WINDOWS_PDFIUM_DLL_SHA256)?;
     let bindings = Pdfium::bind_to_library(library_path).map_err(|error| {
         PdfError::PlatformError(format!("Failed to bind PDFium library: {error}"))
     })?;
@@ -448,17 +550,49 @@ mod tests {
     }
 
     #[test]
-    fn priority_ffi_gate_records_poison_flag_on_guard_panic() {
+    fn priority_ffi_gate_fails_closed_on_guard_panic() {
         let gate = std::sync::Arc::new(PriorityFfiGate::new());
         assert!(!gate.is_poisoned());
         let g = std::sync::Arc::clone(&gate);
         let handle = std::thread::spawn(move || {
-            let _guard = g.acquire(FfiPriority::Background);
+            let _guard = g.acquire(FfiPriority::Background).expect("acquire");
             panic!("simulated panic holding gate");
         });
         assert!(handle.join().is_err());
         assert!(gate.is_poisoned());
-        // Recovery remains non-breaking while exposing poisoned state.
-        let _guard = gate.acquire(FfiPriority::Interactive);
+        assert!(matches!(
+            gate.acquire(FfiPriority::Interactive),
+            Err(PdfError::PlatformError(_))
+        ));
+        assert!(matches!(
+            gate.acquire(FfiPriority::Background),
+            Err(PdfError::PlatformError(_))
+        ));
+    }
+
+    #[test]
+    fn verify_library_sha256_accepts_matching_digest_and_rejects_mismatch() {
+        let temp = tempdir().expect("create temp dir");
+        let fake_dll = temp.path().join("pdfium.dll");
+        fs::write(&fake_dll, b"barepdf-test-dll").expect("write fake dll");
+
+        // SHA-256("barepdf-test-dll")
+        let mut hasher = Sha256::new();
+        hasher.update(b"barepdf-test-dll");
+        let expected = hasher
+            .finalize()
+            .iter()
+            .fold(String::with_capacity(64), |mut out, b| {
+                use std::fmt::Write as _;
+                let _ = write!(out, "{b:02x}");
+                out
+            });
+
+        assert!(verify_library_sha256(&fake_dll, &expected).is_ok());
+        assert!(verify_library_sha256(&fake_dll, &expected.to_uppercase()).is_ok());
+        assert!(matches!(
+            verify_library_sha256(&fake_dll, &"0".repeat(64)),
+            Err(PdfError::PlatformError(_))
+        ));
     }
 }

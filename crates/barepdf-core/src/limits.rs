@@ -1,4 +1,4 @@
-use crate::PageCount;
+use crate::{PageCount, PageIndex};
 
 pub const MAX_DOCUMENT_PAGES: u32 = 10_000;
 pub const MAX_OPEN_TABS: usize = 16;
@@ -68,7 +68,7 @@ pub fn sanitize_render_dimensions(
         || height > MAX_SAFE_RENDER_DIMENSION
     {
         Err(crate::error::PdfError::RenderingFailed {
-            page_index: 0,
+            page_index: PageIndex::zero(),
             reason: format!("Dimensions {width}x{height} are out of safe rendering bounds"),
         })
     } else {

@@ -190,16 +190,14 @@ impl From<ConversionError> for PdfError {
                 )),
             },
             ConversionError::ImageEncoding { page_index, source } => Self::RenderingFailed {
-                page_index: page_index.get(),
+                page_index,
                 reason: source.to_string(),
             },
             ConversionError::InvalidPageSelection(reason) => Self::InvalidPdfReason(reason),
             ConversionError::DuplicatePage(page) => {
                 Self::InvalidPdfReason(format!("Page {page} was selected more than once"))
             }
-            ConversionError::OcrNotSupported { .. } => {
-                Self::UnsupportedCapability { capability: "ocr" }
-            }
+            ConversionError::OcrNotSupported { pages } => Self::OcrNotSupported { pages },
             ConversionError::ImageEncoderUnavailable => Self::UnsupportedCapability {
                 capability: "image_encoder",
             },
@@ -688,7 +686,7 @@ mod tests {
         };
         assert!(matches!(
             PdfError::from(conv_encode),
-            PdfError::RenderingFailed { page_index: 3, .. }
+            PdfError::RenderingFailed { page_index, .. } if page_index == PageIndex::from_raw(3)
         ));
     }
 
