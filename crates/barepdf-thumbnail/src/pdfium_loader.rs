@@ -106,7 +106,7 @@ impl Error for PdfiumLoadError {
 pub fn get_installed_pdfium_path(hinstance: HMODULE) -> Result<PathBuf, PdfiumLoadError> {
     resolve_pdfium_path_with(|buffer| {
         // SAFETY: `buffer` is writable UTF-16 storage supplied with its exact element count.
-        unsafe { GetModuleFileNameW(hinstance, buffer) }
+        unsafe { GetModuleFileNameW(Some(hinstance), buffer) }
     })
 }
 

@@ -5,7 +5,7 @@ use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
 use barepdf_core::{EncodedImageFormat, ImageDecoder, ImageEncodeError, ImageEncoder, RawBitmap};
-use windows::core::{PWSTR, VARIANT};
+use windows::core::PWSTR;
 use windows::Win32::Foundation::{HGLOBAL, RPC_E_CHANGED_MODE};
 use windows::Win32::Graphics::Imaging::{
     CLSID_WICImagingFactory, GUID_ContainerFormatJpeg, GUID_ContainerFormatPng,
@@ -24,7 +24,7 @@ use windows::Win32::System::Com::{
     CoCreateInstance, CoInitializeEx, CoUninitialize, IStream, CLSCTX_INPROC_SERVER,
     COINIT_APARTMENTTHREADED, STREAM_SEEK_SET,
 };
-use windows::Win32::System::Variant::VT_R4;
+use windows::Win32::System::Variant::{VARIANT, VT_R4};
 
 #[derive(Debug, Clone, Copy, Default)]
 pub struct WindowsImageEncoder;

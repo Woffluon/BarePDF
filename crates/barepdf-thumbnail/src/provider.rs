@@ -303,9 +303,9 @@ fn read_stream(stream: &IStream) -> ThumbnailResult<ZeroizingPdfBytes> {
 }
 
 impl IInitializeWithStream_Impl for BarePdfThumbnailProvider_Impl {
-    fn Initialize(&self, pstream: Option<&IStream>, _grfmode: u32) -> Result<()> {
+    fn Initialize(&self, pstream: windows_core::Ref<'_, IStream>, _grfmode: u32) -> Result<()> {
         std::panic::catch_unwind(|| {
-            self.initialize(pstream)
+            self.initialize(pstream.as_ref())
                 .map_err(ThumbnailError::into_com_error)
         })
         .unwrap_or_else(|_panic| {

@@ -4,6 +4,11 @@
     not(test),
     deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)
 )]
+#![allow(
+    clippy::ref_as_ptr,
+    clippy::inline_always,
+    reason = "emitted on sibling impls by windows-implement 0.60.2 #[implement] proc-macro"
+)]
 
 #[cfg(panic = "abort")]
 compile_error!(
@@ -17,10 +22,10 @@ pub mod provider;
 use provider::BarePdfThumbnailProvider;
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicIsize, AtomicUsize, Ordering};
-use windows::core::{implement, Error, IUnknown, Interface, Result, GUID, HRESULT};
+use windows::core::{implement, Error, IUnknown, Interface, Ref, Result, BOOL, GUID, HRESULT};
 use windows::Win32::Foundation::{
-    BOOL, CLASS_E_CLASSNOTAVAILABLE, CLASS_E_NOAGGREGATION, E_POINTER, E_UNEXPECTED, HMODULE,
-    S_FALSE, S_OK,
+    CLASS_E_CLASSNOTAVAILABLE, CLASS_E_NOAGGREGATION, E_POINTER, E_UNEXPECTED, HMODULE, S_FALSE,
+    S_OK,
 };
 use windows::Win32::System::Com::{IClassFactory, IClassFactory_Impl};
 use windows::Win32::System::SystemServices::DLL_PROCESS_ATTACH;
@@ -103,7 +108,7 @@ pub(crate) fn is_aligned_mut_ptr<T>(ptr: *mut T) -> bool {
 impl IClassFactory_Impl for BarePdfClassFactory_Impl {
     fn CreateInstance(
         &self,
-        punkouter: Option<&IUnknown>,
+        punkouter: Ref<'_, IUnknown>,
         riid: *const GUID,
         ppvobject: *mut *mut c_void,
     ) -> Result<()> {
@@ -296,11 +301,11 @@ mod tests {
         let factory: IClassFactory = BarePdfClassFactory::new().into();
 
         // SAFETY: `factory` is a valid in-process `IClassFactory` instance.
-        assert!(unsafe { factory.LockServer(BOOL::from(true)) }.is_ok());
+        assert!(unsafe { factory.LockServer(true) }.is_ok());
         // SAFETY: `DllCanUnloadNow` reads atomic state without pointer arguments.
         assert_eq!(unsafe { DllCanUnloadNow() }, S_FALSE);
 
         // SAFETY: Matching unlock call on the same valid `IClassFactory` instance.
-        assert!(unsafe { factory.LockServer(BOOL::from(false)) }.is_ok());
+        assert!(unsafe { factory.LockServer(false) }.is_ok());
     }
 }

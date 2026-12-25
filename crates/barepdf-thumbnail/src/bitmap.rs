@@ -12,7 +12,7 @@ impl Drop for OwnedBitmap {
     fn drop(&mut self) {
         // SAFETY: This type owns the HBITMAP returned by CreateDIBSection until into_raw().
         unsafe {
-            let _ = DeleteObject(self.0);
+            let _ = DeleteObject(self.0.into());
         }
     }
 }
@@ -102,11 +102,11 @@ pub fn create_32bit_dib_section(width: u32, height: u32, rgba_pixels: &[u8]) -> 
     let hbitmap = OwnedBitmap(
         unsafe {
             CreateDIBSection(
-                HDC::default(),
+                Some(HDC::default()),
                 &raw const bmi,
                 DIB_RGB_COLORS,
                 &raw mut bits_ptr,
-                HANDLE::default(),
+                Some(HANDLE::default()),
                 0,
             )
         }
@@ -183,7 +183,7 @@ mod tests {
         assert!(!hbmp.is_invalid());
         // SAFETY: `hbmp` was just created by `create_32bit_dib_section` and is owned by this test.
         unsafe {
-            let _ = DeleteObject(hbmp);
+            let _ = DeleteObject(hbmp.into());
         }
     }
 }

@@ -89,7 +89,7 @@ fn test_concurrent_get_thumbnail_stress_8_threads() {
                         assert_eq!(alpha, WTSAT_ARGB);
                         // SAFETY: `hbmp` is owned by this test when `GetThumbnail` succeeds.
                         unsafe {
-                            let _ = DeleteObject(hbmp);
+                            let _ = DeleteObject(hbmp.into());
                         }
                     }
                     Err(err) => {
