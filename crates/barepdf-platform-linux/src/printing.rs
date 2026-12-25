@@ -6,6 +6,7 @@ use barepdf_platform::printing::{
     Copies, InstalledPrinter, PrintDuplex, PrintError, PrintJobId, PrintOrientation, PrintPage,
     PrintRange, PrintSelection, PrinterDialog, PrinterSink,
 };
+use std::borrow::Cow;
 use std::io::{self, Write as _};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -64,10 +65,11 @@ pub fn enumerate_installed_printers() -> Vec<InstalledPrinter> {
 /// Enumerates installed printers using a specific [`CommandRunner`].
 #[must_use]
 pub fn enumerate_printers_with_runner(runner: &dyn CommandRunner) -> Vec<InstalledPrinter> {
-    let a_output = match runner.run("lpstat", &["-a"]) {
-        Ok(output) if output.status_success => String::from_utf8_lossy(&output.stdout).to_string(),
+    let raw_a_output = match runner.run("lpstat", &["-a"]) {
+        Ok(output) if output.status_success => output.stdout,
         _ => return Vec::new(),
     };
+    let a_output = String::from_utf8_lossy(&raw_a_output);
 
     let default_dest = match runner.run("lpstat", &["-d"]) {
         Ok(output) if output.status_success => {
@@ -299,93 +301,93 @@ fn io_error_code(err: &io::Error) -> u32 {
 }
 
 fn push_common_cups_options(
-    args: &mut Vec<String>,
+    args: &mut Vec<Cow<'_, str>>,
     orientation: PrintOrientation,
     duplex: PrintDuplex,
 ) {
     match orientation {
         PrintOrientation::Portrait => {
-            args.push("-o".to_string());
-            args.push("orientation-requested=3".to_string());
+            args.push(Cow::Borrowed("-o"));
+            args.push(Cow::Borrowed("orientation-requested=3"));
         }
         PrintOrientation::Landscape => {
-            args.push("-o".to_string());
-            args.push("orientation-requested=4".to_string());
+            args.push(Cow::Borrowed("-o"));
+            args.push(Cow::Borrowed("orientation-requested=4"));
         }
         PrintOrientation::Auto => {}
     }
     match duplex {
         PrintDuplex::TwoSidedLongEdge => {
-            args.push("-o".to_string());
-            args.push("sides=two-sided-long-edge".to_string());
+            args.push(Cow::Borrowed("-o"));
+            args.push(Cow::Borrowed("sides=two-sided-long-edge"));
         }
         PrintDuplex::TwoSidedShortEdge => {
-            args.push("-o".to_string());
-            args.push("sides=two-sided-short-edge".to_string());
+            args.push(Cow::Borrowed("-o"));
+            args.push(Cow::Borrowed("sides=two-sided-short-edge"));
         }
         PrintDuplex::OneSided => {
-            args.push("-o".to_string());
-            args.push("sides=one-sided".to_string());
+            args.push(Cow::Borrowed("-o"));
+            args.push(Cow::Borrowed("sides=one-sided"));
         }
     }
 }
 
-fn build_lp_args(
-    printer_name: &str,
+fn build_lp_args<'a>(
+    printer_name: &'a str,
     copies: u16,
-    title: Option<&str>,
+    title: Option<&'a str>,
     orientation: PrintOrientation,
     duplex: PrintDuplex,
-    page_files: &[PathBuf],
-) -> Result<Vec<String>, PrintError> {
+    page_files: &'a [PathBuf],
+) -> Result<Vec<Cow<'a, str>>, PrintError> {
     let mut args = Vec::new();
     if !printer_name.is_empty() {
         validate_cups_printer_name(printer_name)?;
-        args.push("-d".to_string());
-        args.push(printer_name.to_string());
+        args.push(Cow::Borrowed("-d"));
+        args.push(Cow::Borrowed(printer_name));
     }
     if copies > 1 {
-        args.push("-n".to_string());
-        args.push(copies.to_string());
+        args.push(Cow::Borrowed("-n"));
+        args.push(Cow::Owned(copies.to_string()));
     }
     if let Some(title) = title {
         validate_cups_title(title)?;
-        args.push("-t".to_string());
-        args.push(title.to_string());
+        args.push(Cow::Borrowed("-t"));
+        args.push(Cow::Borrowed(title));
     }
     push_common_cups_options(&mut args, orientation, duplex);
-    args.push("--".to_string());
+    args.push(Cow::Borrowed("--"));
     for path in page_files {
-        args.push(path.to_string_lossy().to_string());
+        args.push(path.to_string_lossy());
     }
     Ok(args)
 }
 
-fn build_lpr_args(
-    printer_name: &str,
+fn build_lpr_args<'a>(
+    printer_name: &'a str,
     copies: u16,
-    title: Option<&str>,
+    title: Option<&'a str>,
     orientation: PrintOrientation,
     duplex: PrintDuplex,
-    page_files: &[PathBuf],
-) -> Result<Vec<String>, PrintError> {
+    page_files: &'a [PathBuf],
+) -> Result<Vec<Cow<'a, str>>, PrintError> {
     let mut args = Vec::new();
     if !printer_name.is_empty() {
         validate_cups_printer_name(printer_name)?;
-        args.push(format!("-P{printer_name}"));
+        args.push(Cow::Owned(format!("-P{printer_name}")));
     }
     if copies > 1 {
-        args.push(format!("-#{copies}"));
+        args.push(Cow::Owned(format!("-#{copies}")));
     }
     if let Some(title) = title {
         validate_cups_title(title)?;
-        args.push("-T".to_string());
-        args.push(title.to_string());
+        args.push(Cow::Borrowed("-T"));
+        args.push(Cow::Borrowed(title));
     }
     push_common_cups_options(&mut args, orientation, duplex);
-    args.push("--".to_string());
+    args.push(Cow::Borrowed("--"));
     for path in page_files {
-        args.push(path.to_string_lossy().to_string());
+        args.push(path.to_string_lossy());
     }
     Ok(args)
 }
@@ -566,7 +568,7 @@ impl PrinterSink for LinuxPrinterSink {
             self.duplex,
             &self.page_files,
         )?;
-        let lp_args_refs: Vec<&str> = lp_args.iter().map(String::as_str).collect();
+        let lp_args_refs: Vec<&str> = lp_args.iter().map(Cow::as_ref).collect();
         match cmd_runner.run("lp", &lp_args_refs) {
             Ok(output) if output.status_success => {
                 tracing::info!(job_id = self.job_id.get(), "Spool job finished via lp");
@@ -598,7 +600,7 @@ impl PrinterSink for LinuxPrinterSink {
             self.duplex,
             &self.page_files,
         )?;
-        let fallback_args_refs: Vec<&str> = lpr_args.iter().map(String::as_str).collect();
+        let fallback_args_refs: Vec<&str> = lpr_args.iter().map(Cow::as_ref).collect();
         match cmd_runner.run("lpr", &fallback_args_refs) {
             Ok(output) if output.status_success => {
                 tracing::info!(job_id = self.job_id.get(), "Spool job finished via lpr");
