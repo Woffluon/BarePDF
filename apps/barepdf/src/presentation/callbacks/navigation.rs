@@ -7,7 +7,7 @@ use barepdf_core::{
 };
 use barepdf_i18n::LanguageExt as _;
 use barepdf_render::{RenderCommand, RenderScheduler};
-use barepdf_ui::AppWindow;
+use barepdf_ui::{AppWindow, ToolsState};
 use slint::{ComponentHandle, SharedString};
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
@@ -669,7 +669,7 @@ pub(super) enum ClipboardPasteAction {
 }
 
 fn paste_blocked_by_overlay(window: &AppWindow) -> bool {
-    window.get_tools_open()
+    window.global::<ToolsState>().get_tools_open()
         || window.get_print_preview_open()
         || window.get_settings_open()
         || window.get_sign_modal_open()

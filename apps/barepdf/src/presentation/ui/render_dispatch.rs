@@ -30,8 +30,8 @@ use barepdf_render::{
     Priority, RenderCommand, RenderError, RenderErrorEvent, RenderEvent, RenderJob, RenderKind,
     RenderScheduler, TextGeometryFetchedEvent,
 };
-use barepdf_ui::AppWindow;
-use slint::{Image, Rgba8Pixel, SharedPixelBuffer, SharedString};
+use barepdf_ui::{AppWindow, ToolsState};
+use slint::{ComponentHandle, Image, Rgba8Pixel, SharedPixelBuffer, SharedString};
 use std::cell::RefCell;
 use std::collections::HashSet;
 use std::path::Path;
@@ -190,8 +190,9 @@ pub(crate) fn handle_render_event(
             refresh_recent_files(&mut app, window);
             refresh_tab_model(&app, window);
             refresh_thumbnail_model(&mut app, window);
-            if window.get_tools_open() && app.tools.tools_source_path.is_none() {
-                let range = window.get_tools_page_range().to_string();
+            let tools = window.global::<ToolsState>();
+            if tools.get_tools_open() && app.tools.tools_source_path.is_none() {
+                let range = tools.get_tools_page_range().to_string();
                 app.tools.last_tools_page_range.clone_from(&range);
                 refresh_tool_thumbnails(window, &mut app, &range);
                 if window.get_current_tool() == 5 {
@@ -380,7 +381,7 @@ pub(crate) fn handle_render_event(
                 return;
             }
             apply_fetched_page_dimensions(&mut app, window, document_id, start, &dimensions);
-            if window.get_tools_open() && window.get_current_tool() == 5 {
+            if window.global::<ToolsState>().get_tools_open() && window.get_current_tool() == 5 {
                 let preview_idx =
                     u32::try_from(window.get_crop_preview_page_index().max(0)).unwrap_or(0);
                 let dims_len = u32::try_from(dimensions.len()).unwrap_or(u32::MAX);
@@ -776,7 +777,9 @@ fn requeue_visible_tool_thumbnails_for_generation(
     scheduler: &RenderScheduler,
     window: &AppWindow,
 ) {
-    if !window.get_tools_open() || !(1..=6).contains(&window.get_current_tool()) {
+    if !window.global::<ToolsState>().get_tools_open()
+        || !(1..=6).contains(&window.get_current_tool())
+    {
         return;
     }
     let first_visible =
@@ -835,7 +838,9 @@ pub(super) fn ensure_missing_thumbnails_queued(
         }
     };
 
-    if window.get_tools_open() && (1..=6).contains(&window.get_current_tool()) {
+    if window.global::<ToolsState>().get_tools_open()
+        && (1..=6).contains(&window.get_current_tool())
+    {
         try_queue_range(app, app.tools.tool_thumbnail_window);
     }
     let thumbnails_tab_active =

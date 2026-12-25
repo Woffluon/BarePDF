@@ -20,7 +20,7 @@ pub use generated::*;
 mod tests {
     use super::{
         AppWindow, BookmarkItem, FreeTextItem, OutlineItem, OverlayRectData, PageItem,
-        RecentFileItem, SelectionBox, TabItem, ThumbnailItem, ToolLogItem,
+        RecentFileItem, SelectionBox, TabItem, ThumbnailItem, ToolLogItem, ToolsState,
     };
     use slint::{Color, Image, Model, ModelRc, SharedString, VecModel};
     use std::rc::Rc;
@@ -264,6 +264,39 @@ mod tests {
         assert!(slint_dialog.contains("24pt"));
     }
 
+    fn assert_tools_state_api<'a>(_: &ToolsState<'a>) {
+        type ToolsBoolGetter<'b> = fn(&ToolsState<'b>) -> bool;
+        type ToolsBoolSetter<'b> = fn(&ToolsState<'b>, bool);
+        type ToolsFloatGetter<'b> = fn(&ToolsState<'b>) -> f32;
+        type ToolsFloatSetter<'b> = fn(&ToolsState<'b>, f32);
+        type ToolsStringGetter<'b> = fn(&ToolsState<'b>) -> SharedString;
+        type ToolsStringSetter<'b> = fn(&ToolsState<'b>, SharedString);
+        type ToolLogModelSetter<'b> = fn(&ToolsState<'b>, ModelRc<ToolLogItem>);
+        type ToolLogModelGetter<'b> = fn(&ToolsState<'b>) -> ModelRc<ToolLogItem>;
+
+        let _: ToolLogModelSetter<'a> = ToolsState::set_tools_logs;
+        let _: ToolLogModelGetter<'a> = ToolsState::get_tools_logs;
+        let _: ToolsFloatGetter<'a> = ToolsState::get_tools_progress;
+        let _: ToolsFloatSetter<'a> = ToolsState::set_tools_progress;
+        let _: ToolsStringGetter<'a> = ToolsState::get_tools_progress_status;
+        let _: ToolsStringSetter<'a> = ToolsState::set_tools_progress_status;
+        let _: ToolsBoolGetter<'a> = ToolsState::get_tools_running_in_background;
+        let _: ToolsBoolSetter<'a> = ToolsState::set_tools_running_in_background;
+        let _: ToolsBoolGetter<'a> = ToolsState::get_tools_logs_expanded;
+        let _: ToolsBoolSetter<'a> = ToolsState::set_tools_logs_expanded;
+        let _: ToolsStringGetter<'a> = ToolsState::get_tools_background_output_path;
+        let _: ToolsStringSetter<'a> = ToolsState::set_tools_background_output_path;
+        let _: ToolsStringSetter<'a> = ToolsState::set_text_tools_hide_background;
+        let _: ToolsStringSetter<'a> = ToolsState::set_text_tools_log_title;
+        let _: ToolsStringSetter<'a> = ToolsState::set_text_tools_log_clear;
+        let _: ToolsStringSetter<'a> = ToolsState::set_text_tools_log_empty;
+        let _: ToolsStringSetter<'a> = ToolsState::set_text_tools_crop_unit_pt;
+        let _: ToolsStringSetter<'a> = ToolsState::set_text_tools_crop_unit_px;
+        let _: ToolsStringSetter<'a> = ToolsState::set_text_tools_crop_canvas_hint;
+        let _: ToolsStringSetter<'a> = ToolsState::set_text_tools_crop_preview_prev;
+        let _: ToolsStringSetter<'a> = ToolsState::set_text_tools_crop_preview_next;
+    }
+
     #[test]
     fn shell_tools_crop_and_tour_properties_and_callbacks_are_exposed() {
         type VoidCallbackSetter = fn(&AppWindow, Box<dyn Fn()>);
@@ -277,11 +310,8 @@ mod tests {
         type IntSetter = fn(&AppWindow, i32);
         type FloatGetter = fn(&AppWindow) -> f32;
         type FloatSetter = fn(&AppWindow, f32);
-        type StringGetter = fn(&AppWindow) -> SharedString;
         type StringSetter = fn(&AppWindow, SharedString);
         type ToolThumbModelSetter = fn(&AppWindow, ModelRc<ThumbnailItem>);
-        type ToolLogModelSetter = fn(&AppWindow, ModelRc<ToolLogItem>);
-        type ToolLogModelGetter = fn(&AppWindow) -> ModelRc<ToolLogItem>;
 
         let void_callbacks: [VoidCallbackSetter; 5] = [
             AppWindow::on_request_paste,
@@ -299,18 +329,7 @@ mod tests {
         let _: FourFloatCallbackSetter = AppWindow::on_request_crop_margins_pt_changed;
 
         let _: ToolThumbModelSetter = AppWindow::set_tool_thumbnails;
-        let _: ToolLogModelSetter = AppWindow::set_tools_logs;
-        let _: ToolLogModelGetter = AppWindow::get_tools_logs;
-        let _: FloatGetter = AppWindow::get_tools_progress;
-        let _: FloatSetter = AppWindow::set_tools_progress;
-        let _: StringGetter = AppWindow::get_tools_progress_status;
-        let _: StringSetter = AppWindow::set_tools_progress_status;
-        let _: BoolGetter = AppWindow::get_tools_running_in_background;
-        let _: BoolSetter = AppWindow::set_tools_running_in_background;
-        let _: BoolGetter = AppWindow::get_tools_logs_expanded;
-        let _: BoolSetter = AppWindow::set_tools_logs_expanded;
-        let _: StringGetter = AppWindow::get_tools_background_output_path;
-        let _: StringSetter = AppWindow::set_tools_background_output_path;
+        let _: fn(&ToolsState<'_>) = assert_tools_state_api;
         let _: FloatGetter = AppWindow::get_tool_thumbnail_scroll_y;
         let _: FloatGetter = AppWindow::get_tool_thumbnail_viewport_height;
         let _: IntGetter = AppWindow::get_tool_thumbnail_cols;
@@ -338,15 +357,6 @@ mod tests {
         let _: StringSetter = AppWindow::set_text_tour_done;
         let _: StringSetter = AppWindow::set_text_tour_replay;
         let _: StringSetter = AppWindow::set_text_tour_step_counter;
-        let _: StringSetter = AppWindow::set_text_tools_hide_background;
-        let _: StringSetter = AppWindow::set_text_tools_log_title;
-        let _: StringSetter = AppWindow::set_text_tools_log_clear;
-        let _: StringSetter = AppWindow::set_text_tools_log_empty;
-        let _: StringSetter = AppWindow::set_text_tools_crop_unit_pt;
-        let _: StringSetter = AppWindow::set_text_tools_crop_unit_px;
-        let _: StringSetter = AppWindow::set_text_tools_crop_canvas_hint;
-        let _: StringSetter = AppWindow::set_text_tools_crop_preview_prev;
-        let _: StringSetter = AppWindow::set_text_tools_crop_preview_next;
         let _: StringSetter = AppWindow::set_text_capsule_dock_align;
         let _: StringSetter = AppWindow::set_text_loading_short;
 

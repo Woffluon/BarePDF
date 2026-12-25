@@ -15,7 +15,7 @@ use crate::presentation::models::{
 use crate::presentation::state::{AppState, LayoutKey};
 use barepdf_core::{ContinuousLayout, PageIndex, ViewingMode, WindowMode, ZoomFactor, ZoomMode};
 use barepdf_render::{RenderCommand, RenderScheduler};
-use barepdf_ui::{AppWindow, SelectionBox};
+use barepdf_ui::{AppWindow, SelectionBox, ToolsState};
 use slint::{ComponentHandle, SharedString};
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -203,9 +203,10 @@ pub(crate) fn process_view_changes(
         request_visible_thumbnails(&mut app, scheduler, window);
     }
 
-    if window.get_tools_open() {
+    let tools = window.global::<ToolsState>();
+    if tools.get_tools_open() {
         let current_tool = window.get_current_tool();
-        let current_range = window.get_tools_page_range().to_string();
+        let current_range = tools.get_tools_page_range().to_string();
         if current_range != app.tools.last_tools_page_range {
             app.tools.last_tools_page_range.clone_from(&current_range);
             if (1..=5).contains(&current_tool) {

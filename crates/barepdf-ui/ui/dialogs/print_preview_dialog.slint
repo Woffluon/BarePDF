@@ -1016,7 +1016,7 @@ export component PrintPreviewDialog inherits Rectangle {
                             TextButton {
                                 text: root.text-continue != "" ? root.text-continue : "Continue";
                                 primary: true;
-                                enabled: root.range-valid;
+                                enabled: root.range-valid && root.printers.length > 0;
                                 clicked => { root.confirm(); }
                             }
                         }

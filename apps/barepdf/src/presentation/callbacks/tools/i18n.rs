@@ -1,16 +1,17 @@
 use barepdf_i18n::{t, ResolvedLanguage};
-use barepdf_ui::AppWindow;
-use slint::SharedString;
+use barepdf_ui::{AppWindow, ToolsState};
+use slint::{ComponentHandle, SharedString};
 
 pub(crate) fn sync_tools_i18n(window: &AppWindow, language: ResolvedLanguage) {
-    sync_tools_crop_and_reorder_i18n(window, language);
-    sync_tools_compress_and_log_i18n(window, language);
+    let tools = window.global::<ToolsState>();
+    sync_tools_crop_and_reorder_i18n(&tools, language);
+    sync_tools_compress_and_log_i18n(&tools, language);
 }
 
-fn sync_tools_crop_and_reorder_i18n(window: &AppWindow, language: ResolvedLanguage) {
+fn sync_tools_crop_and_reorder_i18n(tools: &ToolsState<'_>, language: ResolvedLanguage) {
     macro_rules! set_text {
         ($setter:ident, $key:literal) => {
-            window.$setter(SharedString::from(t(language, $key)))
+            tools.$setter(SharedString::from(t(language, $key)))
         };
     }
     set_text!(
@@ -74,10 +75,10 @@ fn sync_tools_crop_and_reorder_i18n(window: &AppWindow, language: ResolvedLangua
     set_text!(set_text_tools_crop_preview_next, "tools.crop.preview_next");
 }
 
-fn sync_tools_compress_and_log_i18n(window: &AppWindow, language: ResolvedLanguage) {
+fn sync_tools_compress_and_log_i18n(tools: &ToolsState<'_>, language: ResolvedLanguage) {
     macro_rules! set_text {
         ($setter:ident, $key:literal) => {
-            window.$setter(SharedString::from(t(language, $key)))
+            tools.$setter(SharedString::from(t(language, $key)))
         };
     }
     set_text!(set_text_tools_compress, "tools.compress");

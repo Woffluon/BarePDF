@@ -1,6 +1,7 @@
 import { ScrollView } from "std-widgets.slint";
 import { ThemeTokens } from "../tokens.slint";
-import { ThumbnailItem, ToolLogItem } from "../types.slint";
+import { ToolsState } from "../tools_state.slint";
+import { ThumbnailItem } from "../types.slint";
 import { TextButton } from "../components/button.slint";
 import { DialogFooter } from "../components/dialog.slint";
 import { ToolSidebarItem } from "./tools/primitives.slint";
@@ -22,13 +23,6 @@ export component ToolsModal inherits Rectangle {
     in-out property <int> selected-merge-index: -1;
     in-out property <int> merge-drag-index: -1;
     in-out property <int> merge-hover-index: -1;
-    in-out property <string> page-range-input: "";
-    in-out property <int> split-mode: 0; // 0: extract, 1: separate
-    in-out property <int> rotation: 1; // 1: 90, 2: 180, 3: 270
-    in-out property <int> convert-format: 0; // 0: text, 1: markdown, 2: png, 3: jpeg
-    in-out property <int> convert-dpi: 150;
-    in-out property <int> convert-jpeg-quality: 90;
-    in-out property <int> convert-scope: 0; // 0: all pages, 1: custom pages
     in-out property <int> crop-preset: 1; // 0: Narrow 18pt, 1: Normal 36pt, 2: Wide 54pt, 3: Custom
     in-out property <string> crop-left-input: "36";
     in-out property <string> crop-bottom-input: "36";
@@ -57,12 +51,6 @@ export component ToolsModal inherits Rectangle {
     in property <string> compress-after-size: "";
     in property <string> compress-saved-percent: "";
     in property <string> compress-output-path: "";
-    in property <string> error-text: "";
-    in property <bool> is-working: false;
-    in property <float> tools-progress: 0.0;
-    in property <string> tools-progress-status: "";
-    in property <[ToolLogItem]> tools-logs: [];
-    in-out property <bool> logs-expanded: false;
     in-out property <length> tool-thumbnail-scroll-y: 0px;
     in-out property <length> tool-thumbnail-viewport-height: 240px;
     in-out property <int> tool-thumbnail-cols: 4;
@@ -73,101 +61,6 @@ export component ToolsModal inherits Rectangle {
 
     // Localized strings
     in property <string> title: "PDF Tools";
-    in property <string> text-merge: "Merge PDFs";
-    in property <string> text-merge-desc: "Combine multiple PDF documents into a single file.";
-    in property <string> text-split: "Split / Extract Pages";
-    in property <string> text-split-desc: "Extract specific page ranges or split every page into separate files.";
-    in property <string> text-delete: "Delete Pages";
-    in property <string> text-delete-desc: "Remove selected pages and create a new PDF document.";
-    in property <string> text-rotate: "Rotate Pages";
-    in property <string> text-rotate-desc: "Rotate pages by 90°, 180°, or 270° and save the result.";
-    in property <string> text-convert: "Convert PDF";
-    in property <string> text-convert-desc: "Export pages or text in a format that suits your workflow.";
-    in property <string> text-crop: "Crop Pages";
-    in property <string> text-crop-desc: "Trim margins using presets or custom point offsets with live preview.";
-    in property <string> text-reorder: "Reorder Pages";
-    in property <string> text-reorder-desc: "Drag visual page cards or use arrow controls to change page order.";
-    in property <string> text-compress: "Compress PDF";
-    in property <string> text-compress-desc: "Shrink raster images while keeping vector text and drawings 100% lossless.";
-
-    in property <string> btn-add-files: "Add Files…";
-    in property <string> btn-move-up: "Move Up";
-    in property <string> btn-move-down: "Move Down";
-    in property <string> btn-remove: "Remove";
-    in property <string> btn-clear: "Clear All";
-    in property <string> btn-cancel: "Cancel";
-    in property <string> btn-hide-background: "Hide to Background";
-    in property <string> btn-save: "Save Result…";
-    in property <string> text-log-title: "Operation Log";
-    in property <string> text-log-clear: "Clear";
-    in property <string> text-log-empty: "No log entries yet.";
-    in property <string> label-pages: "Pages:";
-    in property <string> label-split-mode: "Split Mode";
-    in property <string> split-extract: "Extract Range";
-    in property <string> split-separate: "Split All Pages";
-    in property <string> label-rotation: "Rotation";
-    in property <string> rotation-90: "90° CW";
-    in property <string> rotation-180: "180°";
-    in property <string> rotation-270: "90° CCW";
-    in property <string> text-drop-merge: "Drop PDFs to add to the merge";
-    in property <string> text-drop-split: "Drop a PDF to split";
-    in property <string> text-drop-delete: "Drop a PDF to delete pages";
-    in property <string> text-drop-rotate: "Drop a PDF to rotate pages";
-    in property <string> text-drop-convert: "Drop a PDF to convert";
-    in property <string> text-drop-crop: "Drop a PDF to crop pages";
-    in property <string> text-drop-reorder: "Drop a PDF to reorder pages";
-    in property <string> text-drop-compress: "Drop a PDF to compress";
-    in property <string> text-pages-unit: "pages";
-    in property <string> text-pages-empty-hint: "Open a PDF document or drop a file above to see page thumbnails.";
-    in property <string> text-pages-select-all: "Select All";
-    in property <string> text-pages-clear-selection: "Clear";
-    in property <string> text-split-placeholder: "1-3, 5, 8-10";
-    in property <string> text-delete-placeholder: "2, 4-6, 10";
-    in property <string> text-rotate-placeholder: "All pages or e.g. 1, 3-5";
-    in property <string> text-format: "Format";
-    in property <string> text-resolution: "Resolution";
-    in property <string> text-jpeg-quality: "JPEG quality";
-    in property <string> text-convert-all: "All Pages";
-    in property <string> text-convert-custom: "Custom Pages";
-    in property <string> btn-convert-all: "Convert All Pages";
-    in property <string> text-merge-drag-hint: "First page • drag or ↑ / ↓ to reorder";
-    in property <string> text-merge-dragged-hint: "Release on target row to move";
-    in property <string> text-crop-placeholder: "Pages to crop (empty = all)";
-    in property <string> text-crop-preset: "Margin Preset";
-    in property <string> text-crop-preset-narrow: "Narrow 18pt";
-    in property <string> text-crop-preset-normal: "Normal 36pt";
-    in property <string> text-crop-preset-wide: "Wide 54pt";
-    in property <string> text-crop-preset-custom: "Custom";
-    in property <string> text-crop-preview: "Live Crop Preview";
-    in property <string> text-crop-left: "Left (pt)";
-    in property <string> text-crop-right: "Right (pt)";
-    in property <string> text-crop-top: "Top (pt)";
-    in property <string> text-crop-bottom: "Bottom (pt)";
-    in property <string> text-crop-unit-pt: "pt";
-    in property <string> text-crop-unit-px: "px";
-    in property <string> text-crop-canvas-hint: "Drag handles or box to crop";
-    in property <string> text-crop-preview-prev: "Previous preview page";
-    in property <string> text-crop-preview-next: "Next preview page";
-    in property <string> text-reorder-hint: "Drag page cards or use Move Earlier / Later to reorder.";
-    in property <string> text-reorder-move-earlier: "Move Earlier";
-    in property <string> text-reorder-move-later: "Move Later";
-    in property <string> text-reorder-reset: "Reset";
-    in property <string> text-reorder-sequence-label: "Page Order:";
-    in property <string> text-compress-mode: "Compression Mode";
-    in property <string> text-compress-light: "Light (220 DPI)";
-    in property <string> text-compress-balanced: "Balanced (150 DPI)";
-    in property <string> text-compress-maximum: "Maximum (110 DPI)";
-    in property <string> text-compress-light-detail: "220 DPI · 85% JPEG · High-resolution archival quality";
-    in property <string> text-compress-balanced-detail: "150 DPI · 75% JPEG · Optimal balance of clarity and size";
-    in property <string> text-compress-maximum-detail: "110 DPI · 60% JPEG · Smallest footprint for sharing";
-    in property <string> text-compress-vector-note: "Text, fonts, and vector paths remain 100% lossless. Transparent images are untouched.";
-    in property <string> text-compress-btn-run: "Compress & Save…";
-    in property <string> text-compress-result-title: "Compression Complete";
-    in property <string> text-compress-result-unchanged: "Already Optimal Size";
-    in property <string> text-compress-before: "Before";
-    in property <string> text-compress-after: "After";
-    in property <string> text-compress-saved: "Saved";
-    in property <string> text-compress-open-output: "Open Compressed PDF";
 
     callback select-tool(int);
     callback close();
@@ -371,9 +264,10 @@ export component ToolsModal inherits Rectangle {
         }
     }
 
-    changed is-working => {
-        if (root.is-working) {
-            root.logs-expanded = true;
+    private property <bool> working-tracker: ToolsState.tools-working;
+    changed working-tracker => {
+        if (self.working-tracker) {
+            ToolsState.tools-logs-expanded = true;
         }
     }
 
@@ -487,7 +381,7 @@ export component ToolsModal inherits Rectangle {
     TouchArea {
         scroll-event(event) => { return accept; }
         clicked => {
-            if (root.is-working) {
+            if (ToolsState.tools-working) {
                 root.hide-to-background();
             } else {
                 root.close();
@@ -501,7 +395,7 @@ export component ToolsModal inherits Rectangle {
         width: 0px;
         key-pressed(event) => {
             if (event.text == "\u{001b}" || event.text == Key.Escape) {
-                if (root.is-working) {
+                if (ToolsState.tools-working) {
                     root.hide-to-background();
                 } else {
                     root.close();
@@ -577,67 +471,67 @@ export component ToolsModal inherits Rectangle {
                             alignment: start;
 
                             ToolSidebarItem {
-                                label: root.text-merge;
+                                label: ToolsState.text-tools-merge;
                                 icon: @image-url("../../../../assets/icons/tool_merge_20_regular.svg");
                                 category-color: ThemeTokens.cat-organize;
                                 active: root.current-tool == 0;
-                                enabled: !root.is-working;
+                                enabled: !ToolsState.tools-working;
                                 selected => { root.select-tool(0); }
                             }
                             ToolSidebarItem {
-                                label: root.text-split;
+                                label: ToolsState.text-tools-split;
                                 icon: @image-url("../../../../assets/icons/tool_split_20_regular.svg");
                                 category-color: ThemeTokens.cat-organize;
                                 active: root.current-tool == 1;
-                                enabled: !root.is-working;
+                                enabled: !ToolsState.tools-working;
                                 selected => { root.select-tool(1); }
                             }
                             ToolSidebarItem {
-                                label: root.text-delete;
+                                label: ToolsState.text-tools-delete;
                                 icon: @image-url("../../../../assets/icons/tool_delete_20_regular.svg");
                                 category-color: ThemeTokens.cat-organize;
                                 active: root.current-tool == 2;
-                                enabled: !root.is-working;
+                                enabled: !ToolsState.tools-working;
                                 selected => { root.select-tool(2); }
                             }
                             ToolSidebarItem {
-                                label: root.text-rotate;
+                                label: ToolsState.text-tools-rotate;
                                 icon: @image-url("../../../../assets/icons/arrow_rotate_clockwise_20_regular.svg");
                                 category-color: ThemeTokens.cat-transform;
                                 active: root.current-tool == 3;
-                                enabled: !root.is-working;
+                                enabled: !ToolsState.tools-working;
                                 selected => { root.select-tool(3); }
                             }
                             ToolSidebarItem {
-                                label: root.text-convert;
+                                label: ToolsState.text-tools-convert;
                                 icon: @image-url("../../../../assets/icons/tool_convert_20_regular.svg");
                                 category-color: ThemeTokens.cat-export;
                                 active: root.current-tool == 4;
-                                enabled: !root.is-working;
+                                enabled: !ToolsState.tools-working;
                                 selected => { root.select-tool(4); }
                             }
                             ToolSidebarItem {
-                                label: root.text-crop;
+                                label: ToolsState.text-tools-crop;
                                 icon: @image-url("../../../../assets/icons/tool_crop_20_regular.svg");
                                 category-color: ThemeTokens.cat-transform;
                                 active: root.current-tool == 5;
-                                enabled: !root.is-working;
+                                enabled: !ToolsState.tools-working;
                                 selected => { root.select-tool(5); }
                             }
                             ToolSidebarItem {
-                                label: root.text-reorder;
+                                label: ToolsState.text-tools-reorder;
                                 icon: @image-url("../../../../assets/icons/tool_reorder_20_regular.svg");
                                 category-color: ThemeTokens.cat-organize;
                                 active: root.current-tool == 6;
-                                enabled: !root.is-working;
+                                enabled: !ToolsState.tools-working;
                                 selected => { root.select-tool(6); }
                             }
                             ToolSidebarItem {
-                                label: root.text-compress;
+                                label: ToolsState.text-tools-compress;
                                 icon: @image-url("../../../../assets/icons/tool_compress_20_regular.svg");
                                 category-color: ThemeTokens.cat-optimize;
                                 active: root.current-tool == 7;
-                                enabled: !root.is-working;
+                                enabled: !ToolsState.tools-working;
                                 selected => { root.select-tool(7); }
                             }
                         }
@@ -661,7 +555,7 @@ export component ToolsModal inherits Rectangle {
                                 overflow: elide;
                             }
                             Text {
-                                text: root.active-doc-pages + " " + root.text-pages-unit
+                                text: root.active-doc-pages + " " + ToolsState.text-tools-pages-unit
                                     + (root.compress-source-size != "" ? (" · " + root.compress-source-size) : "");
                                 color: ThemeTokens.text-muted;
                                 font-size: 10.5px;
@@ -719,28 +613,28 @@ export component ToolsModal inherits Rectangle {
                             alignment: center;
                             spacing: 2px;
                             Text {
-                                text: root.current-tool == 0 ? root.text-merge
-                                    : root.current-tool == 1 ? root.text-split
-                                    : root.current-tool == 2 ? root.text-delete
-                                    : root.current-tool == 3 ? root.text-rotate
-                                    : root.current-tool == 4 ? root.text-convert
-                                    : root.current-tool == 5 ? root.text-crop
-                                    : root.current-tool == 6 ? root.text-reorder
-                                    : root.text-compress;
+                                text: root.current-tool == 0 ? ToolsState.text-tools-merge
+                                    : root.current-tool == 1 ? ToolsState.text-tools-split
+                                    : root.current-tool == 2 ? ToolsState.text-tools-delete
+                                    : root.current-tool == 3 ? ToolsState.text-tools-rotate
+                                    : root.current-tool == 4 ? ToolsState.text-tools-convert
+                                    : root.current-tool == 5 ? ToolsState.text-tools-crop
+                                    : root.current-tool == 6 ? ToolsState.text-tools-reorder
+                                    : ToolsState.text-tools-compress;
                                 color: ThemeTokens.text;
                                 font-size: 16px;
                                 font-weight: 700;
                                 overflow: elide;
                             }
                             Text {
-                                text: root.current-tool == 0 ? root.text-merge-desc
-                                    : root.current-tool == 1 ? root.text-split-desc
-                                    : root.current-tool == 2 ? root.text-delete-desc
-                                    : root.current-tool == 3 ? root.text-rotate-desc
-                                    : root.current-tool == 4 ? root.text-convert-desc
-                                    : root.current-tool == 5 ? root.text-crop-desc
-                                    : root.current-tool == 6 ? root.text-reorder-desc
-                                    : root.text-compress-desc;
+                                text: root.current-tool == 0 ? ToolsState.text-tools-merge-desc
+                                    : root.current-tool == 1 ? ToolsState.text-tools-split-desc
+                                    : root.current-tool == 2 ? ToolsState.text-tools-delete-desc
+                                    : root.current-tool == 3 ? ToolsState.text-tools-rotate-desc
+                                    : root.current-tool == 4 ? ToolsState.text-tools-convert-desc
+                                    : root.current-tool == 5 ? ToolsState.text-tools-crop-desc
+                                    : root.current-tool == 6 ? ToolsState.text-tools-reorder-desc
+                                    : ToolsState.text-tools-compress-desc;
                                 color: ThemeTokens.text-muted;
                                 font-size: 11.5px;
                                 overflow: elide;
@@ -761,7 +655,7 @@ export component ToolsModal inherits Rectangle {
                             close-touch := TouchArea {
                                 mouse-cursor: pointer;
                                 clicked => {
-                                    if (root.is-working) {
+                                    if (ToolsState.tools-working) {
                                         root.hide-to-background();
                                     } else {
                                         root.close();
@@ -772,7 +666,7 @@ export component ToolsModal inherits Rectangle {
                                 x: 0px; width: 0px;
                                 key-pressed(event) => {
                                     if (event.text == " " || event.text == "\n") {
-                                        if (root.is-working) {
+                                        if (ToolsState.tools-working) {
                                             root.hide-to-background();
                                         } else {
                                             root.close();
@@ -806,7 +700,7 @@ export component ToolsModal inherits Rectangle {
                     padding-bottom: 10px;
                     spacing: 10px;
 
-                    if root.error-text != "" : Rectangle {
+                    if ToolsState.tools-error != "" : Rectangle {
                         min-height: 30px;
                         border-radius: 4px;
                         background: ThemeTokens.danger-soft;
@@ -818,7 +712,7 @@ export component ToolsModal inherits Rectangle {
                             padding-top: 6px;
                             padding-bottom: 6px;
                             Text {
-                                text: root.error-text;
+                                text: ToolsState.tools-error;
                                 color: ThemeTokens.danger;
                                 font-size: 11.5px;
                                 wrap: word-wrap;
@@ -833,15 +727,15 @@ export component ToolsModal inherits Rectangle {
                         selected-merge-index <=> root.selected-merge-index;
                         merge-drag-index <=> root.merge-drag-index;
                         merge-hover-index <=> root.merge-hover-index;
-                        text-drop-merge: root.text-drop-merge;
-                        text-merge-desc: root.text-merge-desc;
-                        text-merge-drag-hint: root.text-merge-drag-hint;
-                        text-merge-dragged-hint: root.text-merge-dragged-hint;
-                        btn-add-files: root.btn-add-files;
-                        btn-move-up: root.btn-move-up;
-                        btn-move-down: root.btn-move-down;
-                        btn-remove: root.btn-remove;
-                        btn-clear: root.btn-clear;
+                        text-drop-merge: ToolsState.text-tools-drop-merge;
+                        text-merge-desc: ToolsState.text-tools-merge-desc;
+                        text-merge-drag-hint: ToolsState.text-tools-merge-drag-hint;
+                        text-merge-dragged-hint: ToolsState.text-tools-merge-dragged-hint;
+                        btn-add-files: ToolsState.text-tools-btn-add-files;
+                        btn-move-up: ToolsState.text-tools-btn-move-up;
+                        btn-move-down: ToolsState.text-tools-btn-move-down;
+                        btn-remove: ToolsState.text-tools-btn-remove;
+                        btn-clear: ToolsState.text-tools-btn-clear;
                         drop-files(data, tool) => { root.drop-files(data, tool); }
                         merge-add-files => { root.merge-add-files(); }
                         merge-select-file(idx) => { root.merge-select-file(idx); }
@@ -853,20 +747,20 @@ export component ToolsModal inherits Rectangle {
                     }
 
                     if root.current-tool == 1 : SplitPanel {
-                        split-mode <=> root.split-mode;
-                        page-range-input <=> root.page-range-input;
+                        split-mode <=> ToolsState.tools-split-mode;
+                        page-range-input <=> ToolsState.tools-page-range;
                         page-thumbnails: root.page-thumbnails;
                         tool-thumbnail-scroll-y <=> root.tool-thumbnail-scroll-y;
                         tool-thumbnail-viewport-height <=> root.tool-thumbnail-viewport-height;
                         tool-thumbnail-cols <=> root.tool-thumbnail-cols;
-                        text-drop-split: root.text-drop-split;
-                        label-split-mode: root.label-split-mode;
-                        split-extract: root.split-extract;
-                        split-separate: root.split-separate;
-                        text-split-placeholder: root.text-split-placeholder;
-                        text-pages-select-all: root.text-pages-select-all;
-                        text-pages-clear-selection: root.text-pages-clear-selection;
-                        text-pages-empty-hint: root.text-pages-empty-hint;
+                        text-drop-split: ToolsState.text-tools-drop-split;
+                        label-split-mode: ToolsState.text-tools-label-split-mode;
+                        split-extract: ToolsState.text-tools-split-extract-short;
+                        split-separate: ToolsState.text-tools-split-separate-short;
+                        text-split-placeholder: ToolsState.text-tools-split-placeholder;
+                        text-pages-select-all: ToolsState.text-tools-select-all;
+                        text-pages-clear-selection: ToolsState.text-tools-clear-selection;
+                        text-pages-empty-hint: ToolsState.text-tools-pages-empty-hint;
                         drop-files(data, tool) => { root.drop-files(data, tool); }
                         select-all-pages => { root.select-all-pages(); }
                         clear-pages => { root.clear-pages(); }
@@ -875,16 +769,16 @@ export component ToolsModal inherits Rectangle {
                     }
 
                     if root.current-tool == 2 : DeletePanel {
-                        page-range-input <=> root.page-range-input;
+                        page-range-input <=> ToolsState.tools-page-range;
                         page-thumbnails: root.page-thumbnails;
                         tool-thumbnail-scroll-y <=> root.tool-thumbnail-scroll-y;
                         tool-thumbnail-viewport-height <=> root.tool-thumbnail-viewport-height;
                         tool-thumbnail-cols <=> root.tool-thumbnail-cols;
-                        text-drop-delete: root.text-drop-delete;
-                        text-delete-placeholder: root.text-delete-placeholder;
-                        text-pages-select-all: root.text-pages-select-all;
-                        text-pages-clear-selection: root.text-pages-clear-selection;
-                        text-pages-empty-hint: root.text-pages-empty-hint;
+                        text-drop-delete: ToolsState.text-tools-drop-delete;
+                        text-delete-placeholder: ToolsState.text-tools-delete-placeholder;
+                        text-pages-select-all: ToolsState.text-tools-select-all;
+                        text-pages-clear-selection: ToolsState.text-tools-clear-selection;
+                        text-pages-empty-hint: ToolsState.text-tools-pages-empty-hint;
                         drop-files(data, tool) => { root.drop-files(data, tool); }
                         select-all-pages => { root.select-all-pages(); }
                         clear-pages => { root.clear-pages(); }
@@ -893,21 +787,21 @@ export component ToolsModal inherits Rectangle {
                     }
 
                     if root.current-tool == 3 : RotatePanel {
-                        rotation <=> root.rotation;
-                        page-range-input <=> root.page-range-input;
+                        rotation <=> ToolsState.tools-rotation;
+                        page-range-input <=> ToolsState.tools-page-range;
                         page-thumbnails: root.page-thumbnails;
                         tool-thumbnail-scroll-y <=> root.tool-thumbnail-scroll-y;
                         tool-thumbnail-viewport-height <=> root.tool-thumbnail-viewport-height;
                         tool-thumbnail-cols <=> root.tool-thumbnail-cols;
-                        text-drop-rotate: root.text-drop-rotate;
-                        label-rotation: root.label-rotation;
-                        rotation-90: root.rotation-90;
-                        rotation-180: root.rotation-180;
-                        rotation-270: root.rotation-270;
-                        text-rotate-placeholder: root.text-rotate-placeholder;
-                        text-pages-select-all: root.text-pages-select-all;
-                        text-pages-clear-selection: root.text-pages-clear-selection;
-                        text-pages-empty-hint: root.text-pages-empty-hint;
+                        text-drop-rotate: ToolsState.text-tools-drop-rotate;
+                        label-rotation: ToolsState.text-tools-label-rotation;
+                        rotation-90: ToolsState.text-tools-rotation-90-short;
+                        rotation-180: ToolsState.text-tools-rotation-180-short;
+                        rotation-270: ToolsState.text-tools-rotation-270-short;
+                        text-rotate-placeholder: ToolsState.text-tools-rotate-placeholder;
+                        text-pages-select-all: ToolsState.text-tools-select-all;
+                        text-pages-clear-selection: ToolsState.text-tools-clear-selection;
+                        text-pages-empty-hint: ToolsState.text-tools-pages-empty-hint;
                         drop-files(data, tool) => { root.drop-files(data, tool); }
                         select-all-pages => { root.select-all-pages(); }
                         clear-pages => { root.clear-pages(); }
@@ -916,25 +810,25 @@ export component ToolsModal inherits Rectangle {
                     }
 
                     if root.current-tool == 4 : ConvertPanel {
-                        convert-format <=> root.convert-format;
-                        convert-dpi <=> root.convert-dpi;
-                        convert-jpeg-quality <=> root.convert-jpeg-quality;
-                        convert-scope <=> root.convert-scope;
-                        page-range-input <=> root.page-range-input;
+                        convert-format <=> ToolsState.tools-convert-format;
+                        convert-dpi <=> ToolsState.tools-convert-dpi;
+                        convert-jpeg-quality <=> ToolsState.tools-convert-jpeg-quality;
+                        convert-scope <=> ToolsState.tools-convert-scope;
+                        page-range-input <=> ToolsState.tools-page-range;
                         page-thumbnails: root.page-thumbnails;
                         tool-thumbnail-scroll-y <=> root.tool-thumbnail-scroll-y;
                         tool-thumbnail-viewport-height <=> root.tool-thumbnail-viewport-height;
                         tool-thumbnail-cols <=> root.tool-thumbnail-cols;
-                        text-drop-convert: root.text-drop-convert;
-                        text-format: root.text-format;
-                        text-resolution: root.text-resolution;
-                        text-jpeg-quality: root.text-jpeg-quality;
-                        text-convert-all: root.text-convert-all;
-                        text-convert-custom: root.text-convert-custom;
-                        text-split-placeholder: root.text-split-placeholder;
-                        text-pages-select-all: root.text-pages-select-all;
-                        text-pages-clear-selection: root.text-pages-clear-selection;
-                        text-pages-empty-hint: root.text-pages-empty-hint;
+                        text-drop-convert: ToolsState.text-tools-drop-convert;
+                        text-format: ToolsState.text-tools-format;
+                        text-resolution: ToolsState.text-tools-resolution;
+                        text-jpeg-quality: ToolsState.text-tools-jpeg-quality;
+                        text-convert-all: ToolsState.text-tools-convert-all;
+                        text-convert-custom: ToolsState.text-tools-convert-custom;
+                        text-split-placeholder: ToolsState.text-tools-split-placeholder;
+                        text-pages-select-all: ToolsState.text-tools-select-all;
+                        text-pages-clear-selection: ToolsState.text-tools-clear-selection;
+                        text-pages-empty-hint: ToolsState.text-tools-pages-empty-hint;
                         drop-files(data, tool) => { root.drop-files(data, tool); }
                         select-all-pages => { root.select-all-pages(); }
                         clear-pages => { root.clear-pages(); }
@@ -944,7 +838,7 @@ export component ToolsModal inherits Rectangle {
 
                     if root.current-tool == 5 : CropPanel {
                         wide-layout: dialog-box.width >= 900px;
-                        is-working: root.is-working;
+                        is-working: ToolsState.tools-working;
                         px-per-pt: root.px-per-pt;
                         crop-preset <=> root.crop-preset;
                         crop-left-input <=> root.crop-left-input;
@@ -961,31 +855,31 @@ export component ToolsModal inherits Rectangle {
                         crop-right-pt: root.crop-right-pt;
                         crop-top-pt: root.crop-top-pt;
                         crop-bottom-pt: root.crop-bottom-pt;
-                        page-range-input <=> root.page-range-input;
+                        page-range-input <=> ToolsState.tools-page-range;
                         page-thumbnails: root.page-thumbnails;
                         tool-thumbnail-scroll-y <=> root.tool-thumbnail-scroll-y;
                         tool-thumbnail-viewport-height <=> root.tool-thumbnail-viewport-height;
                         tool-thumbnail-cols <=> root.tool-thumbnail-cols;
-                        text-drop-crop: root.text-drop-crop;
-                        text-crop-preset: root.text-crop-preset;
-                        text-crop-unit-pt: root.text-crop-unit-pt;
-                        text-crop-unit-px: root.text-crop-unit-px;
-                        text-crop-preset-narrow: root.text-crop-preset-narrow;
-                        text-crop-preset-normal: root.text-crop-preset-normal;
-                        text-crop-preset-wide: root.text-crop-preset-wide;
-                        text-crop-preset-custom: root.text-crop-preset-custom;
-                        text-crop-left: root.text-crop-left;
-                        text-crop-right: root.text-crop-right;
-                        text-crop-top: root.text-crop-top;
-                        text-crop-bottom: root.text-crop-bottom;
-                        text-crop-placeholder: root.text-crop-placeholder;
-                        text-pages-select-all: root.text-pages-select-all;
-                        text-pages-clear-selection: root.text-pages-clear-selection;
-                        text-pages-empty-hint: root.text-pages-empty-hint;
-                        text-crop-preview: root.text-crop-preview;
-                        text-crop-preview-prev: root.text-crop-preview-prev;
-                        text-crop-preview-next: root.text-crop-preview-next;
-                        text-crop-canvas-hint: root.text-crop-canvas-hint;
+                        text-drop-crop: ToolsState.text-tools-drop-crop;
+                        text-crop-preset: ToolsState.text-tools-crop-preset;
+                        text-crop-unit-pt: ToolsState.text-tools-crop-unit-pt;
+                        text-crop-unit-px: ToolsState.text-tools-crop-unit-px;
+                        text-crop-preset-narrow: ToolsState.text-tools-crop-preset-narrow;
+                        text-crop-preset-normal: ToolsState.text-tools-crop-preset-normal;
+                        text-crop-preset-wide: ToolsState.text-tools-crop-preset-wide;
+                        text-crop-preset-custom: ToolsState.text-tools-crop-preset-custom;
+                        text-crop-left: ToolsState.text-tools-crop-left;
+                        text-crop-right: ToolsState.text-tools-crop-right;
+                        text-crop-top: ToolsState.text-tools-crop-top;
+                        text-crop-bottom: ToolsState.text-tools-crop-bottom;
+                        text-crop-placeholder: ToolsState.text-tools-crop-placeholder;
+                        text-pages-select-all: ToolsState.text-tools-select-all;
+                        text-pages-clear-selection: ToolsState.text-tools-clear-selection;
+                        text-pages-empty-hint: ToolsState.text-tools-pages-empty-hint;
+                        text-crop-preview: ToolsState.text-tools-crop-preview;
+                        text-crop-preview-prev: ToolsState.text-tools-crop-preview-prev;
+                        text-crop-preview-next: ToolsState.text-tools-crop-preview-next;
+                        text-crop-canvas-hint: ToolsState.text-tools-crop-canvas-hint;
                         drop-files(data, tool) => { root.drop-files(data, tool); }
                         toggle-crop-unit(next-px) => { root.toggle-crop-unit(next-px); }
                         apply-crop-pts(nl, nr, nt, nb, update-inputs, emit-cb) => {
@@ -1012,13 +906,13 @@ export component ToolsModal inherits Rectangle {
                         tool-thumbnail-scroll-y <=> root.tool-thumbnail-scroll-y;
                         tool-thumbnail-viewport-height <=> root.tool-thumbnail-viewport-height;
                         tool-thumbnail-cols <=> root.tool-thumbnail-cols;
-                        text-drop-reorder: root.text-drop-reorder;
-                        text-reorder-hint: root.text-reorder-hint;
-                        text-reorder-move-earlier: root.text-reorder-move-earlier;
-                        text-reorder-move-later: root.text-reorder-move-later;
-                        text-reorder-reset: root.text-reorder-reset;
-                        text-pages-empty-hint: root.text-pages-empty-hint;
-                        text-reorder-sequence-label: root.text-reorder-sequence-label;
+                        text-drop-reorder: ToolsState.text-tools-drop-reorder;
+                        text-reorder-hint: ToolsState.text-tools-reorder-hint;
+                        text-reorder-move-earlier: ToolsState.text-tools-reorder-move-earlier;
+                        text-reorder-move-later: ToolsState.text-tools-reorder-move-later;
+                        text-reorder-reset: ToolsState.text-tools-reorder-reset;
+                        text-pages-empty-hint: ToolsState.text-tools-pages-empty-hint;
+                        text-reorder-sequence-label: ToolsState.text-tools-reorder-sequence-label;
                         drop-files(data, tool) => { root.drop-files(data, tool); }
                         reorder-move(from, to) => { root.reorder-move(from, to); }
                         reorder-reset => { root.reorder-reset(); }
@@ -1027,7 +921,7 @@ export component ToolsModal inherits Rectangle {
 
                     if root.current-tool == 7 : CompressPanel {
                         compress-mode <=> root.compress-mode;
-                        is-working: root.is-working;
+                        is-working: ToolsState.tools-working;
                         compress-source-size: root.compress-source-size;
                         compress-has-result: root.compress-has-result;
                         compress-unchanged: root.compress-unchanged;
@@ -1035,21 +929,21 @@ export component ToolsModal inherits Rectangle {
                         compress-after-size: root.compress-after-size;
                         compress-saved-percent: root.compress-saved-percent;
                         compress-output-path: root.compress-output-path;
-                        text-drop-compress: root.text-drop-compress;
-                        text-compress-mode: root.text-compress-mode;
-                        text-compress-light: root.text-compress-light;
-                        text-compress-balanced: root.text-compress-balanced;
-                        text-compress-maximum: root.text-compress-maximum;
-                        text-compress-light-detail: root.text-compress-light-detail;
-                        text-compress-balanced-detail: root.text-compress-balanced-detail;
-                        text-compress-maximum-detail: root.text-compress-maximum-detail;
-                        text-compress-vector-note: root.text-compress-vector-note;
-                        text-compress-result-title: root.text-compress-result-title;
-                        text-compress-result-unchanged: root.text-compress-result-unchanged;
-                        text-compress-before: root.text-compress-before;
-                        text-compress-after: root.text-compress-after;
-                        text-compress-saved: root.text-compress-saved;
-                        text-compress-open-output: root.text-compress-open-output;
+                        text-drop-compress: ToolsState.text-tools-drop-compress;
+                        text-compress-mode: ToolsState.text-tools-compress-mode;
+                        text-compress-light: ToolsState.text-tools-compress-light;
+                        text-compress-balanced: ToolsState.text-tools-compress-balanced;
+                        text-compress-maximum: ToolsState.text-tools-compress-maximum;
+                        text-compress-light-detail: ToolsState.text-tools-compress-light-detail;
+                        text-compress-balanced-detail: ToolsState.text-tools-compress-balanced-detail;
+                        text-compress-maximum-detail: ToolsState.text-tools-compress-maximum-detail;
+                        text-compress-vector-note: ToolsState.text-tools-compress-vector-note;
+                        text-compress-result-title: ToolsState.text-tools-compress-result-title;
+                        text-compress-result-unchanged: ToolsState.text-tools-compress-result-unchanged;
+                        text-compress-before: ToolsState.text-tools-compress-before;
+                        text-compress-after: ToolsState.text-tools-compress-after;
+                        text-compress-saved: ToolsState.text-tools-compress-saved;
+                        text-compress-open-output: ToolsState.text-tools-compress-open-output;
                         drop-files(data, tool) => { root.drop-files(data, tool); }
                         compress-open-output => { root.compress-open-output(); }
                     }
@@ -1059,15 +953,15 @@ export component ToolsModal inherits Rectangle {
                 Rectangle { height: 1px; background: ThemeTokens.divider; }
 
                 ToolsLogDrawer {
-                    tools-logs: root.tools-logs;
-                    logs-expanded <=> root.logs-expanded;
-                    is-working: root.is-working;
-                    tools-progress: root.tools-progress;
-                    tools-progress-status: root.tools-progress-status;
+                    tools-logs: ToolsState.tools-logs;
+                    logs-expanded <=> ToolsState.tools-logs-expanded;
+                    is-working: ToolsState.tools-working;
+                    tools-progress: ToolsState.tools-progress;
+                    tools-progress-status: ToolsState.tools-progress-status;
                     tall-log-view: dialog-box.height >= 580px;
-                    text-log-title: root.text-log-title;
-                    text-log-clear: root.text-log-clear;
-                    text-log-empty: root.text-log-empty;
+                    text-log-title: ToolsState.text-tools-log-title;
+                    text-log-clear: ToolsState.text-tools-log-clear;
+                    text-log-empty: ToolsState.text-tools-log-empty;
                     clear-logs => { root.clear-logs(); }
                 }
 
@@ -1082,62 +976,62 @@ export component ToolsModal inherits Rectangle {
                         padding-right: 20px;
                         alignment: end;
                         DialogFooter {
-                            if root.is-working : TextButton {
-                                text: root.btn-hide-background;
+                            if ToolsState.tools-working : TextButton {
+                                text: ToolsState.text-tools-hide-background;
                                 clicked => { root.hide-to-background(); }
                             }
-                            if root.is-working : TextButton {
-                                text: root.btn-cancel;
+                            if ToolsState.tools-working : TextButton {
+                                text: ToolsState.text-tools-btn-cancel;
                                 clicked => { root.cancel-job(); }
                             }
-                            if !root.is-working : TextButton {
-                                text: root.btn-cancel;
+                            if !ToolsState.tools-working : TextButton {
+                                text: ToolsState.text-tools-btn-cancel;
                                 clicked => { root.close(); }
                             }
                             if root.current-tool == 0 : TextButton {
-                                text: root.btn-save;
+                                text: ToolsState.text-tools-btn-save;
                                 primary: true;
-                                enabled: root.merge-files.length >= 2 && !root.is-working;
+                                enabled: root.merge-files.length >= 2 && !ToolsState.tools-working;
                                 clicked => { root.merge-submit(); }
                             }
                             if root.current-tool == 1 : TextButton {
-                                text: root.btn-save;
+                                text: ToolsState.text-tools-btn-save;
                                 primary: true;
-                                enabled: !root.is-working;
-                                clicked => { root.split-submit(root.page-range-input, root.split-mode); }
+                                enabled: !ToolsState.tools-working;
+                                clicked => { root.split-submit(ToolsState.tools-page-range, ToolsState.tools-split-mode); }
                             }
                             if root.current-tool == 2 : TextButton {
-                                text: root.btn-save;
+                                text: ToolsState.text-tools-btn-save;
                                 primary: true;
-                                enabled: root.page-range-input != "" && !root.is-working;
-                                clicked => { root.delete-submit(root.page-range-input); }
+                                enabled: ToolsState.tools-page-range != "" && !ToolsState.tools-working;
+                                clicked => { root.delete-submit(ToolsState.tools-page-range); }
                             }
                             if root.current-tool == 3 : TextButton {
-                                text: root.btn-save;
+                                text: ToolsState.text-tools-btn-save;
                                 primary: true;
-                                enabled: !root.is-working;
-                                clicked => { root.rotate-submit(root.page-range-input, root.rotation); }
+                                enabled: !ToolsState.tools-working;
+                                clicked => { root.rotate-submit(ToolsState.tools-page-range, ToolsState.tools-rotation); }
                             }
                             if root.current-tool == 4 : TextButton {
-                                text: root.convert-scope == 0 ? root.btn-convert-all : root.btn-save;
+                                text: ToolsState.tools-convert-scope == 0 ? ToolsState.text-tools-btn-convert-all : ToolsState.text-tools-btn-save;
                                 primary: true;
-                                enabled: !root.is-working;
+                                enabled: !ToolsState.tools-working;
                                 clicked => {
                                     root.convert-submit(
-                                        root.convert-format,
-                                        root.convert-format < 2 ? 150 : root.convert-dpi,
-                                        root.convert-jpeg-quality,
-                                        root.convert-scope == 0 ? "" : root.page-range-input
+                                        ToolsState.tools-convert-format,
+                                        ToolsState.tools-convert-format < 2 ? 150 : ToolsState.tools-convert-dpi,
+                                        ToolsState.tools-convert-jpeg-quality,
+                                        ToolsState.tools-convert-scope == 0 ? "" : ToolsState.tools-page-range
                                     );
                                 }
                             }
                             if root.current-tool == 5 : TextButton {
-                                text: root.btn-save;
+                                text: ToolsState.text-tools-btn-save;
                                 primary: true;
-                                enabled: !root.is-working;
+                                enabled: !ToolsState.tools-working;
                                 clicked => {
                                     root.crop-submit(
-                                        root.page-range-input,
+                                        ToolsState.tools-page-range,
                                         root.canonical-pt-arg(root.crop-left-pt, root.crop-left-input),
                                         root.canonical-pt-arg(root.crop-bottom-pt, root.crop-bottom-input),
                                         root.canonical-pt-arg(root.crop-right-pt, root.crop-right-input),
@@ -1146,15 +1040,15 @@ export component ToolsModal inherits Rectangle {
                                 }
                             }
                             if root.current-tool == 6 : TextButton {
-                                text: root.btn-save;
+                                text: ToolsState.text-tools-btn-save;
                                 primary: true;
-                                enabled: root.reorder-items.length > 0 && !root.is-working;
+                                enabled: root.reorder-items.length > 0 && !ToolsState.tools-working;
                                 clicked => { root.reorder-submit(root.reorder-sequence-input); }
                             }
                             if root.current-tool == 7 : TextButton {
-                                text: root.text-compress-btn-run;
+                                text: ToolsState.text-tools-compress-btn-run;
                                 primary: true;
-                                enabled: !root.is-working;
+                                enabled: !ToolsState.tools-working;
                                 clicked => { root.compress-submit(root.compress-mode); }
                             }
                         }

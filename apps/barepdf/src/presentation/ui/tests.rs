@@ -24,7 +24,7 @@ use barepdf_core::{
 };
 use barepdf_i18n::ResolvedLanguage;
 use barepdf_render::{RenderError, RenderErrorEvent, RenderEvent, RenderKind, RenderScheduler};
-use barepdf_ui::{AppWindow, ThemeTokens};
+use barepdf_ui::{AppWindow, ThemeTokens, ToolsState};
 use slint::{ComponentHandle, Image, Rgba8Pixel, SharedPixelBuffer};
 use std::cell::RefCell;
 use std::collections::HashSet;
@@ -1225,7 +1225,7 @@ fn process_view_changes_tracks_tool_scroll_and_crop_preview_avoids_page_cache() 
         app.page_dimensions = Arc::new(vec![(600.0, 800.0); 20]);
 
         let window = AppWindow::new().expect("slint app window");
-        window.set_tools_open(true);
+        window.global::<ToolsState>().set_tools_open(true);
         window.set_current_tool(5);
         window.set_tool_thumbnail_first_visible(8);
         window.set_tool_thumbnail_visible_count(6);

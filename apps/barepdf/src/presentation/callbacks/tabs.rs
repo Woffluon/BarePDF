@@ -1,7 +1,7 @@
 use crate::application::DocumentController;
 use barepdf_core::{DocumentId, MAX_OPEN_TABS};
 use barepdf_render::{RenderCommand, RenderKind, RenderScheduler};
-use barepdf_ui::AppWindow;
+use barepdf_ui::{AppWindow, ToolsState};
 use slint::{ComponentHandle, Image, ModelRc, SharedString, VecModel};
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
@@ -283,8 +283,9 @@ fn restore_ready_tab_ui(
     app.layout_key = None;
     ensure_layout(&mut app);
     refresh_thumbnail_model(&mut app, window);
-    if window.get_tools_open() && app.tools.tools_source_path.is_none() {
-        let range = window.get_tools_page_range().to_string();
+    let tools = window.global::<ToolsState>();
+    if tools.get_tools_open() && app.tools.tools_source_path.is_none() {
+        let range = tools.get_tools_page_range().to_string();
         refresh_tool_thumbnails(window, &mut app, &range);
     }
     refresh_page_model(&mut app, window);
@@ -698,8 +699,9 @@ mod tests {
             }
             let _ = open_ready_tab(&state, "b.pdf", 2, Some((612.0, 792.0)));
 
-            window.set_tools_open(true);
-            window.set_tools_page_range(SharedString::from("2"));
+            let tools = window.global::<ToolsState>();
+            tools.set_tools_open(true);
+            tools.set_tools_page_range(SharedString::from("2"));
             window.invoke_request_activate_tab(tab1.to_slint_id().unwrap_or(i32::MAX));
             assert_eq!(state.borrow().tools.tool_thumbnail_window, None);
             assert_eq!(window.get_thumbnail_items().row_count(), 3);

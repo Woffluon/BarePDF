@@ -1,5 +1,6 @@
 import { ListView, ScrollView } from "std-widgets.slint";
 import { ThemeTokens } from "./tokens.slint";
+import { ToolsState } from "./tools_state.slint";
 import {
     SelectionBox,
     OverlayRectData,
@@ -38,6 +39,7 @@ import { OnboardingTour } from "./components/onboarding_tour.slint";
 
 export {
     ThemeTokens,
+    ToolsState,
     TabItem,
     SelectionBox,
     OverlayRectData,
@@ -192,21 +194,12 @@ export component AppWindow inherits Window {
     in-out property <int> print-preview-range-mode: 0;
     in-out property <int> print-preview-paper-size: 0;
     in-out property <int> print-preview-duplex: 0;
-    in-out property <bool> tools-open: false;
     in-out property <int> current-tool: 0;
     in-out property <[string]> merge-files: [];
     in property <[image]> merge-first-page-images: [];
     in-out property <int> selected-merge-index: -1;
     in-out property <int> merge-drag-index: -1;
     in-out property <int> merge-hover-index: -1;
-    in-out property <string> tools-page-range: "";
-    in-out property <string> page-selection-range: "";
-    in-out property <int> tools-split-mode: 0;
-    in-out property <int> tools-rotation: 1;
-    in-out property <int> tools-convert-format: 0;
-    in-out property <int> tools-convert-dpi: 150;
-    in-out property <int> tools-convert-jpeg-quality: 90;
-    in-out property <int> tools-convert-scope: 0;
     in-out property <int> crop-preset: 1;
     in-out property <string> crop-left-input: "36";
     in-out property <string> crop-bottom-input: "36";
@@ -241,14 +234,6 @@ export component AppWindow inherits Window {
     in property <string> compress-after-size: "";
     in property <string> compress-saved-percent: "";
     in property <string> compress-output-path: "";
-    in property <string> tools-error: "";
-    in property <bool> tools-working: false;
-    in property <float> tools-progress: 0.0;
-    in property <string> tools-progress-status: "";
-    in property <[ToolLogItem]> tools-logs: [];
-    in-out property <bool> tools-running-in-background: false;
-    in-out property <bool> tools-logs-expanded: false;
-    in-out property <string> tools-background-output-path: "";
     in-out property <bool> onboarding-open: false;
     in-out property <int> onboarding-step: 0;
     in-out property <bool> tool-password-prompt-open: false;
@@ -369,107 +354,6 @@ export component AppWindow inherits Window {
     in property <string> text-print-preview-scale-custom: "Custom";
     in property <string> text-print-preview-n-up: "Pages per sheet";
     in property <string> text-tools: "PDF Tools";
-    in property <string> text-tools-tooltip: "PDF Operations and Tools";
-    in property <string> text-tools-merge: "Merge PDFs";
-    in property <string> text-tools-merge-desc: "Combine multiple PDF documents into a single file.";
-    in property <string> text-tools-split: "Split / Extract Pages";
-    in property <string> text-tools-split-desc: "Extract specific page ranges or split every page into separate files.";
-    in property <string> text-tools-delete: "Delete Pages";
-    in property <string> text-tools-delete-desc: "Remove selected pages and create a new PDF document.";
-    in property <string> text-tools-rotate: "Rotate Pages";
-    in property <string> text-tools-rotate-desc: "Rotate pages by 90°, 180°, or 270° and save the result.";
-    in property <string> text-tools-btn-add-files: "Add Files…";
-    in property <string> text-tools-btn-move-up: "Move Up";
-    in property <string> text-tools-btn-move-down: "Move Down";
-    in property <string> text-tools-btn-remove: "Remove";
-    in property <string> text-tools-btn-clear: "Clear All";
-    in property <string> text-tools-btn-cancel: "Cancel";
-    in property <string> text-tools-btn-save: "Save Result…";
-    in property <string> text-tools-btn-execute: "Process";
-    in property <string> text-tools-label-pages: "Pages (e.g. 1-3, 5, 8-10):";
-    in property <string> text-tools-label-split-mode: "Split Mode:";
-    in property <string> text-tools-split-extract: "Extract page range to single file";
-    in property <string> text-tools-split-separate: "Split every page into separate files";
-    in property <string> text-tools-label-rotation: "Rotation:";
-    in property <string> text-tools-rotation-90: "90° Clockwise";
-    in property <string> text-tools-rotation-180: "180°";
-    in property <string> text-tools-rotation-270: "90° Counter-Clockwise";
-    in property <string> text-tools-convert: "Convert PDF";
-    in property <string> text-tools-convert-desc: "Export pages or text in a format that suits your workflow.";
-    in property <string> text-tools-crop: "Crop Pages";
-    in property <string> text-tools-crop-desc: "Crop margins or custom areas from pages";
-    in property <string> text-tools-reorder: "Reorder Pages";
-    in property <string> text-tools-reorder-desc: "Rearrange page sequence in document";
-    in property <string> text-tools-drop-merge: "Drop PDFs to add to the merge";
-    in property <string> text-tools-drop-split: "Drop a PDF to split";
-    in property <string> text-tools-drop-delete: "Drop a PDF to delete pages";
-    in property <string> text-tools-drop-rotate: "Drop a PDF to rotate pages";
-    in property <string> text-tools-drop-convert: "Drop a PDF to convert";
-    in property <string> text-tools-pages-unit: "pages";
-    in property <string> text-tools-pages-empty-hint: "empty for all pages";
-    in property <string> text-tools-select-all: "Select All";
-    in property <string> text-tools-clear-selection: "Clear";
-    in property <string> text-tools-split-placeholder: "1-3, 5, 8-10";
-    in property <string> text-tools-delete-placeholder: "2, 4-6, 10";
-    in property <string> text-tools-rotate-placeholder: "All pages or e.g. 1, 3-5";
-    in property <string> text-tools-format: "Format";
-    in property <string> text-tools-resolution: "Resolution";
-    in property <string> text-tools-jpeg-quality: "JPEG quality";
-    in property <string> text-tools-convert-all: "All Pages";
-    in property <string> text-tools-convert-custom: "Custom Pages";
-    in property <string> text-tools-btn-convert-all: "Convert All Pages";
-    in property <string> text-tools-merge-drag-hint: "First page • drag or ↑ / ↓ to reorder";
-    in property <string> text-tools-merge-dragged-hint: "Release on a card to move";
-    in property <string> text-tools-split-extract-short: "Extract Range";
-    in property <string> text-tools-split-separate-short: "Split All Pages";
-    in property <string> text-tools-rotation-90-short: "90° CW";
-    in property <string> text-tools-rotation-180-short: "180°";
-    in property <string> text-tools-rotation-270-short: "90° CCW";
-    in property <string> text-tools-drop-crop: "Drop a PDF to crop pages";
-    in property <string> text-tools-drop-reorder: "Drop a PDF to reorder pages";
-    in property <string> text-tools-drop-compress: "Drop a PDF to compress";
-    in property <string> text-tools-crop-placeholder: "Pages to crop (empty = all)";
-    in property <string> text-tools-crop-preset: "Margin Preset";
-    in property <string> text-tools-crop-preset-narrow: "Narrow 18pt";
-    in property <string> text-tools-crop-preset-normal: "Normal 36pt";
-    in property <string> text-tools-crop-preset-wide: "Wide 54pt";
-    in property <string> text-tools-crop-preset-custom: "Custom";
-    in property <string> text-tools-crop-preview: "Live Crop Preview";
-    in property <string> text-tools-crop-left: "Left (pt)";
-    in property <string> text-tools-crop-right: "Right (pt)";
-    in property <string> text-tools-crop-top: "Top (pt)";
-    in property <string> text-tools-crop-bottom: "Bottom (pt)";
-    in property <string> text-tools-reorder-hint: "Drag page cards or use Move Earlier / Later to reorder.";
-    in property <string> text-tools-reorder-move-earlier: "Move Earlier";
-    in property <string> text-tools-reorder-move-later: "Move Later";
-    in property <string> text-tools-reorder-reset: "Reset";
-    in property <string> text-tools-reorder-sequence-label: "Page Order:";
-    in property <string> text-tools-compress: "Compress PDF";
-    in property <string> text-tools-compress-desc: "Shrink raster images while keeping vector text and drawings 100% lossless.";
-    in property <string> text-tools-compress-mode: "Compression Mode";
-    in property <string> text-tools-compress-light: "Light (220 DPI)";
-    in property <string> text-tools-compress-balanced: "Balanced (150 DPI)";
-    in property <string> text-tools-compress-maximum: "Maximum (110 DPI)";
-    in property <string> text-tools-compress-light-detail: "220 DPI · 85% JPEG · High-resolution archival quality";
-    in property <string> text-tools-compress-balanced-detail: "150 DPI · 75% JPEG · Optimal balance of clarity and size";
-    in property <string> text-tools-compress-maximum-detail: "110 DPI · 60% JPEG · Smallest footprint for sharing";
-    in property <string> text-tools-compress-vector-note: "Text, fonts, and vector paths remain 100% lossless. Transparent images are untouched.";
-    in property <string> text-tools-compress-btn-run: "Compress & Save…";
-    in property <string> text-tools-compress-result-title: "Compression Complete";
-    in property <string> text-tools-compress-result-unchanged: "Already Optimal Size";
-    in property <string> text-tools-compress-before: "Before";
-    in property <string> text-tools-compress-after: "After";
-    in property <string> text-tools-compress-saved: "Saved";
-    in property <string> text-tools-compress-open-output: "Open Compressed PDF";
-    in property <string> text-tools-hide-background: "Run in Background";
-    in property <string> text-tools-log-title: "Operation Log";
-    in property <string> text-tools-log-clear: "Clear";
-    in property <string> text-tools-log-empty: "No activity yet.";
-    in property <string> text-tools-crop-unit-pt: "pt";
-    in property <string> text-tools-crop-unit-px: "px";
-    in property <string> text-tools-crop-canvas-hint: "Drag edges or corners to adjust crop margins";
-    in property <string> text-tools-crop-preview-prev: "Previous Page";
-    in property <string> text-tools-crop-preview-next: "Next Page";
     in property <string> text-capsule-dock-align: "Switch Side";
     in property <string> text-loading-short: "Loading";
     in property <string> text-tour-title: "";
@@ -559,7 +443,7 @@ export component AppWindow inherits Window {
     in-out property <float> signature-box-w: 0.25;
     in-out property <float> signature-box-h: 0.10;
     in-out property <bool> unsaved-drawings-dialog-open: false;
-    property <bool> modal-overlay-open: root.tools-open
+    property <bool> modal-overlay-open: ToolsState.tools-open
         || root.print-preview-open
         || root.settings-open
         || root.theme-studio-open
@@ -729,8 +613,6 @@ export component AppWindow inherits Window {
     callback signature-cancel();
     callback sign-pen-thickness-changed(float);
 
-    changed page-selection-range => { root.tools-page-range = root.page-selection-range; }
-    changed tools-page-range => { root.page-selection-range = root.tools-page-range; }
     changed password-required => {
         if (!root.password-required) { root.document-password-input = ""; }
     }
@@ -762,8 +644,9 @@ export component AppWindow inherits Window {
             main-focus.focus();
         }
     }
-    changed tools-open => {
-        if (!root.tools-open && root.window-mode != 2) {
+    private property <bool> tools-open-tracker: ToolsState.tools-open;
+    changed tools-open-tracker => {
+        if (!self.tools-open-tracker && root.window-mode != 2) {
             main-focus.focus();
         }
     }
@@ -911,8 +794,8 @@ export component AppWindow inherits Window {
                 if (root.onboarding-open) { root.request-finish-onboarding(); return accept; }
                 if (root.numpad-open) { root.numpad-open = false; return accept; }
                 if (root.theme-studio-open) { root.theme-studio-open = false; return accept; }
-                if (root.tools-open) {
-                    if (root.tools-working) {
+                if (ToolsState.tools-open) {
+                    if (ToolsState.tools-working) {
                         root.request-hide-tools-to-background();
                     } else {
                         root.request-close-tools();
@@ -946,7 +829,7 @@ export component AppWindow inherits Window {
                 return accept;
             }
 
-            if (root.tools-open
+            if (ToolsState.tools-open
                 || root.print-preview-open
                 || root.settings-open
                 || root.theme-studio-open
@@ -1388,9 +1271,9 @@ export component AppWindow inherits Window {
                     tools-btn := IconButton {
                         icon: @image-url("../../../assets/icons/toolbox_20_regular.svg");
                         label: root.text-tools;
-                        tooltip: root.text-tools-tooltip;
+                        tooltip: ToolsState.text-tools-tooltip;
                         show-label: root.width >= 1140px;
-                        active: root.tools-open;
+                        active: ToolsState.tools-open;
                         clicked => { root.request-toggle-tools(); }
                     }
                     if root.width >= 900px : IconButton {
@@ -2760,7 +2643,7 @@ export component AppWindow inherits Window {
                     request-start-onboarding => { root.request-start-onboarding(); }
                 }
 
-                if root.tools-open : ToolsModal {
+                if ToolsState.tools-open : ToolsModal {
                     current-tool <=> root.current-tool;
                     merge-files: root.merge-files;
                     merge-first-page-images: root.merge-first-page-images;
@@ -2773,13 +2656,6 @@ export component AppWindow inherits Window {
                     selected-merge-index <=> root.selected-merge-index;
                     merge-drag-index <=> root.merge-drag-index;
                     merge-hover-index <=> root.merge-hover-index;
-                    page-range-input <=> root.page-selection-range;
-                    split-mode <=> root.tools-split-mode;
-                    rotation <=> root.tools-rotation;
-                    convert-format <=> root.tools-convert-format;
-                    convert-dpi <=> root.tools-convert-dpi;
-                    convert-jpeg-quality <=> root.tools-convert-jpeg-quality;
-                    convert-scope <=> root.tools-convert-scope;
                     crop-preset <=> root.crop-preset;
                     crop-left-input <=> root.crop-left-input;
                     crop-bottom-input <=> root.crop-bottom-input;
@@ -2808,111 +2684,10 @@ export component AppWindow inherits Window {
                     compress-after-size: root.compress-after-size;
                     compress-saved-percent: root.compress-saved-percent;
                     compress-output-path: root.compress-output-path;
-                    error-text: root.tools-error;
-                    is-working: root.tools-working;
-                    tools-progress: root.tools-progress;
-                    tools-progress-status: root.tools-progress-status;
-                    tools-logs: root.tools-logs;
-                    logs-expanded <=> root.tools-logs-expanded;
                     active-doc-title: root.document-title;
                     active-doc-pages: root.total-pages-str;
 
                     title: root.text-tools;
-                    text-merge: root.text-tools-merge;
-                    text-merge-desc: root.text-tools-merge-desc;
-                    text-split: root.text-tools-split;
-                    text-split-desc: root.text-tools-split-desc;
-                    text-delete: root.text-tools-delete;
-                    text-delete-desc: root.text-tools-delete-desc;
-                    text-rotate: root.text-tools-rotate;
-                    text-rotate-desc: root.text-tools-rotate-desc;
-                    text-convert: root.text-tools-convert;
-                    text-convert-desc: root.text-tools-convert-desc;
-                    text-crop: root.text-tools-crop;
-                    text-crop-desc: root.text-tools-crop-desc;
-                    text-reorder: root.text-tools-reorder;
-                    text-reorder-desc: root.text-tools-reorder-desc;
-                    text-compress: root.text-tools-compress;
-                    text-compress-desc: root.text-tools-compress-desc;
-
-                    btn-add-files: root.text-tools-btn-add-files;
-                    btn-move-up: root.text-tools-btn-move-up;
-                    btn-move-down: root.text-tools-btn-move-down;
-                    btn-remove: root.text-tools-btn-remove;
-                    btn-clear: root.text-tools-btn-clear;
-                    btn-cancel: root.text-tools-btn-cancel;
-                    btn-hide-background: root.text-tools-hide-background;
-                    btn-save: root.text-tools-btn-save;
-                    text-log-title: root.text-tools-log-title;
-                    text-log-clear: root.text-tools-log-clear;
-                    text-log-empty: root.text-tools-log-empty;
-                    label-pages: root.text-tools-label-pages;
-                    label-split-mode: root.text-tools-label-split-mode;
-                    split-extract: root.text-tools-split-extract-short;
-                    split-separate: root.text-tools-split-separate-short;
-                    label-rotation: root.text-tools-label-rotation;
-                    rotation-90: root.text-tools-rotation-90-short;
-                    rotation-180: root.text-tools-rotation-180-short;
-                    rotation-270: root.text-tools-rotation-270-short;
-                    text-drop-merge: root.text-tools-drop-merge;
-                    text-drop-split: root.text-tools-drop-split;
-                    text-drop-delete: root.text-tools-drop-delete;
-                    text-drop-rotate: root.text-tools-drop-rotate;
-                    text-drop-convert: root.text-tools-drop-convert;
-                    text-drop-crop: root.text-tools-drop-crop;
-                    text-drop-reorder: root.text-tools-drop-reorder;
-                    text-drop-compress: root.text-tools-drop-compress;
-                    text-pages-unit: root.text-tools-pages-unit;
-                    text-pages-empty-hint: root.text-tools-pages-empty-hint;
-                    text-pages-select-all: root.text-tools-select-all;
-                    text-pages-clear-selection: root.text-tools-clear-selection;
-                    text-split-placeholder: root.text-tools-split-placeholder;
-                    text-delete-placeholder: root.text-tools-delete-placeholder;
-                    text-rotate-placeholder: root.text-tools-rotate-placeholder;
-                    text-format: root.text-tools-format;
-                    text-resolution: root.text-tools-resolution;
-                    text-jpeg-quality: root.text-tools-jpeg-quality;
-                    text-convert-all: root.text-tools-convert-all;
-                    text-convert-custom: root.text-tools-convert-custom;
-                    btn-convert-all: root.text-tools-btn-convert-all;
-                    text-merge-drag-hint: root.text-tools-merge-drag-hint;
-                    text-merge-dragged-hint: root.text-tools-merge-dragged-hint;
-                    text-crop-placeholder: root.text-tools-crop-placeholder;
-                    text-crop-preset: root.text-tools-crop-preset;
-                    text-crop-preset-narrow: root.text-tools-crop-preset-narrow;
-                    text-crop-preset-normal: root.text-tools-crop-preset-normal;
-                    text-crop-preset-wide: root.text-tools-crop-preset-wide;
-                    text-crop-preset-custom: root.text-tools-crop-preset-custom;
-                    text-crop-preview: root.text-tools-crop-preview;
-                    text-crop-left: root.text-tools-crop-left;
-                    text-crop-right: root.text-tools-crop-right;
-                    text-crop-top: root.text-tools-crop-top;
-                    text-crop-bottom: root.text-tools-crop-bottom;
-                    text-crop-unit-pt: root.text-tools-crop-unit-pt;
-                    text-crop-unit-px: root.text-tools-crop-unit-px;
-                    text-crop-canvas-hint: root.text-tools-crop-canvas-hint;
-                    text-crop-preview-prev: root.text-tools-crop-preview-prev;
-                    text-crop-preview-next: root.text-tools-crop-preview-next;
-                    text-reorder-hint: root.text-tools-reorder-hint;
-                    text-reorder-move-earlier: root.text-tools-reorder-move-earlier;
-                    text-reorder-move-later: root.text-tools-reorder-move-later;
-                    text-reorder-reset: root.text-tools-reorder-reset;
-                    text-reorder-sequence-label: root.text-tools-reorder-sequence-label;
-                    text-compress-mode: root.text-tools-compress-mode;
-                    text-compress-light: root.text-tools-compress-light;
-                    text-compress-balanced: root.text-tools-compress-balanced;
-                    text-compress-maximum: root.text-tools-compress-maximum;
-                    text-compress-light-detail: root.text-tools-compress-light-detail;
-                    text-compress-balanced-detail: root.text-tools-compress-balanced-detail;
-                    text-compress-maximum-detail: root.text-tools-compress-maximum-detail;
-                    text-compress-vector-note: root.text-tools-compress-vector-note;
-                    text-compress-btn-run: root.text-tools-compress-btn-run;
-                    text-compress-result-title: root.text-tools-compress-result-title;
-                    text-compress-result-unchanged: root.text-tools-compress-result-unchanged;
-                    text-compress-before: root.text-tools-compress-before;
-                    text-compress-after: root.text-tools-compress-after;
-                    text-compress-saved: root.text-tools-compress-saved;
-                    text-compress-open-output: root.text-tools-compress-open-output;
 
                     select-tool(tool-id) => { root.request-open-tool(tool-id); }
                     close => { root.request-close-tools(); }

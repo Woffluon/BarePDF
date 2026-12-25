@@ -10,7 +10,7 @@ use super::ui::{
 use super::update_ui::handle_update_event;
 use barepdf_i18n::LanguageExt as _;
 use barepdf_render::RenderScheduler;
-use barepdf_ui::AppWindow;
+use barepdf_ui::{AppWindow, ToolsState};
 use slint::{ComponentHandle, SharedString, Timer, TimerMode};
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
@@ -118,7 +118,8 @@ fn process_native_drops(
             break;
         };
         had_activity = true;
-        let tools_open = window.get_tools_open();
+        let tools = window.global::<ToolsState>();
+        let tools_open = tools.get_tools_open();
         let current_tool = window.get_current_tool();
         match route_dropped_paths(&paths, tools_open, current_tool) {
             DropRoutingOutcome::OpenDocument(path) => {
@@ -131,17 +132,17 @@ fn process_native_drops(
                 let mut app = state.borrow_mut();
                 app.tools.tools_merge_files.extend(files);
                 refresh_merge_files(window, &mut app);
-                window.set_tools_error(SharedString::default());
+                tools.set_tools_error(SharedString::default());
             }
             DropRoutingOutcome::ToolsSingleSource(path) => {
                 let mut app = state.borrow_mut();
                 set_tool_source(&mut app, path);
                 super::ui::sync_crop_preview_after_source_change(&mut app, scheduler, window);
-                window.set_tools_error(SharedString::default());
+                tools.set_tools_error(SharedString::default());
             }
             DropRoutingOutcome::ToolsError(error_key) => {
                 let lang = state.borrow().preferences.language.resolve();
-                window.set_tools_error(SharedString::from(barepdf_i18n::t(lang, error_key)));
+                tools.set_tools_error(SharedString::from(barepdf_i18n::t(lang, error_key)));
             }
         }
     }

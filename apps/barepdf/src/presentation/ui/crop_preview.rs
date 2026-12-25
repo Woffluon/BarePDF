@@ -3,8 +3,8 @@ use crate::presentation::callbacks::selected_tool_pages;
 use crate::presentation::state::{next_crop_preview_request_id, AppState, CROP_PREVIEW_MAX_EDGE};
 use barepdf_core::PageIndex;
 use barepdf_render::{Priority, RenderCommand, RenderJob, RenderKind, RenderScheduler};
-use barepdf_ui::AppWindow;
-use slint::Image;
+use barepdf_ui::{AppWindow, ToolsState};
+use slint::{ComponentHandle, Image};
 
 #[allow(
     clippy::cast_possible_truncation,
@@ -100,7 +100,10 @@ pub(crate) fn request_crop_preview_render(
     window: &AppWindow,
     page_index: u32,
 ) {
-    if !window.get_tools_open() || window.get_current_tool() != 5 || app.page_count() == 0 {
+    if !window.global::<ToolsState>().get_tools_open()
+        || window.get_current_tool() != 5
+        || app.page_count() == 0
+    {
         reset_crop_preview(app, window);
         return;
     }
@@ -182,7 +185,8 @@ pub(crate) fn requeue_crop_preview_for_generation(
     scheduler: &RenderScheduler,
     window: &AppWindow,
 ) {
-    if !window.get_tools_open() || window.get_current_tool() != 5 {
+    let tools = window.global::<ToolsState>();
+    if !tools.get_tools_open() || window.get_current_tool() != 5 {
         if app.tools.crop_preview.active || window.get_crop_preview_has_image() {
             reset_crop_preview(app, window);
         }
@@ -195,7 +199,7 @@ pub(crate) fn requeue_crop_preview_for_generation(
     }
     if app.tools.crop_preview.active && app.tools.crop_preview.document_id != active_doc {
         reset_crop_preview(app, window);
-        let range = window.get_tools_page_range().to_string();
+        let range = tools.get_tools_page_range().to_string();
         let preview_idx = update_crop_preview_metrics(window, app, &range);
         request_crop_preview_render(app, scheduler, window, preview_idx);
         return;
@@ -217,7 +221,7 @@ pub(crate) fn sync_crop_preview_after_source_change(
     scheduler: &RenderScheduler,
     window: &AppWindow,
 ) {
-    if window.get_tools_open()
+    if window.global::<ToolsState>().get_tools_open()
         && window.get_current_tool() == 5
         && tools_source_matches_active_document(app)
         && app.active_document().is_some()

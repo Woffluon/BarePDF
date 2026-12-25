@@ -2,8 +2,8 @@ use crate::infrastructure::PdfOperationStage;
 use crate::infrastructure::{ToolEvent, ToolOutcome};
 use barepdf_i18n::{t, ResolvedLanguage};
 use barepdf_render::RenderScheduler;
-use barepdf_ui::{AppWindow, ToolLogItem};
-use slint::{Model, ModelRc, SharedString, VecModel};
+use barepdf_ui::{AppWindow, ToolLogItem, ToolsState};
+use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -42,7 +42,8 @@ pub(super) fn append_tool_log(window: &AppWindow, level: i32, message: impl Into
         level,
         message: SharedString::from(message),
     };
-    let model = window.get_tools_logs();
+    let tools = window.global::<ToolsState>();
+    let model = tools.get_tools_logs();
     if let Some(vec_model) = model.as_any().downcast_ref::<VecModel<ToolLogItem>>() {
         vec_model.push(item);
         while vec_model.row_count() > TOOL_LOG_LIMIT {
@@ -57,7 +58,7 @@ pub(super) fn append_tool_log(window: &AppWindow, level: i32, message: impl Into
         }
     }
     push_bounded_log(&mut entries, item);
-    window.set_tools_logs(ModelRc::new(VecModel::from(entries)));
+    tools.set_tools_logs(ModelRc::new(VecModel::from(entries)));
 }
 
 fn stage_label(language: ResolvedLanguage, stage: PdfOperationStage) -> &'static str {
@@ -95,13 +96,14 @@ fn show_background_tool_result_toast(
     output_path: Option<String>,
     is_error: bool,
 ) {
-    window.set_tools_running_in_background(false);
+    let tools = window.global::<ToolsState>();
+    tools.set_tools_running_in_background(false);
     if let Some(path) = output_path {
-        window.set_tools_background_output_path(SharedString::from(path));
+        tools.set_tools_background_output_path(SharedString::from(path));
         window.set_toast_action_label(SharedString::from(t(language, "tools.toast.open_result")));
         window.set_toast_action_enabled(true);
     } else {
-        window.set_tools_background_output_path(SharedString::default());
+        tools.set_tools_background_output_path(SharedString::default());
         window.set_toast_action_label(SharedString::default());
         window.set_toast_action_enabled(false);
     }
@@ -129,9 +131,10 @@ fn handle_tool_progress(
     total: u32,
     detail: &str,
 ) {
+    let tools = window.global::<ToolsState>();
     let lang = window_language(window);
     let fraction = progress_fraction(current, total);
-    let clamped = fraction.max(window.get_tools_progress()).clamp(0.0, 1.0);
+    let clamped = fraction.max(tools.get_tools_progress()).clamp(0.0, 1.0);
     let stage_text = stage_label(lang, stage);
     let status_text = if total > 0 {
         format!("{stage_text} ({current}/{total})")
@@ -148,9 +151,9 @@ fn handle_tool_progress(
         format!("{stage_text}: {detail}")
     };
 
-    window.set_tools_progress(clamped);
-    window.set_tools_progress_status(SharedString::from(&status_text));
-    let logs = window.get_tools_logs();
+    tools.set_tools_progress(clamped);
+    tools.set_tools_progress_status(SharedString::from(&status_text));
+    let logs = tools.get_tools_logs();
     let last_matches = logs
         .row_count()
         .checked_sub(1)
@@ -159,7 +162,7 @@ fn handle_tool_progress(
     if !last_matches {
         append_tool_log(window, 0, log_msg);
     }
-    if window.get_tools_running_in_background() {
+    if tools.get_tools_running_in_background() {
         show_background_tool_progress_toast(window, lang, &status_text, clamped);
     }
 }
@@ -186,7 +189,7 @@ fn show_tool_directory_outcome(
             false,
         );
     } else {
-        window.set_tools_open(false);
+        window.global::<ToolsState>().set_tools_open(false);
         window.set_current_tool(0);
         show_banner(window, msg, false);
     }
@@ -235,8 +238,9 @@ fn handle_tool_completed(
     state: &Rc<RefCell<AppState>>,
     scheduler: &Rc<RenderScheduler>,
 ) {
+    let tools = window.global::<ToolsState>();
     let lang = window_language(window);
-    let running_in_bg = window.get_tools_running_in_background();
+    let running_in_bg = tools.get_tools_running_in_background();
     {
         let mut app = state.borrow_mut();
         app.tool_controller.clear_active();
@@ -244,8 +248,8 @@ fn handle_tool_completed(
         app.tools.tool_thumbnail_window = None;
         refresh_thumbnail_model(&mut app, window);
     }
-    window.set_tools_working(false);
-    window.set_tools_progress(1.0);
+    tools.set_tools_working(false);
+    tools.set_tools_progress(1.0);
     clear_tool_password_ui(window);
     window.set_tool_password_prompt_open(false);
     match outcome {
@@ -266,7 +270,7 @@ fn handle_tool_completed(
                     false,
                 );
             } else {
-                window.set_tools_open(false);
+                tools.set_tools_open(false);
                 window.set_current_tool(0);
                 show_banner(window, t(lang, "tools.status.success"), false);
                 begin_open(output, None, state, scheduler, window);
@@ -314,7 +318,7 @@ fn handle_tool_completed(
                     false,
                 );
             } else {
-                window.set_tools_open(false);
+                tools.set_tools_open(false);
                 window.set_current_tool(0);
             }
         }
@@ -322,18 +326,19 @@ fn handle_tool_completed(
 }
 
 fn handle_tool_cancelled(window: &AppWindow, state: &Rc<RefCell<AppState>>) {
+    let tools = window.global::<ToolsState>();
     let lang = window_language(window);
-    let running_in_bg = window.get_tools_running_in_background();
+    let running_in_bg = tools.get_tools_running_in_background();
     {
         let mut app = state.borrow_mut();
         app.tool_controller.clear_active();
         app.tools.tool_password_source = None;
         app.tools.tool_thumbnail_window = None;
     }
-    window.set_tools_working(false);
-    window.set_tools_running_in_background(false);
-    window.set_tools_progress(0.0);
-    window.set_tools_progress_status(SharedString::from(t(lang, "tools.log.cancelled")));
+    tools.set_tools_working(false);
+    tools.set_tools_running_in_background(false);
+    tools.set_tools_progress(0.0);
+    tools.set_tools_progress_status(SharedString::from(t(lang, "tools.log.cancelled")));
     clear_tool_password_ui(window);
     window.set_tool_password_prompt_open(false);
     append_tool_log(window, 0, t(lang, "tools.log.cancelled"));
@@ -344,19 +349,20 @@ fn handle_tool_cancelled(window: &AppWindow, state: &Rc<RefCell<AppState>>) {
 }
 
 fn handle_tool_failed(window: &AppWindow, state: &Rc<RefCell<AppState>>, message: &str) {
+    let tools = window.global::<ToolsState>();
     let lang = window_language(window);
-    let running_in_bg = window.get_tools_running_in_background();
+    let running_in_bg = tools.get_tools_running_in_background();
     {
         let mut app = state.borrow_mut();
         app.tool_controller.clear_active();
         app.tools.tool_password_source = None;
         app.tools.tool_thumbnail_window = None;
     }
-    window.set_tools_working(false);
+    tools.set_tools_working(false);
     clear_tool_password_ui(window);
     window.set_tool_password_prompt_open(false);
-    window.set_tools_error(SharedString::from(message));
-    window.set_tools_progress_status(SharedString::from(t(lang, "tools.log.failed")));
+    tools.set_tools_error(SharedString::from(message));
+    tools.set_tools_progress_status(SharedString::from(t(lang, "tools.log.failed")));
     append_tool_log(
         window,
         2,
@@ -393,8 +399,9 @@ pub(crate) fn handle_tool_event(
             if app.tool_controller.active_key() == Some(key) {
                 app.tool_controller.clear_active();
                 app.tools.tool_thumbnail_window = None;
-                window.set_tools_working(false);
-                window.set_tools_running_in_background(false);
+                let tools = window.global::<ToolsState>();
+                tools.set_tools_working(false);
+                tools.set_tools_running_in_background(false);
                 clear_tool_password_ui(window);
                 window.set_tool_password_prompt_open(false);
             }
@@ -419,10 +426,11 @@ pub(crate) fn handle_tool_event(
             clear_tool_password_ui(window);
             window.set_tool_password_error(SharedString::from(error));
             window.set_tool_password_prompt_open(true);
-            if window.get_tools_running_in_background() {
-                window.set_tools_running_in_background(false);
+            let tools = window.global::<ToolsState>();
+            if tools.get_tools_running_in_background() {
+                tools.set_tools_running_in_background(false);
                 window.set_toast_visible(false);
-                window.set_tools_open(true);
+                tools.set_tools_open(true);
             }
         }
         ToolEvent::Progress {

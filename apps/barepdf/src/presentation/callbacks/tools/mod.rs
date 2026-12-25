@@ -12,7 +12,7 @@ use crate::infrastructure::{ConversionDpi, ConversionFormat, ToolJobKey, ToolOpe
 use barepdf_core::{page_range::PageRangeSelection, CompressionMode, PageCount, Rotation};
 use barepdf_i18n::{t, LanguageExt as _, ResolvedLanguage};
 use barepdf_render::{RenderKind, RenderScheduler};
-use barepdf_ui::{AppWindow, ToolLogItem};
+use barepdf_ui::{AppWindow, ToolLogItem, ToolsState};
 use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 use std::cell::RefCell;
 use std::path::PathBuf;
@@ -170,18 +170,21 @@ fn queue_tool_operation(
     })();
     match result {
         Ok(language) => {
-            window.set_tools_error(SharedString::default());
-            window.set_tools_working(true);
-            window.set_tools_progress(0.0);
-            window.set_tools_progress_status(SharedString::from(t(
+            let tools = window.global::<ToolsState>();
+            tools.set_tools_error(SharedString::default());
+            tools.set_tools_working(true);
+            tools.set_tools_progress(0.0);
+            tools.set_tools_progress_status(SharedString::from(t(
                 language,
                 "tools.log.stage.preparing",
             )));
-            window.set_tools_running_in_background(false);
-            window.set_tools_background_output_path(SharedString::default());
+            tools.set_tools_running_in_background(false);
+            tools.set_tools_background_output_path(SharedString::default());
             append_tool_log(window, 0, t(language, "tools.log.started"));
         }
-        Err(error) => window.set_tools_error(SharedString::from(error)),
+        Err(error) => window
+            .global::<ToolsState>()
+            .set_tools_error(SharedString::from(error)),
     }
 }
 
@@ -193,7 +196,7 @@ fn cancel_active_tool(state: &Rc<RefCell<AppState>>, window: &AppWindow) {
     clear_tool_password_ui(window);
     window.set_tool_password_prompt_open(false);
     app.tools.tool_password_source = None;
-    window.set_tools_working(false);
+    window.global::<ToolsState>().set_tools_working(false);
     app.wake_pump();
 }
 
@@ -252,10 +255,11 @@ fn connect_tool_visibility_callbacks(
             app.tools.last_tool_thumbnail_visible = None;
             reset_crop_preview(&mut app, &window);
             let lang = app.preferences.language.resolve();
-            window.set_tools_open(false);
+            let tools = window.global::<ToolsState>();
+            tools.set_tools_open(false);
             if app.tool_controller.is_busy() {
-                window.set_tools_running_in_background(true);
-                let status = window.get_tools_progress_status().to_string();
+                tools.set_tools_running_in_background(true);
+                let status = tools.get_tools_progress_status().to_string();
                 let msg = if status.is_empty() {
                     t(lang, "tools.log.background").to_owned()
                 } else {
@@ -266,7 +270,7 @@ fn connect_tool_visibility_callbacks(
                     &window,
                     lang,
                     &msg,
-                    window.get_tools_progress(),
+                    tools.get_tools_progress(),
                 );
             }
             refresh_thumbnail_model(&mut app, &window);
@@ -278,13 +282,14 @@ fn connect_tool_visibility_callbacks(
     let scheduler_toggle_tools = scheduler.clone();
     window.on_request_toggle_tools(move || {
         if let Some(window) = weak.upgrade() {
-            let next_open = !window.get_tools_open();
+            let tools = window.global::<ToolsState>();
+            let next_open = !tools.get_tools_open();
             if next_open {
                 let mut app = state_toggle_tools.borrow_mut();
                 if app.tool_controller.is_busy() {
-                    window.set_tools_running_in_background(false);
+                    tools.set_tools_running_in_background(false);
                     window.set_toast_visible(false);
-                    window.set_tools_open(true);
+                    tools.set_tools_open(true);
                     let current_tool = window.get_current_tool();
                     if (1..=6).contains(&current_tool) {
                         app.tools.last_tool_thumbnail_scroll_y =
@@ -308,13 +313,13 @@ fn connect_tool_visibility_callbacks(
                         );
                     }
                 } else {
-                    window.set_tools_background_output_path(SharedString::default());
-                    window.set_tools_progress(0.0);
-                    window.set_tools_progress_status(SharedString::default());
-                    window.set_tools_open(true);
+                    tools.set_tools_background_output_path(SharedString::default());
+                    tools.set_tools_progress(0.0);
+                    tools.set_tools_progress_status(SharedString::default());
+                    tools.set_tools_open(true);
                     initialize_tool_panel(&window, &mut app, &scheduler_toggle_tools, 0);
                 }
-            } else if window.get_tools_working() {
+            } else if tools.get_tools_working() {
                 window.invoke_request_hide_tools_to_background();
             } else {
                 window.invoke_request_close_tools();
@@ -348,13 +353,14 @@ fn connect_tool_lifecycle_callbacks(
     window.on_request_close_tools(move || {
         if let Some(window) = weak.upgrade() {
             cancel_active_tool(&state_close_tools, &window);
-            window.set_tools_open(false);
+            let tools = window.global::<ToolsState>();
+            tools.set_tools_open(false);
             window.set_current_tool(0);
-            window.set_tools_error(SharedString::new());
-            window.set_tools_working(false);
-            window.set_tools_running_in_background(false);
-            window.set_tools_progress(0.0);
-            window.set_tools_progress_status(SharedString::default());
+            tools.set_tools_error(SharedString::new());
+            tools.set_tools_working(false);
+            tools.set_tools_running_in_background(false);
+            tools.set_tools_progress(0.0);
+            tools.set_tools_progress_status(SharedString::default());
             let mut app = state_close_tools.borrow_mut();
             app.tools.tool_thumbnail_window = None;
             app.tools.last_tool_thumbnail_visible = None;
@@ -369,9 +375,10 @@ fn connect_tool_lifecycle_callbacks(
         if let Some(window) = weak.upgrade() {
             let lang = window_language(&window);
             cancel_active_tool(&state_cancel_tools, &window);
-            window.set_tools_running_in_background(false);
-            window.set_tools_progress(0.0);
-            window.set_tools_progress_status(SharedString::from(t(lang, "tools.log.cancelled")));
+            let tools = window.global::<ToolsState>();
+            tools.set_tools_running_in_background(false);
+            tools.set_tools_progress(0.0);
+            tools.set_tools_progress_status(SharedString::from(t(lang, "tools.log.cancelled")));
             window.set_toast_visible(false);
             append_tool_log(&window, 0, t(lang, "tools.log.cancelled"));
         }
@@ -380,7 +387,9 @@ fn connect_tool_lifecycle_callbacks(
     let weak = window.as_weak();
     window.on_request_clear_tools_log(move || {
         if let Some(window) = weak.upgrade() {
-            window.set_tools_logs(ModelRc::new(VecModel::<ToolLogItem>::default()));
+            window
+                .global::<ToolsState>()
+                .set_tools_logs(ModelRc::new(VecModel::<ToolLogItem>::default()));
         }
     });
 
@@ -428,7 +437,9 @@ fn connect_merge_list_callbacks(
             app.tools.tools_merge_files.extend(picked);
             if let Some(window) = weak.upgrade() {
                 refresh_merge_files(&window, &mut app);
-                window.set_tools_error(SharedString::new());
+                window
+                    .global::<ToolsState>()
+                    .set_tools_error(SharedString::new());
             }
         }
     });
@@ -523,10 +534,12 @@ fn connect_merge_order_and_execute_callbacks(
         let language = state_merge_exec.borrow().preferences.language.resolve();
         if files.len() < 2 {
             if let Some(window) = weak.upgrade() {
-                window.set_tools_error(SharedString::from(barepdf_i18n::t(
-                    language,
-                    "tools.error.no_files",
-                )));
+                window
+                    .global::<ToolsState>()
+                    .set_tools_error(SharedString::from(barepdf_i18n::t(
+                        language,
+                        "tools.error.no_files",
+                    )));
             }
             return;
         }
@@ -590,10 +603,12 @@ fn connect_split_callback(
             let lang = app.preferences.language.resolve();
             let Some(source) = current_tool_source(&app) else {
                 if let Some(window) = weak.upgrade() {
-                    window.set_tools_error(SharedString::from(barepdf_i18n::t(
-                        lang,
-                        "tools.error.no_files",
-                    )));
+                    window
+                        .global::<ToolsState>()
+                        .set_tools_error(SharedString::from(barepdf_i18n::t(
+                            lang,
+                            "tools.error.no_files",
+                        )));
                 }
                 return;
             };
@@ -651,10 +666,12 @@ fn connect_delete_and_rotate_callbacks(
             let lang = app.preferences.language.resolve();
             let Some(source) = current_tool_source(&app) else {
                 if let Some(window) = weak.upgrade() {
-                    window.set_tools_error(SharedString::from(barepdf_i18n::t(
-                        lang,
-                        "tools.error.no_files",
-                    )));
+                    window
+                        .global::<ToolsState>()
+                        .set_tools_error(SharedString::from(barepdf_i18n::t(
+                            lang,
+                            "tools.error.no_files",
+                        )));
                 }
                 return;
             };
@@ -687,10 +704,12 @@ fn connect_delete_and_rotate_callbacks(
             let lang = app.preferences.language.resolve();
             let Some(source) = current_tool_source(&app) else {
                 if let Some(window) = weak.upgrade() {
-                    window.set_tools_error(SharedString::from(barepdf_i18n::t(
-                        lang,
-                        "tools.error.no_files",
-                    )));
+                    window
+                        .global::<ToolsState>()
+                        .set_tools_error(SharedString::from(barepdf_i18n::t(
+                            lang,
+                            "tools.error.no_files",
+                        )));
                 }
                 return;
             };
@@ -740,7 +759,9 @@ fn connect_crop_preview_callbacks(
     window.on_request_crop_preset(move |preset| {
         if let Some(window) = weak.upgrade() {
             apply_crop_preset_margins(&window, preset);
-            window.set_tools_error(SharedString::new());
+            window
+                .global::<ToolsState>()
+                .set_tools_error(SharedString::new());
         }
     });
 
@@ -775,7 +796,9 @@ fn connect_crop_preview_callbacks(
             window.set_crop_right_pt(sanitize(right_pt));
             window.set_crop_top_pt(sanitize(top_pt));
             window.set_crop_bottom_pt(sanitize(bottom_pt));
-            window.set_tools_error(SharedString::new());
+            window
+                .global::<ToolsState>()
+                .set_tools_error(SharedString::new());
         }
     });
 
@@ -835,7 +858,9 @@ fn connect_crop_execute_callback(
                 let lang = app.preferences.language.resolve();
                 let Some(source) = current_tool_source(&app) else {
                     if let Some(window) = weak.upgrade() {
-                        window.set_tools_error(SharedString::from(t(lang, "tools.error.no_files")));
+                        window
+                            .global::<ToolsState>()
+                            .set_tools_error(SharedString::from(t(lang, "tools.error.no_files")));
                     }
                     return;
                 };
@@ -862,6 +887,7 @@ fn connect_crop_execute_callback(
             }) else {
                 if let Some(window) = weak.upgrade() {
                     window
+                        .global::<ToolsState>()
                         .set_tools_error(SharedString::from(t(lang, "tools.error.invalid_range")));
                 }
                 return;
@@ -879,7 +905,9 @@ fn connect_crop_execute_callback(
                 Ok(crops) => crops,
                 Err(error_key) => {
                     if let Some(window) = weak.upgrade() {
-                        window.set_tools_error(SharedString::from(t(lang, error_key)));
+                        window
+                            .global::<ToolsState>()
+                            .set_tools_error(SharedString::from(t(lang, error_key)));
                     }
                     return;
                 }
@@ -946,7 +974,9 @@ fn connect_reorder_ui_callbacks(window: &AppWindow, state: &Rc<RefCell<AppState>
         window.set_reorder_items(ModelRc::new(VecModel::from(items)));
         window.set_selected_reorder_index(i32::try_from(to_idx).unwrap_or(0));
         window.set_reorder_sequence_input(SharedString::from(sequence));
-        window.set_tools_error(SharedString::new());
+        window
+            .global::<ToolsState>()
+            .set_tools_error(SharedString::new());
     });
 
     let weak = window.as_weak();
@@ -954,7 +984,9 @@ fn connect_reorder_ui_callbacks(window: &AppWindow, state: &Rc<RefCell<AppState>
     window.on_request_reorder_reset(move || {
         if let Some(window) = weak.upgrade() {
             reset_reorder_model(&window, &mut state_reorder_reset.borrow_mut());
-            window.set_tools_error(SharedString::new());
+            window
+                .global::<ToolsState>()
+                .set_tools_error(SharedString::new());
         }
     });
 }
@@ -973,10 +1005,12 @@ fn connect_reorder_execute_callback(
             let lang = app.preferences.language.resolve();
             let Some(source) = current_tool_source(&app) else {
                 if let Some(window) = weak.upgrade() {
-                    window.set_tools_error(SharedString::from(barepdf_i18n::t(
-                        lang,
-                        "tools.error.no_files",
-                    )));
+                    window
+                        .global::<ToolsState>()
+                        .set_tools_error(SharedString::from(barepdf_i18n::t(
+                            lang,
+                            "tools.error.no_files",
+                        )));
                 }
                 return;
             };
@@ -992,20 +1026,24 @@ fn connect_reorder_execute_callback(
 
         let Ok(indices) = parsed_indices else {
             if let Some(window) = weak.upgrade() {
-                window.set_tools_error(SharedString::from(
-                    "Invalid page order. Enter comma-separated page numbers.",
-                ));
+                window
+                    .global::<ToolsState>()
+                    .set_tools_error(SharedString::from(
+                        "Invalid page order. Enter comma-separated page numbers.",
+                    ));
             }
             return;
         };
 
         if indices.len() != page_count as usize {
             if let Some(window) = weak.upgrade() {
-                window.set_tools_error(SharedString::from(format!(
-                    "Order must contain exactly {} pages (found {}).",
-                    page_count,
-                    indices.len()
-                )));
+                window
+                    .global::<ToolsState>()
+                    .set_tools_error(SharedString::from(format!(
+                        "Order must contain exactly {} pages (found {}).",
+                        page_count,
+                        indices.len()
+                    )));
             }
             return;
         }
@@ -1015,17 +1053,21 @@ fn connect_reorder_execute_callback(
         for &idx in &indices {
             if idx < 1 || idx > page_count || !seen.insert(idx) {
                 if let Some(window) = weak.upgrade() {
-                    window.set_tools_error(SharedString::from(
-                        "Order contains invalid or duplicate page numbers.",
-                    ));
+                    window
+                        .global::<ToolsState>()
+                        .set_tools_error(SharedString::from(
+                            "Order contains invalid or duplicate page numbers.",
+                        ));
                 }
                 return;
             }
             let Ok(page_index) = barepdf_core::PageIndex::try_from_raw(idx - 1) else {
                 if let Some(window) = weak.upgrade() {
-                    window.set_tools_error(SharedString::from(
-                        "Order contains invalid or duplicate page numbers.",
-                    ));
+                    window
+                        .global::<ToolsState>()
+                        .set_tools_error(SharedString::from(
+                            "Order contains invalid or duplicate page numbers.",
+                        ));
                 }
                 return;
             };
@@ -1077,25 +1119,31 @@ fn connect_tool_drop_callback(
             .ok()
             .map_or_else(Vec::new, |text| tool_drop_paths(text.as_str()));
         if paths.is_empty() {
-            window.set_tools_error(SharedString::from(barepdf_i18n::t(
-                window_language(&window),
-                "tools.error.drop_pdf",
-            )));
+            window
+                .global::<ToolsState>()
+                .set_tools_error(SharedString::from(barepdf_i18n::t(
+                    window_language(&window),
+                    "tools.error.drop_pdf",
+                )));
             return;
         }
         let mut app = state_drop.borrow_mut();
         if app.tool_controller.is_busy() {
-            window.set_tools_error(SharedString::from(barepdf_i18n::t(
-                window_language(&window),
-                "tools.error.busy",
-            )));
+            window
+                .global::<ToolsState>()
+                .set_tools_error(SharedString::from(barepdf_i18n::t(
+                    window_language(&window),
+                    "tools.error.busy",
+                )));
             return;
         }
         match ToolKind::from_slint_id(tool_id) {
             ToolKind::Merge => {
                 app.tools.tools_merge_files.extend(paths);
                 refresh_merge_files(&window, &mut app);
-                window.set_tools_error(SharedString::default());
+                window
+                    .global::<ToolsState>()
+                    .set_tools_error(SharedString::default());
             }
             ToolKind::SingleSource => {
                 if let [source] = paths.as_slice() {
@@ -1103,12 +1151,16 @@ fn connect_tool_drop_callback(
                     sync_crop_preview_after_source_change(&mut app, &scheduler_drop, &window);
                     refresh_compress_source_size(&window, &mut app);
                     window.set_compress_has_result(false);
-                    window.set_tools_error(SharedString::default());
+                    window
+                        .global::<ToolsState>()
+                        .set_tools_error(SharedString::default());
                 } else {
-                    window.set_tools_error(SharedString::from(barepdf_i18n::t(
-                        window_language(&window),
-                        "tools.error.single_source",
-                    )));
+                    window
+                        .global::<ToolsState>()
+                        .set_tools_error(SharedString::from(barepdf_i18n::t(
+                            window_language(&window),
+                            "tools.error.single_source",
+                        )));
                 }
             }
         }
@@ -1133,9 +1185,10 @@ fn connect_tool_page_selection_callbacks(
         if page == 0 || page > total {
             return;
         }
-        let existing = window.get_tools_page_range().to_string();
+        let tools = window.global::<ToolsState>();
+        let existing = tools.get_tools_page_range().to_string();
         let range = toggle_tool_page_selection(&existing, page, total, shift);
-        window.set_tools_page_range(SharedString::from(range.clone()));
+        tools.set_tools_page_range(SharedString::from(range.clone()));
         app.tools.last_tools_page_range.clone_from(&range);
         refresh_tool_thumbnails(&window, &mut app, &range);
         if window.get_current_tool() == 5 {
@@ -1160,7 +1213,9 @@ fn connect_tool_page_selection_callbacks(
             } else {
                 format!("1-{count}")
             };
-            window.set_tools_page_range(SharedString::from(range.clone()));
+            window
+                .global::<ToolsState>()
+                .set_tools_page_range(SharedString::from(range.clone()));
             app.tools.last_tools_page_range.clone_from(&range);
             refresh_tool_thumbnails(&window, &mut app, &range);
             if window.get_current_tool() == 5 {
@@ -1179,7 +1234,9 @@ fn connect_tool_page_selection_callbacks(
             return;
         };
         let mut app = state_clear_pages.borrow_mut();
-        window.set_tools_page_range(SharedString::default());
+        window
+            .global::<ToolsState>()
+            .set_tools_page_range(SharedString::default());
         app.tools.last_tools_page_range.clear();
         refresh_tool_thumbnails(&window, &mut app, "");
         if window.get_current_tool() == 5 {
@@ -1218,10 +1275,12 @@ fn connect_convert_callback(
             2 => ConversionFormat::Png,
             3 => ConversionFormat::Jpeg,
             _ => {
-                window.set_tools_error(SharedString::from(barepdf_i18n::t(
-                    window_language(&window),
-                    "tools.error.format",
-                )));
+                window
+                    .global::<ToolsState>()
+                    .set_tools_error(SharedString::from(barepdf_i18n::t(
+                        window_language(&window),
+                        "tools.error.format",
+                    )));
                 return;
             }
         };
@@ -1229,19 +1288,23 @@ fn connect_convert_callback(
             150 => ConversionDpi::Dpi150,
             300 => ConversionDpi::Dpi300,
             _ => {
-                window.set_tools_error(SharedString::from(barepdf_i18n::t(
-                    window_language(&window),
-                    "tools.error.resolution",
-                )));
+                window
+                    .global::<ToolsState>()
+                    .set_tools_error(SharedString::from(barepdf_i18n::t(
+                        window_language(&window),
+                        "tools.error.resolution",
+                    )));
                 return;
             }
         };
         let source = current_tool_source(&state_convert.borrow());
         let Some(source) = source else {
-            window.set_tools_error(SharedString::from(barepdf_i18n::t(
-                window_language(&window),
-                "tools.error.source",
-            )));
+            window
+                .global::<ToolsState>()
+                .set_tools_error(SharedString::from(barepdf_i18n::t(
+                    window_language(&window),
+                    "tools.error.source",
+                )));
             return;
         };
         let Some(output_parent) = dialogs_convert.pick_directory() else {
@@ -1277,7 +1340,9 @@ fn connect_compress_callbacks(
             let lang = app.preferences.language.resolve();
             let Some(source) = current_tool_source(&app) else {
                 if let Some(window) = weak.upgrade() {
-                    window.set_tools_error(SharedString::from(t(lang, "tools.error.no_files")));
+                    window
+                        .global::<ToolsState>()
+                        .set_tools_error(SharedString::from(t(lang, "tools.error.no_files")));
                 }
                 return;
             };
@@ -1325,7 +1390,7 @@ fn connect_compress_callbacks(
             app.tools.last_tool_thumbnail_visible = None;
             reset_crop_preview(&mut app, &window);
         }
-        window.set_tools_open(false);
+        window.global::<ToolsState>().set_tools_open(false);
         window.set_current_tool(0);
         begin_open(
             path,

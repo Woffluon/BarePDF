@@ -23,7 +23,7 @@ use crate::infrastructure::platform::{is_installed_build, open_url};
 use crate::infrastructure::UpdateCommand;
 use barepdf_core::{SecretPassword, MAX_PASSWORD_BYTES};
 use barepdf_i18n::{t, Language, LanguageExt as _, ResolvedLanguage};
-use barepdf_ui::AppWindow;
+use barepdf_ui::{AppWindow, ToolsState};
 use slint::{ComponentHandle, SharedString};
 use std::path::{Path, PathBuf};
 
@@ -190,8 +190,9 @@ fn connect_language_callback(
             );
             refresh_thumbnail_model(&mut app, &window);
             refresh_custom_theme_models(&app, &window, false);
-            if !window.get_tools_running_in_background()
-                && window.get_tools_background_output_path().is_empty()
+            let tools = window.global::<ToolsState>();
+            if !tools.get_tools_running_in_background()
+                && tools.get_tools_background_output_path().is_empty()
             {
                 render_update_ui(&window, &app);
             }
@@ -338,8 +339,9 @@ fn connect_misc_shell_callbacks(
         if let Some(window) = weak.upgrade() {
             window.set_toast_visible(false);
             window.set_toast_show_progress(false);
-            if !window.get_tools_running_in_background() {
-                window.set_tools_background_output_path(SharedString::default());
+            let tools = window.global::<ToolsState>();
+            if !tools.get_tools_running_in_background() {
+                tools.set_tools_background_output_path(SharedString::default());
             }
         }
     });
@@ -351,13 +353,14 @@ fn connect_misc_shell_callbacks(
         let Some(window) = weak.upgrade() else {
             return;
         };
-        if window.get_tools_working() && window.get_tools_running_in_background() {
+        let tools = window.global::<ToolsState>();
+        if tools.get_tools_working() && tools.get_tools_running_in_background() {
             window.invoke_request_cancel_tools();
             return;
         }
-        let bg_output = window.get_tools_background_output_path().to_string();
+        let bg_output = tools.get_tools_background_output_path().to_string();
         if !bg_output.is_empty() {
-            window.set_tools_background_output_path(SharedString::default());
+            tools.set_tools_background_output_path(SharedString::default());
             window.set_toast_visible(false);
             let output_path = PathBuf::from(&bg_output);
             if output_path.is_dir() {

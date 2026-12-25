@@ -13,8 +13,8 @@ use barepdf_core::{
     PageCount, PageIndex, PageTextGeometry, PdfError, RawBitmap, Rotation, UserPreferences,
 };
 use barepdf_render::RenderScheduler;
-use barepdf_ui::{AppWindow, ThumbnailItem, ToolLogItem};
-use slint::{Model, SharedString};
+use barepdf_ui::{AppWindow, ThumbnailItem, ToolLogItem, ToolsState};
+use slint::{ComponentHandle, Model, SharedString};
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -154,6 +154,7 @@ fn append_tool_log_mutates_vec_model_in_place_and_caps_entries() {
         let window = AppWindow::new().expect("headless AppWindow constructs");
         append_tool_log(&window, 0, "line-0");
         let initial_ptr = window
+            .global::<ToolsState>()
             .get_tools_logs()
             .as_any()
             .downcast_ref::<VecModel<ToolLogItem>>()
@@ -167,7 +168,7 @@ fn append_tool_log_mutates_vec_model_in_place_and_caps_entries() {
             append_tool_log(&window, 0, format!("line-{idx}"));
         }
 
-        let model = window.get_tools_logs();
+        let model = window.global::<ToolsState>().get_tools_logs();
         let after_ptr = model
             .as_any()
             .downcast_ref::<VecModel<ToolLogItem>>()
@@ -237,7 +238,8 @@ fn tool_event_progress_updates_modal_and_background_completion_preserves_tab() {
             key
         };
 
-        window.set_tools_running_in_background(true);
+        let tools = window.global::<ToolsState>();
+        tools.set_tools_running_in_background(true);
         handle_tool_event(
             ToolEvent::Progress {
                 key,
@@ -251,11 +253,11 @@ fn tool_event_progress_updates_modal_and_background_completion_preserves_tab() {
             &scheduler,
         );
 
-        assert!((window.get_tools_progress() - 0.5).abs() < 1e-4);
+        assert!((tools.get_tools_progress() - 0.5).abs() < 1e-4);
         assert!(window.get_toast_visible());
         assert!(window.get_toast_show_progress());
         assert!((window.get_toast_progress() - 0.5).abs() < 1e-4);
-        assert_eq!(window.get_tools_logs().row_count(), 1);
+        assert_eq!(tools.get_tools_logs().row_count(), 1);
 
         handle_tool_event(
             ToolEvent::Completed {
@@ -268,12 +270,12 @@ fn tool_event_progress_updates_modal_and_background_completion_preserves_tab() {
             &state,
             &scheduler,
         );
-        assert!(!window.get_tools_working());
-        assert!(!window.get_tools_running_in_background());
+        assert!(!tools.get_tools_working());
+        assert!(!tools.get_tools_running_in_background());
         assert_eq!(state.borrow().tools.tool_thumbnail_window, None);
         assert_eq!(state.borrow().application.tabs.tabs().len(), 0);
         assert_eq!(
-            window.get_tools_background_output_path().as_str(),
+            tools.get_tools_background_output_path().as_str(),
             "merged-bg.pdf"
         );
         assert!(window.get_toast_visible());

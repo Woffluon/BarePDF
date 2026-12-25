@@ -1,6 +1,6 @@
 use barepdf_render::RenderScheduler;
-use barepdf_ui::{AppWindow, ThumbnailItem};
-use slint::{Model, ModelRc, SharedString, VecModel};
+use barepdf_ui::{AppWindow, ThumbnailItem, ToolsState};
+use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 
 use super::super::super::models::refresh_tool_thumbnails;
 use super::super::super::state::AppState;
@@ -227,9 +227,10 @@ pub(super) fn initialize_tool_panel(
     scheduler: &RenderScheduler,
     tool_id: i32,
 ) {
+    let tools = window.global::<ToolsState>();
     window.set_current_tool(tool_id);
-    window.set_tools_error(SharedString::new());
-    window.set_tools_working(app.tool_controller.is_busy());
+    tools.set_tools_error(SharedString::new());
+    tools.set_tools_working(app.tool_controller.is_busy());
     refresh_compress_source_size(window, app);
     if tool_id != 5 {
         reset_crop_preview(app, window);
@@ -251,12 +252,12 @@ pub(super) fn initialize_tool_panel(
             } else {
                 String::new()
             };
-            window.set_tools_page_range(SharedString::from(range.clone()));
+            tools.set_tools_page_range(SharedString::from(range.clone()));
             app.tools.last_tools_page_range.clone_from(&range);
             app.tools.last_tool_thumbnail_scroll_y = 0.0;
             app.tools.last_tool_thumbnail_visible = Some((0, 12));
-            window.set_tools_split_mode(0);
-            window.set_tools_rotation(1);
+            tools.set_tools_split_mode(0);
+            tools.set_tools_rotation(1);
             refresh_tool_thumbnails(window, app, &range);
             super::super::super::ui::request_visible_tool_thumbnails(app, scheduler, 0, 12);
         }
@@ -269,8 +270,8 @@ pub(super) fn initialize_tool_panel(
             } else {
                 format!("1-{count}")
             };
-            window.set_tools_convert_scope(0);
-            window.set_tools_page_range(SharedString::from(range.clone()));
+            tools.set_tools_convert_scope(0);
+            tools.set_tools_page_range(SharedString::from(range.clone()));
             app.tools.last_tools_page_range.clone_from(&range);
             app.tools.last_tool_thumbnail_scroll_y = 0.0;
             app.tools.last_tool_thumbnail_visible = Some((0, 12));
@@ -278,7 +279,7 @@ pub(super) fn initialize_tool_panel(
             super::super::super::ui::request_visible_tool_thumbnails(app, scheduler, 0, 12);
         }
         5 => {
-            window.set_tools_page_range(SharedString::new());
+            tools.set_tools_page_range(SharedString::new());
             app.tools.last_tools_page_range.clear();
             app.tools.last_tool_thumbnail_scroll_y = 0.0;
             app.tools.last_tool_thumbnail_visible = Some((0, 12));

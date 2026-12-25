@@ -1,7 +1,7 @@
 use crate::infrastructure::{persist_preferences_async, persist_preferences_sync};
 use barepdf_core::{ThemeMode, UserPreferences, ViewingMode};
 use barepdf_i18n::{Language, ResolvedLanguage};
-use barepdf_ui::{AppWindow, ThemeTokens};
+use barepdf_ui::{AppWindow, ThemeTokens, ToolsState};
 use slint::{ComponentHandle, SharedString};
 use std::path::{Path, PathBuf};
 
@@ -363,70 +363,76 @@ pub(crate) fn update_ui_strings(window: &AppWindow, language: ResolvedLanguage) 
     );
     set_text!(set_text_settings_about, "settings.about");
     set_text!(set_text_settings_invert_colors, "settings_invert_colors");
-    set_text!(set_text_tools_select_all, "tools.pages.select_all");
-    set_text!(
+    let tools = window.global::<ToolsState>();
+    macro_rules! set_tools_text {
+        ($setter:ident, $key:literal) => {
+            tools.$setter(SharedString::from(barepdf_i18n::t(language, $key)))
+        };
+    }
+    set_tools_text!(set_text_tools_select_all, "tools.pages.select_all");
+    set_tools_text!(
         set_text_tools_clear_selection,
         "tools.pages.clear_selection"
     );
-    set_text!(set_text_tools_convert_all, "tools.convert.all_pages");
-    set_text!(set_text_tools_convert_custom, "tools.convert.custom_range");
-    set_text!(set_text_tools_btn_convert_all, "tools.convert.btn_all");
+    set_tools_text!(set_text_tools_convert_all, "tools.convert.all_pages");
+    set_tools_text!(set_text_tools_convert_custom, "tools.convert.custom_range");
+    set_tools_text!(set_text_tools_btn_convert_all, "tools.convert.btn_all");
     set_text!(set_text_tools, "tools.title");
-    set_text!(set_text_tools_tooltip, "tools.tooltip");
-    set_text!(set_text_tools_merge, "tools.merge");
-    set_text!(set_text_tools_merge_desc, "tools.merge.desc");
-    set_text!(set_text_tools_split, "tools.split");
-    set_text!(set_text_tools_split_desc, "tools.split.desc");
-    set_text!(set_text_tools_delete, "tools.delete_pages");
-    set_text!(set_text_tools_delete_desc, "tools.delete_pages.desc");
-    set_text!(set_text_tools_rotate, "tools.rotate");
-    set_text!(set_text_tools_rotate_desc, "tools.rotate.desc");
-    set_text!(set_text_tools_btn_add_files, "tools.btn.add_files");
-    set_text!(set_text_tools_btn_move_up, "tools.btn.move_up");
-    set_text!(set_text_tools_btn_move_down, "tools.btn.move_down");
-    set_text!(set_text_tools_btn_remove, "tools.btn.remove");
-    set_text!(set_text_tools_btn_clear, "tools.btn.clear");
-    set_text!(set_text_tools_btn_cancel, "tools.btn.cancel");
-    set_text!(set_text_tools_btn_save, "tools.btn.save");
-    set_text!(set_text_tools_btn_execute, "tools.btn.execute");
-    set_text!(set_text_tools_label_pages, "tools.label.pages");
-    set_text!(set_text_tools_label_split_mode, "tools.label.split_mode");
-    set_text!(set_text_tools_split_extract, "tools.split_mode.extract");
-    set_text!(set_text_tools_split_separate, "tools.split_mode.separate");
-    set_text!(set_text_tools_label_rotation, "tools.label.rotation");
-    set_text!(set_text_tools_rotation_90, "tools.rotation.90");
-    set_text!(set_text_tools_rotation_180, "tools.rotation.180");
-    set_text!(set_text_tools_rotation_270, "tools.rotation.270");
-    set_text!(set_text_tools_convert, "tools.convert");
-    set_text!(set_text_tools_convert_desc, "tools.convert.desc");
-    set_text!(set_text_tools_crop, "tools.crop");
-    set_text!(set_text_tools_crop_desc, "tools.crop.desc");
-    set_text!(set_text_tools_reorder, "tools.reorder");
-    set_text!(set_text_tools_reorder_desc, "tools.organizer.desc");
-    set_text!(set_text_tools_drop_merge, "tools.drop.merge");
-    set_text!(set_text_tools_drop_split, "tools.drop.split");
-    set_text!(set_text_tools_drop_delete, "tools.drop.delete");
-    set_text!(set_text_tools_drop_rotate, "tools.drop.rotate");
-    set_text!(set_text_tools_drop_convert, "tools.drop.convert");
-    set_text!(set_text_tools_pages_unit, "tools.pages.unit");
-    set_text!(set_text_tools_pages_empty_hint, "tools.pages.empty_hint");
-    set_text!(
+    set_tools_text!(set_text_tools_tooltip, "tools.tooltip");
+    set_tools_text!(set_text_tools_merge, "tools.merge");
+    set_tools_text!(set_text_tools_merge_desc, "tools.merge.desc");
+    set_tools_text!(set_text_tools_split, "tools.split");
+    set_tools_text!(set_text_tools_split_desc, "tools.split.desc");
+    set_tools_text!(set_text_tools_delete, "tools.delete_pages");
+    set_tools_text!(set_text_tools_delete_desc, "tools.delete_pages.desc");
+    set_tools_text!(set_text_tools_rotate, "tools.rotate");
+    set_tools_text!(set_text_tools_rotate_desc, "tools.rotate.desc");
+    set_tools_text!(set_text_tools_btn_add_files, "tools.btn.add_files");
+    set_tools_text!(set_text_tools_btn_move_up, "tools.btn.move_up");
+    set_tools_text!(set_text_tools_btn_move_down, "tools.btn.move_down");
+    set_tools_text!(set_text_tools_btn_remove, "tools.btn.remove");
+    set_tools_text!(set_text_tools_btn_clear, "tools.btn.clear");
+    set_tools_text!(set_text_tools_btn_cancel, "tools.btn.cancel");
+    set_tools_text!(set_text_tools_btn_save, "tools.btn.save");
+    set_tools_text!(set_text_tools_btn_execute, "tools.btn.execute");
+    set_tools_text!(set_text_tools_label_pages, "tools.label.pages");
+    set_tools_text!(set_text_tools_label_split_mode, "tools.label.split_mode");
+    set_tools_text!(set_text_tools_split_extract, "tools.split_mode.extract");
+    set_tools_text!(set_text_tools_split_separate, "tools.split_mode.separate");
+    set_tools_text!(set_text_tools_label_rotation, "tools.label.rotation");
+    set_tools_text!(set_text_tools_rotation_90, "tools.rotation.90");
+    set_tools_text!(set_text_tools_rotation_180, "tools.rotation.180");
+    set_tools_text!(set_text_tools_rotation_270, "tools.rotation.270");
+    set_tools_text!(set_text_tools_convert, "tools.convert");
+    set_tools_text!(set_text_tools_convert_desc, "tools.convert.desc");
+    set_tools_text!(set_text_tools_crop, "tools.crop");
+    set_tools_text!(set_text_tools_crop_desc, "tools.crop.desc");
+    set_tools_text!(set_text_tools_reorder, "tools.reorder");
+    set_tools_text!(set_text_tools_reorder_desc, "tools.organizer.desc");
+    set_tools_text!(set_text_tools_drop_merge, "tools.drop.merge");
+    set_tools_text!(set_text_tools_drop_split, "tools.drop.split");
+    set_tools_text!(set_text_tools_drop_delete, "tools.drop.delete");
+    set_tools_text!(set_text_tools_drop_rotate, "tools.drop.rotate");
+    set_tools_text!(set_text_tools_drop_convert, "tools.drop.convert");
+    set_tools_text!(set_text_tools_pages_unit, "tools.pages.unit");
+    set_tools_text!(set_text_tools_pages_empty_hint, "tools.pages.empty_hint");
+    set_tools_text!(
         set_text_tools_split_placeholder,
         "tools.range.split_placeholder"
     );
-    set_text!(
+    set_tools_text!(
         set_text_tools_delete_placeholder,
         "tools.range.delete_placeholder"
     );
-    set_text!(
+    set_tools_text!(
         set_text_tools_rotate_placeholder,
         "tools.range.rotate_placeholder"
     );
-    set_text!(set_text_tools_format, "tools.format");
-    set_text!(set_text_tools_resolution, "tools.resolution");
-    set_text!(set_text_tools_jpeg_quality, "tools.jpeg_quality");
-    set_text!(set_text_tools_merge_drag_hint, "tools.merge.drag_hint");
-    set_text!(
+    set_tools_text!(set_text_tools_format, "tools.format");
+    set_tools_text!(set_text_tools_resolution, "tools.resolution");
+    set_tools_text!(set_text_tools_jpeg_quality, "tools.jpeg_quality");
+    set_tools_text!(set_text_tools_merge_drag_hint, "tools.merge.drag_hint");
+    set_tools_text!(
         set_text_tools_merge_dragged_hint,
         "tools.merge.dragged_hint"
     );
