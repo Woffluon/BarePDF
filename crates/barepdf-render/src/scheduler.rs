@@ -51,7 +51,9 @@ impl RenderScheduler {
             bounded::<RenderEvent>(CRITICAL_EVENT_QUEUE_CAPACITY);
         let (event_tx, event_rx) = bounded::<RenderEvent>(EVENT_QUEUE_CAPACITY);
         let current_generation = Arc::new(AtomicU64::new(1));
-        let pending_renders = Arc::new(Mutex::new(HashSet::new()));
+        let pending_renders = Arc::new(Mutex::new(HashSet::with_capacity(
+            VISIBLE_CMD_QUEUE_CAPACITY,
+        )));
         let invert_colors = Arc::new(AtomicBool::new(false));
         let shutdown_requested = Arc::new(AtomicBool::new(false));
         let worker_panicked = Arc::new(AtomicBool::new(false));

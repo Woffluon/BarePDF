@@ -7,6 +7,8 @@ use std::sync::Arc;
 
 type PageVariantGroup = (DocumentId, PageIndex, Rotation, bool);
 
+const INITIAL_VARIANT_CAPACITY: usize = 64;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct CacheKey {
     pub document_id: DocumentId,
@@ -30,7 +32,7 @@ impl BitmapCache {
         Self {
             // High capacity bound; memory byte budget controls eviction
             cache: LruCache::new(NonZeroUsize::new(1000).unwrap_or(NonZeroUsize::MIN)),
-            variants: HashMap::new(),
+            variants: HashMap::with_capacity(INITIAL_VARIANT_CAPACITY),
             current_bytes: 0,
             budget_bytes: budget.get(),
         }
@@ -52,16 +54,20 @@ impl BitmapCache {
         }
     }
 
-    fn unindex_key(&mut self, key: &CacheKey) {
+    fn unindex_key_from(variants: &mut HashMap<PageVariantGroup, Vec<CacheKey>>, key: &CacheKey) {
         let group = Self::variant_group(key);
-        if let Some(keys) = self.variants.get_mut(&group) {
+        if let Some(keys) = variants.get_mut(&group) {
             if let Some(pos) = keys.iter().position(|existing| existing == key) {
                 keys.swap_remove(pos);
             }
             if keys.is_empty() {
-                self.variants.remove(&group);
+                variants.remove(&group);
             }
         }
+    }
+
+    fn unindex_key(&mut self, key: &CacheKey) {
+        Self::unindex_key_from(&mut self.variants, key);
     }
 
     fn pop_lru_entry(&mut self) -> bool {
@@ -150,20 +156,19 @@ impl BitmapCache {
     where
         F: FnMut(&CacheKey) -> bool,
     {
-        let keys = self
-            .cache
-            .iter()
-            .filter_map(|(k, _)| predicate(k).then_some(*k))
-            .collect::<Vec<_>>();
         let mut freed = 0usize;
-        for key in keys {
-            if let Some(popped) = self.cache.pop(&key) {
-                self.unindex_key(&key);
-                let len = popped.pixels().len();
-                self.current_bytes = self.current_bytes.saturating_sub(len);
-                freed = freed.saturating_add(len);
+        let variants = &mut self.variants;
+        let current_bytes = &mut self.current_bytes;
+        self.cache.retain(|key, bitmap| {
+            if !predicate(key) {
+                return true;
             }
-        }
+            Self::unindex_key_from(variants, key);
+            let len = bitmap.pixels().len();
+            *current_bytes = current_bytes.saturating_sub(len);
+            freed = freed.saturating_add(len);
+            false
+        });
         freed
     }
 

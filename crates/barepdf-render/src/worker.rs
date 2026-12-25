@@ -663,7 +663,7 @@ impl<B: PdfBackend> RenderWorker<B> {
             let Some(page_index) = PageIndex::checked_new(page_raw) else {
                 continue;
             };
-            if let Ok(geometry) = document.get_page_text_geometry(page_index) {
+            if let Ok(geometry) = document.get_page_text_geometry_background(page_index) {
                 let ranges = search_query.find_in_geometry(&geometry);
                 for char_range in ranges {
                     let mut glyph_boxes = Vec::new();
@@ -1726,5 +1726,146 @@ mod tests {
             matches!(event_rx.try_recv(), Err(TryRecvError::Empty)),
             "stale generation thumbnail must not be emitted once generation advances"
         );
+    }
+
+    struct PriorityTrackingDocument {
+        interactive_calls: Arc<AtomicU64>,
+        background_calls: Arc<AtomicU64>,
+    }
+
+    struct PriorityTrackingBackend {
+        interactive_calls: Arc<AtomicU64>,
+        background_calls: Arc<AtomicU64>,
+    }
+
+    impl PdfBackend for PriorityTrackingBackend {
+        fn open_path(
+            &self,
+            _path: &Path,
+            _password: Option<&str>,
+        ) -> Result<Box<dyn PdfDocument>, PdfError> {
+            Ok(Box::new(PriorityTrackingDocument {
+                interactive_calls: Arc::clone(&self.interactive_calls),
+                background_calls: Arc::clone(&self.background_calls),
+            }))
+        }
+
+        fn open_bytes(
+            &self,
+            _bytes: Vec<u8>,
+            _password: Option<&str>,
+        ) -> Result<Box<dyn PdfDocument>, PdfError> {
+            self.open_path(Path::new("priority.pdf"), None)
+        }
+    }
+
+    impl PdfDocument for PriorityTrackingDocument {
+        fn page_count(&self) -> Result<PageCount, PdfError> {
+            Ok(PageCount::new(2).expect("non-zero"))
+        }
+
+        fn page_dimensions(&self, _page_index: PageIndex) -> Result<(f32, f32), PdfError> {
+            Ok((100.0, 100.0))
+        }
+
+        fn render_page(
+            &self,
+            _page_index: PageIndex,
+            _target_width: u32,
+            _target_height: u32,
+            _rotation: Rotation,
+        ) -> Result<RawBitmap, PdfError> {
+            RawBitmap::new(1, 1, vec![0; 4]).map_err(|_| PdfError::RenderingFailed {
+                page_index: 0,
+                reason: "invalid bitmap".into(),
+            })
+        }
+
+        fn extract_text(&self, _page_index: PageIndex) -> Result<String, PdfError> {
+            Ok(String::new())
+        }
+
+        fn extract_text_spans(&self, _page_index: PageIndex) -> Result<Vec<TextSpan>, PdfError> {
+            Ok(Vec::new())
+        }
+
+        fn get_page_text_geometry(
+            &self,
+            page_index: PageIndex,
+        ) -> Result<barepdf_core::PageTextGeometry, PdfError> {
+            self.interactive_calls.fetch_add(1, Ordering::SeqCst);
+            Ok(barepdf_core::PageTextGeometry {
+                page_index,
+                glyphs: Vec::new(),
+                links: Vec::new(),
+            })
+        }
+
+        fn get_page_text_geometry_background(
+            &self,
+            page_index: PageIndex,
+        ) -> Result<barepdf_core::PageTextGeometry, PdfError> {
+            self.background_calls.fetch_add(1, Ordering::SeqCst);
+            Ok(barepdf_core::PageTextGeometry {
+                page_index,
+                glyphs: Vec::new(),
+                links: Vec::new(),
+            })
+        }
+
+        fn get_outline(&self) -> Result<Vec<OutlineNode>, PdfError> {
+            Ok(Vec::new())
+        }
+
+        fn annotations(
+            &self,
+            _page: PageIndex,
+        ) -> Result<Vec<barepdf_pdf::AnnotationRecord>, PdfError> {
+            Ok(Vec::new())
+        }
+    }
+
+    #[test]
+    fn search_document_uses_background_text_geometry_priority() {
+        let interactive_calls = Arc::new(AtomicU64::new(0));
+        let background_calls = Arc::new(AtomicU64::new(0));
+        let (_shutdown_tx, shutdown_rx) = unbounded();
+        let (critical_tx, critical_rx) = unbounded();
+        let (event_tx, event_rx) = unbounded();
+        let mut worker = RenderWorker::new(
+            PriorityTrackingBackend {
+                interactive_calls: Arc::clone(&interactive_calls),
+                background_calls: Arc::clone(&background_calls),
+            },
+            MemoryBudget::new(1024 * 1024),
+            Arc::new(AtomicU64::new(1)),
+            Arc::new(Mutex::new(HashSet::new())),
+            shutdown_rx,
+            critical_tx,
+            event_tx,
+        );
+        let doc_id = DocumentId::new(10);
+        assert!(worker.open_document(doc_id, Path::new("priority.pdf"), None));
+        assert!(matches!(
+            critical_rx.try_recv(),
+            Ok(RenderEvent::DocumentOpened { .. })
+        ));
+
+        assert!(worker.search_document(doc_id, "needle".to_string(), None));
+        assert!(matches!(
+            critical_rx.try_recv(),
+            Ok(RenderEvent::SearchResults { .. })
+        ));
+        assert_eq!(background_calls.load(Ordering::SeqCst), 2);
+        assert_eq!(interactive_calls.load(Ordering::SeqCst), 0);
+
+        // On-demand fetch for visible selection/links keeps interactive priority.
+        assert!(worker.fetch_text_geometry(doc_id, 1, PageIndex::zero()));
+        assert!(matches!(
+            event_rx.try_recv(),
+            Ok(RenderEvent::TextGeometryFetched { .. })
+        ));
+        assert_eq!(interactive_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(background_calls.load(Ordering::SeqCst), 2);
     }
 }

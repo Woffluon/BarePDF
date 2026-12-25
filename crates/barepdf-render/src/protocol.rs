@@ -204,4 +204,18 @@ mod tests {
             RenderRequestKey::from(&job(1, RenderKind::Thumbnail))
         );
     }
+
+    #[test]
+    fn protocol_enum_sizes_stay_within_measured_bounds() {
+        assert!(
+            std::mem::size_of::<RenderCommand>() <= 64,
+            "RenderCommand grew beyond 64 bytes (got {})",
+            std::mem::size_of::<RenderCommand>()
+        );
+        assert!(
+            std::mem::size_of::<RenderEvent>() <= 80,
+            "RenderEvent grew beyond 80 bytes (got {})",
+            std::mem::size_of::<RenderEvent>()
+        );
+    }
 }
