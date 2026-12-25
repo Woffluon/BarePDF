@@ -666,10 +666,10 @@ pub fn export_custom_theme_json(profile: &CustomThemeProfile) -> String {
 }
 
 fn parse_theme_profile_entries(
-    theme_entries: &[(String, JsonValue)],
+    theme_entries: &serde_json::Map<String, serde_json::Value>,
 ) -> Result<CustomThemeProfile, CustomThemeImportError> {
-    let id = match find_json_field(theme_entries, "id") {
-        Some(JsonValue::String(s)) => {
+    let id = match theme_entries.get("id") {
+        Some(serde_json::Value::String(s)) => {
             let clean = sanitize_id_text(s);
             if clean.is_empty() {
                 generate_custom_theme_id()
@@ -685,8 +685,8 @@ fn parse_theme_profile_entries(
         }
     };
 
-    let name = match find_json_field(theme_entries, "name") {
-        Some(JsonValue::String(s)) => {
+    let name = match theme_entries.get("name") {
+        Some(serde_json::Value::String(s)) => {
             let clean = sanitize_name_text(s);
             if clean.is_empty() {
                 "Imported Theme".to_string()
@@ -702,8 +702,8 @@ fn parse_theme_profile_entries(
         }
     };
 
-    let is_dark = match find_json_field(theme_entries, "is_dark") {
-        Some(JsonValue::Bool(b)) => *b,
+    let is_dark = match theme_entries.get("is_dark") {
+        Some(serde_json::Value::Bool(b)) => *b,
         None => false,
         Some(_) => {
             return Err(CustomThemeImportError::InvalidJson(
@@ -712,8 +712,8 @@ fn parse_theme_profile_entries(
         }
     };
 
-    let base_preset = match find_json_field(theme_entries, "base_preset") {
-        Some(JsonValue::String(s)) => parse_theme_mode_wire(s).ok_or_else(|| {
+    let base_preset = match theme_entries.get("base_preset") {
+        Some(serde_json::Value::String(s)) => parse_theme_mode_wire(s).ok_or_else(|| {
             CustomThemeImportError::InvalidJson(format!("unknown base_preset '{s}'"))
         })?,
         None => {
@@ -731,16 +731,16 @@ fn parse_theme_profile_entries(
     };
 
     let req_color = |field: &'static str| -> Result<String, CustomThemeImportError> {
-        let Some(JsonValue::String(raw_hex)) = find_json_field(theme_entries, field) else {
+        let Some(serde_json::Value::String(raw_hex)) = theme_entries.get(field) else {
             return Err(CustomThemeImportError::InvalidColor { field });
         };
         normalize_hex_color(raw_hex).ok_or(CustomThemeImportError::InvalidColor { field })
     };
 
     let opt_color = |field: &'static str| -> Result<Option<String>, CustomThemeImportError> {
-        match find_json_field(theme_entries, field) {
-            None | Some(JsonValue::Null) => Ok(None),
-            Some(JsonValue::String(raw_hex)) => normalize_hex_color(raw_hex)
+        match theme_entries.get(field) {
+            None | Some(serde_json::Value::Null) => Ok(None),
+            Some(serde_json::Value::String(raw_hex)) => normalize_hex_color(raw_hex)
                 .map(Some)
                 .ok_or(CustomThemeImportError::InvalidColor { field }),
             Some(_) => Err(CustomThemeImportError::InvalidColor { field }),
@@ -771,6 +771,53 @@ fn parse_theme_profile_entries(
     })
 }
 
+fn validate_json_limits(
+    value: &serde_json::Value,
+    depth: usize,
+    node_count: &mut usize,
+) -> Result<(), CustomThemeImportError> {
+    const MAX_DEPTH: usize = 16;
+    const MAX_OBJECT_ENTRIES: usize = 64;
+    const MAX_ARRAY_ITEMS: usize = 64;
+    const MAX_NODES: usize = 256;
+
+    if depth > MAX_DEPTH {
+        return Err(CustomThemeImportError::InvalidJson(
+            "JSON nesting depth limit exceeded".into(),
+        ));
+    }
+    *node_count = node_count.saturating_add(1);
+    if *node_count > MAX_NODES {
+        return Err(CustomThemeImportError::InvalidJson(
+            "JSON node count limit exceeded".into(),
+        ));
+    }
+    match value {
+        serde_json::Value::Object(entries) => {
+            if entries.len() > MAX_OBJECT_ENTRIES {
+                return Err(CustomThemeImportError::InvalidJson(
+                    "JSON object entry limit exceeded".into(),
+                ));
+            }
+            for child in entries.values() {
+                validate_json_limits(child, depth + 1, node_count)?;
+            }
+        }
+        serde_json::Value::Array(items) => {
+            if items.len() > MAX_ARRAY_ITEMS {
+                return Err(CustomThemeImportError::InvalidJson(
+                    "JSON array item limit exceeded".into(),
+                ));
+            }
+            for child in items {
+                validate_json_limits(child, depth + 1, node_count)?;
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
 /// Parses and validates a versioned custom theme JSON payload.
 ///
 /// # Errors
@@ -782,371 +829,39 @@ pub fn import_custom_theme_json(raw: &str) -> Result<CustomThemeProfile, CustomT
         return Err(CustomThemeImportError::PayloadTooLarge);
     }
 
-    let mut parser = MiniJsonParser::new(raw);
-    let root = parser.parse_document()?;
-    let JsonValue::Object(root_entries) = root else {
+    let root: serde_json::Value = serde_json::from_str(raw)
+        .map_err(|err| CustomThemeImportError::InvalidJson(err.to_string()))?;
+    let mut node_count = 0usize;
+    validate_json_limits(&root, 0, &mut node_count)?;
+
+    let serde_json::Value::Object(root_entries) = root else {
         return Err(CustomThemeImportError::InvalidJson(
             "root value must be a JSON object".into(),
         ));
     };
 
-    let version_val = find_json_field(&root_entries, "schema_version")
+    let version_val = root_entries
+        .get("schema_version")
         .ok_or_else(|| CustomThemeImportError::InvalidJson("missing 'schema_version'".into()))?;
-    let JsonValue::Uint(version) = version_val else {
+    let Some(version) = version_val.as_u64() else {
         return Err(CustomThemeImportError::InvalidJson(
             "'schema_version' must be a non-negative integer".into(),
         ));
     };
-    if *version != u64::from(CUSTOM_THEME_JSON_SCHEMA_VERSION) {
-        return Err(CustomThemeImportError::UnsupportedVersion(*version));
+    if version != u64::from(CUSTOM_THEME_JSON_SCHEMA_VERSION) {
+        return Err(CustomThemeImportError::UnsupportedVersion(version));
     }
 
-    let theme_val = find_json_field(&root_entries, "theme")
+    let theme_val = root_entries
+        .get("theme")
         .ok_or_else(|| CustomThemeImportError::InvalidJson("missing 'theme' object".into()))?;
-    let JsonValue::Object(theme_entries) = theme_val else {
+    let serde_json::Value::Object(theme_entries) = theme_val else {
         return Err(CustomThemeImportError::InvalidJson(
             "'theme' must be a JSON object".into(),
         ));
     };
 
     parse_theme_profile_entries(theme_entries)
-}
-
-enum JsonValue {
-    Null,
-    Bool(bool),
-    Uint(u64),
-    OtherNumber,
-    String(String),
-    Array,
-    Object(Vec<(String, JsonValue)>),
-}
-
-fn find_json_field<'a>(entries: &'a [(String, JsonValue)], key: &str) -> Option<&'a JsonValue> {
-    entries.iter().find(|(k, _)| k == key).map(|(_, v)| v)
-}
-
-struct MiniJsonParser<'a> {
-    bytes: &'a [u8],
-    pos: usize,
-    node_count: usize,
-}
-
-impl<'a> MiniJsonParser<'a> {
-    const MAX_DEPTH: usize = 16;
-    const MAX_OBJECT_ENTRIES: usize = 64;
-    const MAX_ARRAY_ITEMS: usize = 64;
-    const MAX_NODES: usize = 256;
-
-    const fn new(src: &'a str) -> Self {
-        Self {
-            bytes: src.as_bytes(),
-            pos: 0,
-            node_count: 0,
-        }
-    }
-
-    fn parse_document(&mut self) -> Result<JsonValue, CustomThemeImportError> {
-        self.skip_ws();
-        let val = self.parse_value(0)?;
-        self.skip_ws();
-        if self.pos != self.bytes.len() {
-            return Err(CustomThemeImportError::InvalidJson(
-                "unexpected trailing data".into(),
-            ));
-        }
-        Ok(val)
-    }
-
-    fn skip_ws(&mut self) {
-        while let Some(&b) = self.bytes.get(self.pos) {
-            if matches!(b, b' ' | b'\t' | b'\n' | b'\r') {
-                self.pos += 1;
-            } else {
-                break;
-            }
-        }
-    }
-
-    fn peek(&self) -> Option<u8> {
-        self.bytes.get(self.pos).copied()
-    }
-
-    fn next_byte(&mut self) -> Result<u8, CustomThemeImportError> {
-        let b =
-            self.bytes.get(self.pos).copied().ok_or_else(|| {
-                CustomThemeImportError::InvalidJson("unexpected end of JSON".into())
-            })?;
-        self.pos += 1;
-        Ok(b)
-    }
-
-    fn parse_value(&mut self, depth: usize) -> Result<JsonValue, CustomThemeImportError> {
-        if depth > Self::MAX_DEPTH {
-            return Err(CustomThemeImportError::InvalidJson(
-                "JSON nesting depth limit exceeded".into(),
-            ));
-        }
-        self.node_count = self.node_count.saturating_add(1);
-        if self.node_count > Self::MAX_NODES {
-            return Err(CustomThemeImportError::InvalidJson(
-                "JSON node count limit exceeded".into(),
-            ));
-        }
-        self.skip_ws();
-        match self.peek() {
-            Some(b'{') => self.parse_object(depth + 1),
-            Some(b'[') => self.parse_array(depth + 1),
-            Some(b'"') => self.parse_string().map(JsonValue::String),
-            Some(b't') => self.expect_literal(b"true", JsonValue::Bool(true)),
-            Some(b'f') => self.expect_literal(b"false", JsonValue::Bool(false)),
-            Some(b'n') => self.expect_literal(b"null", JsonValue::Null),
-            Some(b'-' | b'0'..=b'9') => self.parse_number(),
-            Some(b) => Err(CustomThemeImportError::InvalidJson(format!(
-                "unexpected byte '{}'",
-                b as char
-            ))),
-            None => Err(CustomThemeImportError::InvalidJson(
-                "unexpected end of JSON".into(),
-            )),
-        }
-    }
-
-    fn expect_literal(
-        &mut self,
-        lit: &[u8],
-        val: JsonValue,
-    ) -> Result<JsonValue, CustomThemeImportError> {
-        if self.bytes.get(self.pos..self.pos + lit.len()) == Some(lit) {
-            self.pos += lit.len();
-            Ok(val)
-        } else {
-            Err(CustomThemeImportError::InvalidJson(
-                "invalid literal".into(),
-            ))
-        }
-    }
-
-    fn parse_object(&mut self, depth: usize) -> Result<JsonValue, CustomThemeImportError> {
-        self.next_byte()?; // '{'
-        self.skip_ws();
-        let mut entries = Vec::new();
-        if self.peek() == Some(b'}') {
-            self.pos += 1;
-            return Ok(JsonValue::Object(entries));
-        }
-        loop {
-            self.skip_ws();
-            if self.peek() != Some(b'"') {
-                return Err(CustomThemeImportError::InvalidJson(
-                    "expected object key string".into(),
-                ));
-            }
-            let key = self.parse_string()?;
-            self.skip_ws();
-            if self.next_byte()? != b':' {
-                return Err(CustomThemeImportError::InvalidJson(
-                    "expected ':' after key".into(),
-                ));
-            }
-            let value = self.parse_value(depth)?;
-            if entries.len() >= Self::MAX_OBJECT_ENTRIES {
-                return Err(CustomThemeImportError::InvalidJson(
-                    "JSON object entry limit exceeded".into(),
-                ));
-            }
-            entries.push((key, value));
-            self.skip_ws();
-            match self.next_byte()? {
-                b',' => {}
-                b'}' => break,
-                _ => {
-                    return Err(CustomThemeImportError::InvalidJson(
-                        "expected ',' or '}' in object".into(),
-                    ))
-                }
-            }
-        }
-        Ok(JsonValue::Object(entries))
-    }
-
-    fn parse_array(&mut self, depth: usize) -> Result<JsonValue, CustomThemeImportError> {
-        self.next_byte()?; // '['
-        self.skip_ws();
-        if self.peek() == Some(b']') {
-            self.pos += 1;
-            return Ok(JsonValue::Array);
-        }
-        let mut item_count = 0usize;
-        loop {
-            if item_count >= Self::MAX_ARRAY_ITEMS {
-                return Err(CustomThemeImportError::InvalidJson(
-                    "JSON array item limit exceeded".into(),
-                ));
-            }
-            let _ = self.parse_value(depth)?;
-            item_count += 1;
-            self.skip_ws();
-            match self.next_byte()? {
-                b',' => {}
-                b']' => break,
-                _ => {
-                    return Err(CustomThemeImportError::InvalidJson(
-                        "expected ',' or ']' in array".into(),
-                    ))
-                }
-            }
-        }
-        Ok(JsonValue::Array)
-    }
-
-    fn parse_string(&mut self) -> Result<String, CustomThemeImportError> {
-        if self.next_byte()? != b'"' {
-            return Err(CustomThemeImportError::InvalidJson("expected '\"'".into()));
-        }
-        let mut out = String::new();
-        loop {
-            let start = self.pos;
-            while let Some(&b) = self.bytes.get(self.pos) {
-                if b == b'"' || b == b'\\' || b < 0x20 {
-                    break;
-                }
-                self.pos += 1;
-            }
-            if self.pos > start {
-                let slice = self
-                    .bytes
-                    .get(start..self.pos)
-                    .and_then(|s| std::str::from_utf8(s).ok())
-                    .ok_or_else(|| {
-                        CustomThemeImportError::InvalidJson("invalid UTF-8 in string".into())
-                    })?;
-                out.push_str(slice);
-            }
-            match self.next_byte()? {
-                b'"' => break,
-                b'\\' => match self.next_byte()? {
-                    b'"' => out.push('"'),
-                    b'\\' => out.push('\\'),
-                    b'/' => out.push('/'),
-                    b'b' => out.push('\u{08}'),
-                    b'f' => out.push('\u{0C}'),
-                    b'n' => out.push('\n'),
-                    b'r' => out.push('\r'),
-                    b't' => out.push('\t'),
-                    b'u' => {
-                        let code = self.parse_hex4()?;
-                        if (0xD800..=0xDBFF).contains(&code) {
-                            if self.next_byte()? != b'\\' || self.next_byte()? != b'u' {
-                                return Err(CustomThemeImportError::InvalidJson(
-                                    "unpaired high surrogate".into(),
-                                ));
-                            }
-                            let low = self.parse_hex4()?;
-                            if !(0xDC00..=0xDFFF).contains(&low) {
-                                return Err(CustomThemeImportError::InvalidJson(
-                                    "invalid low surrogate".into(),
-                                ));
-                            }
-                            let combined = 0x10000
-                                + (((u32::from(code) - 0xD800) << 10) | (u32::from(low) - 0xDC00));
-                            let ch = char::from_u32(combined).ok_or_else(|| {
-                                CustomThemeImportError::InvalidJson("invalid unicode scalar".into())
-                            })?;
-                            out.push(ch);
-                        } else {
-                            let ch = char::from_u32(u32::from(code)).ok_or_else(|| {
-                                CustomThemeImportError::InvalidJson("invalid unicode scalar".into())
-                            })?;
-                            out.push(ch);
-                        }
-                    }
-                    _ => {
-                        return Err(CustomThemeImportError::InvalidJson(
-                            "invalid escape sequence".into(),
-                        ))
-                    }
-                },
-                _ => {
-                    return Err(CustomThemeImportError::InvalidJson(
-                        "unescaped control character in string".into(),
-                    ))
-                }
-            }
-        }
-        Ok(out)
-    }
-
-    fn parse_hex4(&mut self) -> Result<u16, CustomThemeImportError> {
-        let slice = self
-            .bytes
-            .get(self.pos..self.pos + 4)
-            .and_then(|s| std::str::from_utf8(s).ok())
-            .ok_or_else(|| CustomThemeImportError::InvalidJson("incomplete \\u escape".into()))?;
-        self.pos += 4;
-        u16::from_str_radix(slice, 16)
-            .map_err(|_| CustomThemeImportError::InvalidJson("invalid hex in \\u escape".into()))
-    }
-
-    fn parse_number(&mut self) -> Result<JsonValue, CustomThemeImportError> {
-        let start = self.pos;
-        if self.peek() == Some(b'-') {
-            self.pos += 1;
-        }
-        match self.peek() {
-            Some(b'0') => {
-                self.pos += 1;
-            }
-            Some(b'1'..=b'9') => {
-                while matches!(self.peek(), Some(b'0'..=b'9')) {
-                    self.pos += 1;
-                }
-            }
-            _ => {
-                return Err(CustomThemeImportError::InvalidJson("invalid number".into()));
-            }
-        }
-        let mut is_uint = !matches!(self.bytes.get(start), Some(b'-'));
-        if self.peek() == Some(b'.') {
-            is_uint = false;
-            self.pos += 1;
-            if !matches!(self.peek(), Some(b'0'..=b'9')) {
-                return Err(CustomThemeImportError::InvalidJson(
-                    "invalid number fraction".into(),
-                ));
-            }
-            while matches!(self.peek(), Some(b'0'..=b'9')) {
-                self.pos += 1;
-            }
-        }
-        if matches!(self.peek(), Some(b'e' | b'E')) {
-            is_uint = false;
-            self.pos += 1;
-            if matches!(self.peek(), Some(b'+' | b'-')) {
-                self.pos += 1;
-            }
-            if !matches!(self.peek(), Some(b'0'..=b'9')) {
-                return Err(CustomThemeImportError::InvalidJson(
-                    "invalid number exponent".into(),
-                ));
-            }
-            while matches!(self.peek(), Some(b'0'..=b'9')) {
-                self.pos += 1;
-            }
-        }
-        if is_uint {
-            if let Some(slice) = self
-                .bytes
-                .get(start..self.pos)
-                .and_then(|s| std::str::from_utf8(s).ok())
-            {
-                if let Ok(val) = slice.parse::<u64>() {
-                    return Ok(JsonValue::Uint(val));
-                }
-            }
-        }
-        Ok(JsonValue::OtherNumber)
-    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1664,6 +1379,62 @@ mod tests {
         assert!(matches!(
             import_custom_theme_json(&too_many_nodes),
             Err(CustomThemeImportError::InvalidJson(_))
+        ));
+    }
+
+    #[test]
+    fn custom_theme_json_rejects_excessive_depth_trailing_data_and_invalid_types() {
+        let too_deep = format!("{}0{}", "[".repeat(17), "]".repeat(17));
+        assert!(matches!(
+            import_custom_theme_json(&too_deep),
+            Err(CustomThemeImportError::InvalidJson(msg))
+                if msg.contains("depth")
+        ));
+
+        let extreme_deep = format!("{}0{}", "[".repeat(200), "]".repeat(200));
+        assert!(matches!(
+            import_custom_theme_json(&extreme_deep),
+            Err(CustomThemeImportError::InvalidJson(_))
+        ));
+
+        assert!(matches!(
+            import_custom_theme_json(r#"{"schema_version":1,"theme":{}} trailing"#),
+            Err(CustomThemeImportError::InvalidJson(_))
+        ));
+
+        assert!(matches!(
+            import_custom_theme_json(r#"{"schema_version":1.5,"theme":{}}"#),
+            Err(CustomThemeImportError::InvalidJson(_))
+        ));
+
+        assert!(matches!(
+            import_custom_theme_json(r#"{"schema_version":-1,"theme":{}}"#),
+            Err(CustomThemeImportError::InvalidJson(_))
+        ));
+
+        assert!(matches!(
+            import_custom_theme_json(r#"{"schema_version":1,"theme":[]}"#),
+            Err(CustomThemeImportError::InvalidJson(_))
+        ));
+
+        assert!(matches!(
+            import_custom_theme_json(r#"{"schema_version":1,"theme":{"id":123}}"#),
+            Err(CustomThemeImportError::InvalidJson(_))
+        ));
+
+        assert!(matches!(
+            import_custom_theme_json(r#"{"schema_version":1,"theme":{"is_dark":"yes"}}"#),
+            Err(CustomThemeImportError::InvalidJson(_))
+        ));
+
+        assert!(matches!(
+            import_custom_theme_json(r#"{"schema_version":1,"theme":{"base_preset":"Neon"}}"#),
+            Err(CustomThemeImportError::InvalidJson(_))
+        ));
+
+        assert!(matches!(
+            import_custom_theme_json(r#"{"schema_version":1,"theme":{"canvas":42}}"#),
+            Err(CustomThemeImportError::InvalidColor { field: "canvas" })
         ));
     }
 

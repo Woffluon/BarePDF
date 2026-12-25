@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 
-use barepdf_core::{PageIndex, Rotation};
+use barepdf_core::search::SearchQuery;
+use barepdf_core::{GlyphRect, PageIndex, PageTextGeometry, Rotation};
 use barepdf_pdf::{PdfBackend, PdfiumEngine};
 use criterion::{black_box, criterion_group, criterion_main, Criterion};
 use std::fmt::Write as _;
@@ -42,26 +43,74 @@ fn synthetic_single_page_pdf() -> Vec<u8> {
     out
 }
 
-fn bench_render_page(c: &mut Criterion) {
-    let Ok(engine) = PdfiumEngine::new() else {
-        eprintln!(
-            "render_page benchmark note: sibling PDFium library not found next to benchmark binary; running Noop fallback"
-        );
-        c.bench_function("render_page_noop_missing_pdfium", |b| {
-            b.iter(|| black_box(0_u64));
+fn synthetic_search_pages(page_count: u32) -> Vec<PageTextGeometry> {
+    let sample = "İstanbul ve Iğdır'da hızlı PDF arama testi. BarePDF çok sayfalı Unicode metin araması yapar.";
+    (0..page_count)
+        .map(|page| {
+            let glyphs = sample
+                .chars()
+                .enumerate()
+                .map(|(i, ch)| GlyphRect {
+                    x: f32::from(u16::try_from(i).unwrap_or(u16::MAX)),
+                    y: 0.0,
+                    width: 6.0,
+                    height: 12.0,
+                    ch,
+                })
+                .collect();
+            PageTextGeometry {
+                page_index: PageIndex::try_from_raw(page).unwrap_or_else(|_| PageIndex::zero()),
+                glyphs,
+                links: Vec::new(),
+            }
+        })
+        .collect()
+}
+
+fn bench_search_pure_rust(c: &mut Criterion) {
+    let pages = synthetic_search_pages(64);
+    let Some(query) = SearchQuery::new("istanbul".to_string(), false, true) else {
+        panic!("non-empty search query must construct");
+    };
+
+    let mut group = c.benchmark_group("pure_rust_search");
+    group.bench_function("unicode_turkish_64_pages", |b| {
+        b.iter(|| {
+            let mut total_matches = 0usize;
+            for page in &pages {
+                total_matches += query.find_in_geometry(black_box(page)).len();
+            }
+            black_box(total_matches)
         });
-        return;
+    });
+    group.finish();
+}
+
+fn bench_render_page(c: &mut Criterion) {
+    let strict = std::env::var("BAREPDF_STRICT_BENCH").as_deref() == Ok("1");
+    let engine = match PdfiumEngine::new() {
+        Ok(engine) => engine,
+        Err(error) => {
+            let msg = format!(
+                "render_page benchmark SKIPPED: sibling PDFium library not found ({error}); set BAREPDF_STRICT_BENCH=1 to fail instead"
+            );
+            assert!(!strict, "{msg}");
+            eprintln!("{msg}");
+            return;
+        }
     };
 
     let pdf_bytes = synthetic_single_page_pdf();
-    let Ok(document) = engine.open_bytes(pdf_bytes, None) else {
-        eprintln!(
-            "render_page benchmark note: synthetic PDF failed to open; running Noop fallback"
-        );
-        c.bench_function("render_page_noop_open_failed", |b| {
-            b.iter(|| black_box(0_u64));
-        });
-        return;
+    let document = match engine.open_bytes(pdf_bytes, None) {
+        Ok(document) => document,
+        Err(error) => {
+            let msg = format!(
+                "render_page benchmark SKIPPED: synthetic PDF failed to open ({error}); set BAREPDF_STRICT_BENCH=1 to fail instead"
+            );
+            assert!(!strict, "{msg}");
+            eprintln!("{msg}");
+            return;
+        }
     };
 
     let mut group = c.benchmark_group("pdfium_render_page");
@@ -79,5 +128,5 @@ fn bench_render_page(c: &mut Criterion) {
     group.finish();
 }
 
-criterion_group!(benches, bench_render_page);
+criterion_group!(benches, bench_search_pure_rust, bench_render_page);
 criterion_main!(benches);

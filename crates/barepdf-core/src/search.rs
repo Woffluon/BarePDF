@@ -6,6 +6,7 @@ pub type SearchCancellationToken = crate::CancellationToken;
 
 pub struct SearchQuery {
     pub text: String,
+    folded_needle: String,
     pub match_case: bool,
     pub whole_word: bool,
 }
@@ -16,8 +17,19 @@ impl SearchQuery {
         if text.is_empty() {
             None
         } else {
+            let folded_needle = if match_case {
+                String::new()
+            } else {
+                let mut buf = String::with_capacity(text.len());
+                let mut encode_buf = [0u8; 4];
+                for ch in text.chars() {
+                    push_lower_char(&mut buf, ch, &mut encode_buf);
+                }
+                buf
+            };
             Some(Self {
                 text,
+                folded_needle,
                 match_case,
                 whole_word,
             })
@@ -51,16 +63,14 @@ impl SearchQuery {
         }
         byte_to_glyph.push(u32::try_from(geom.glyphs.len()).unwrap_or(u32::MAX));
 
-        let mut needle_buf = String::new();
         let needle: &str = if self.match_case {
             &self.text
         } else {
-            needle_buf.reserve(self.text.len());
-            for ch in self.text.chars() {
-                push_lower_char(&mut needle_buf, ch, &mut encode_buf);
-            }
-            &needle_buf
+            &self.folded_needle
         };
+        if needle.is_empty() {
+            return matches;
+        }
 
         let mut start_idx = 0;
         while let Some(match_idx) = haystack[start_idx..].find(needle) {
@@ -152,5 +162,49 @@ mod tests {
 
         let q_ist = SearchQuery::new("istanbul".to_string(), false, true).unwrap();
         assert_eq!(q_ist.find_in_geometry(&geom), vec![0..8]);
+    }
+
+    #[test]
+    fn find_in_geometry_reuses_precomputed_needle_across_pages() {
+        let make_geom = |page: u32, text: &str| PageTextGeometry {
+            page_index: PageIndex::try_from_raw(page).unwrap(),
+            glyphs: text
+                .chars()
+                .enumerate()
+                .map(|(i, ch)| GlyphRect {
+                    x: f32::from(u16::try_from(i).unwrap_or(u16::MAX)),
+                    y: 0.0,
+                    width: 1.0,
+                    height: 1.0,
+                    ch,
+                })
+                .collect(),
+            links: Vec::new(),
+        };
+
+        let pages = [
+            make_geom(0, "İSTANBUL ve İzmir"),
+            make_geom(1, "Ankara'dan istanbul'a"),
+            make_geom(2, "Eşleşme yok"),
+        ];
+
+        let q_insensitive = SearchQuery::new("İstanbul".to_string(), false, false).unwrap();
+        assert_eq!(q_insensitive.find_in_geometry(&pages[0]), vec![0..8]);
+        assert_eq!(q_insensitive.find_in_geometry(&pages[1]), vec![11..19]);
+        assert_eq!(
+            q_insensitive.find_in_geometry(&pages[2]),
+            Vec::<Range<u32>>::new()
+        );
+
+        let q_sensitive = SearchQuery::new("istanbul".to_string(), true, false).unwrap();
+        assert_eq!(
+            q_sensitive.find_in_geometry(&pages[0]),
+            Vec::<Range<u32>>::new()
+        );
+        assert_eq!(q_sensitive.find_in_geometry(&pages[1]), vec![11..19]);
+        assert_eq!(
+            q_sensitive.find_in_geometry(&pages[2]),
+            Vec::<Range<u32>>::new()
+        );
     }
 }
