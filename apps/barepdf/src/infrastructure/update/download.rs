@@ -273,10 +273,10 @@ where
     tracing::info!(
         event = "update_download_started",
         version = %update.version(),
-        expected_bytes = update.installer_size,
+        expected_bytes = update.installer_size(),
         "Starting update installer download"
     );
-    on_progress(0, update.installer_size, false);
+    on_progress(0, update.installer_size(), false);
     let result = download_update_inner(agent, update, cancelled, &mut on_progress);
     match &result {
         Ok(path) => {
@@ -316,7 +316,7 @@ fn download_update_inner<F>(
 where
     F: FnMut(u64, u64, bool),
 {
-    validate_installer_url(&update.installer_url, update.version())?;
+    validate_installer_url(update.installer_url(), update.version())?;
     let directory = update_directory()?;
     create_update_directory(&directory)?;
     #[cfg(target_os = "linux")]
@@ -326,8 +326,19 @@ where
     let mut partial = create_unique_partial(&directory, update.version())?;
     download_to_partial(agent, update, partial.as_file_mut(), cancelled, on_progress)?;
     check_cancelled(cancelled)?;
-    on_progress(update.installer_size, update.installer_size, true);
-    finalize_partial_download(partial, update, &final_path, cancelled)
+    on_progress(update.installer_size(), update.installer_size(), true);
+    // `create_unique_partial` holds `FILE_SHARE_READ` on Windows and `0o600` on Unix from creation,
+    // and `download_to_partial` already verified size + SHA-256 on the streamed bytes. Avoid a
+    // redundant full-file rehash of `temp_path` before rename; verify Windows PE version before
+    // replacing `final_path`, then perform the single authoritative locked verification after rename.
+    finalize_partial_download_with(
+        partial,
+        update,
+        &final_path,
+        cancelled,
+        true,
+        verify_download,
+    )
 }
 
 fn persist_verified_partial(
@@ -351,66 +362,120 @@ fn persist_verified_partial(
     Ok(())
 }
 
+struct PartialTempFile {
+    // Field order is load-bearing on Windows: `file` (held with `FILE_SHARE_READ`)
+    // must be dropped before `TempPath` attempts to unlink the file on drop.
+    file: File,
+    path: TempPath,
+}
+
+impl PartialTempFile {
+    fn as_file_mut(&mut self) -> &mut File {
+        &mut self.file
+    }
+
+    fn path(&self) -> &Path {
+        &self.path
+    }
+
+    fn into_parts(self) -> (File, TempPath) {
+        (self.file, self.path)
+    }
+}
+
+#[cfg(test)]
 fn finalize_partial_download(
-    partial: NamedTempFile,
+    partial: PartialTempFile,
     update: &VerifiedUpdate,
     final_path: &Path,
     cancelled: &AtomicBool,
 ) -> Result<PathBuf, UpdateFailure> {
+    finalize_partial_download_with(
+        partial,
+        update,
+        final_path,
+        cancelled,
+        false,
+        verify_download,
+    )
+}
+
+fn finalize_partial_download_with<V>(
+    partial: PartialTempFile,
+    update: &VerifiedUpdate,
+    final_path: &Path,
+    cancelled: &AtomicBool,
+    stream_verified: bool,
+    mut verify: V,
+) -> Result<PathBuf, UpdateFailure>
+where
+    V: FnMut(&Path, &VerifiedUpdate) -> Result<(), UpdateFailure>,
+{
+    if stream_verified {
+        #[cfg(windows)]
+        verify_pe_version(partial.path(), update)?;
+    }
     let (partial_file, temp_path) = partial.into_parts();
     drop(partial_file);
-    verify_download(&temp_path, update)?;
-    release_verified_installer_lock(&temp_path);
+    if !stream_verified {
+        verify(&temp_path, update)?;
+        release_verified_installer_lock(&temp_path);
+    }
     release_verified_installer_lock(final_path);
     check_cancelled(cancelled)?;
     persist_verified_partial(temp_path, final_path, update.version())?;
-    verify_download(final_path, update)?;
+    verify(final_path, update)?;
     Ok(final_path.to_path_buf())
 }
 
-pub(super) fn verify_download(path: &Path, update: &VerifiedUpdate) -> Result<(), UpdateFailure> {
-    let locked_file = verify_file_integrity(path, update.installer_size, &update.installer_sha256)?;
-    #[cfg(windows)]
-    {
-        let actual_version = executable_file_version(path).map_err(|source| {
-            tracing::warn!(
-                event = "update_pe_version_failed",
-                version = %update.version(),
-                file = safe_file_label(path),
-                "Windows PE file version verification failed"
-            );
-            UpdateFailure::Platform {
-                operation: "Could not read downloaded update version",
-                source,
-            }
-        })?;
-        let expected_version = Version::parse(update.version())
-            .map_err(|source| UpdateFailure::Version {
-                operation: "Invalid release version",
-                source,
-            })
-            .and_then(|version| expected_file_version(&version))?;
-        if actual_version != expected_version {
-            tracing::warn!(
-                event = "update_pe_version_mismatch",
-                version = %update.version(),
-                file = safe_file_label(path),
-                actual_pe_version = ?actual_version,
-                expected_pe_version = ?expected_version,
-                "Downloaded Windows PE file version does not match metadata"
-            );
-            return Err(UpdateFailure::Rejected(
-                "Downloaded installer version does not match update metadata",
-            ));
-        }
-        tracing::info!(
-            event = "update_pe_version_verified",
+#[cfg(windows)]
+fn verify_pe_version(path: &Path, update: &VerifiedUpdate) -> Result<(), UpdateFailure> {
+    let actual_version = executable_file_version(path).map_err(|source| {
+        tracing::warn!(
+            event = "update_pe_version_failed",
             version = %update.version(),
             file = safe_file_label(path),
-            pe_version = ?actual_version,
-            "Windows PE file version verified"
+            "Windows PE file version verification failed"
         );
+        UpdateFailure::Platform {
+            operation: "Could not read downloaded update version",
+            source,
+        }
+    })?;
+    let expected_version = Version::parse(update.version())
+        .map_err(|source| UpdateFailure::Version {
+            operation: "Invalid release version",
+            source,
+        })
+        .and_then(|version| expected_file_version(&version))?;
+    if actual_version != expected_version {
+        tracing::warn!(
+            event = "update_pe_version_mismatch",
+            version = %update.version(),
+            file = safe_file_label(path),
+            actual_pe_version = ?actual_version,
+            expected_pe_version = ?expected_version,
+            "Downloaded Windows PE file version does not match metadata"
+        );
+        return Err(UpdateFailure::Rejected(
+            "Downloaded installer version does not match update metadata",
+        ));
     }
+    tracing::info!(
+        event = "update_pe_version_verified",
+        version = %update.version(),
+        file = safe_file_label(path),
+        pe_version = ?actual_version,
+        "Windows PE file version verified"
+    );
+    Ok(())
+}
+
+pub(super) fn verify_download(path: &Path, update: &VerifiedUpdate) -> Result<(), UpdateFailure> {
+    let locked_file =
+        verify_file_integrity(path, update.installer_size(), update.installer_sha256())?;
+    #[cfg(windows)]
+    verify_pe_version(path, update)?;
     retain_verified_installer_lock(path, locked_file);
     Ok(())
 }
@@ -521,21 +586,35 @@ fn reject_oversized_download(actual: u64, expected: u64) -> Result<(), UpdateFai
     Ok(())
 }
 
-fn create_unique_partial(directory: &Path, version: &str) -> Result<NamedTempFile, UpdateFailure> {
+fn create_unique_partial(
+    directory: &Path,
+    version: &str,
+) -> Result<PartialTempFile, UpdateFailure> {
     #[cfg(target_os = "linux")]
     let prefix = format!(".barepdf_{version}_amd64-{}-", std::process::id());
     #[cfg(not(target_os = "linux"))]
     let prefix = format!(".BarePDF-Setup-x64-v{version}-{}-", std::process::id());
     let mut builder = Builder::new();
     builder.prefix(&prefix).suffix(".partial");
-    #[cfg(unix)]
-    builder.permissions(fs::Permissions::from_mode(0o600));
-    builder
-        .tempfile_in(directory)
+    let named = builder
+        .make_in(directory, |path| {
+            let mut options = OpenOptions::new();
+            options.read(true).write(true).create_new(true);
+            #[cfg(windows)]
+            options.share_mode(FILE_SHARE_READ);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt as _;
+                options.mode(0o600);
+            }
+            options.open(path)
+        })
         .map_err(|source| UpdateFailure::Io {
             operation: "Could not create update file",
             source,
-        })
+        })?;
+    let (file, path) = named.into_parts();
+    Ok(PartialTempFile { file, path })
 }
 
 fn download_to_partial<F>(
@@ -550,7 +629,7 @@ where
 {
     let (mut response, _) = get_with_redirects(
         agent,
-        &update.installer_url,
+        update.installer_url(),
         RequestTarget::Installer(update.version()),
         INSTALLER_TIMEOUT,
         cancelled,
@@ -558,7 +637,7 @@ where
     let mut reader = response
         .body_mut()
         .with_config()
-        .limit(update.installer_size.saturating_add(1))
+        .limit(update.installer_size().saturating_add(1))
         .reader();
     stream_reader_to_partial(&mut reader, update, file, cancelled, on_progress)
 }
@@ -575,7 +654,7 @@ where
     F: FnMut(u64, u64, bool),
 {
     let started_at = Instant::now();
-    let mut tracker = DownloadProgressTracker::new(update.installer_size, started_at);
+    let mut tracker = DownloadProgressTracker::new(update.installer_size(), started_at);
     let mut last_ui_emit = started_at;
     let mut hasher = Sha256::new();
     let mut downloaded = 0_u64;
@@ -594,7 +673,7 @@ where
         downloaded = downloaded
             .checked_add(read as u64)
             .ok_or(UpdateFailure::Rejected("Installer size overflow"))?;
-        reject_oversized_download(downloaded, update.installer_size)?;
+        reject_oversized_download(downloaded, update.installer_size())?;
         hasher.update(&buffer[..read]);
         file.write_all(&buffer[..read])
             .map_err(|source| UpdateFailure::Io {
@@ -615,10 +694,10 @@ where
                 "Update download progress"
             );
         }
-        if downloaded == update.installer_size
+        if downloaded == update.installer_size()
             || now.saturating_duration_since(last_ui_emit) >= UI_PROGRESS_EMIT_INTERVAL
         {
-            on_progress(downloaded, update.installer_size, false);
+            on_progress(downloaded, update.installer_size(), false);
             last_ui_emit = now;
         }
     }
@@ -627,8 +706,8 @@ where
         operation: "Could not flush update file",
         source,
     })?;
-    validate_download_size(downloaded, update.installer_size)?;
-    if sha256_hex_digest(hasher.finalize().as_ref()) != update.installer_sha256 {
+    validate_download_size(downloaded, update.installer_size())?;
+    if sha256_hex_digest(hasher.finalize().as_ref()) != update.installer_sha256() {
         tracing::warn!(
             event = "update_sha256_mismatch",
             stage = "download_stream",
@@ -1064,6 +1143,110 @@ mod tests {
         assert!(logs.contains("speed_mb_s="));
         assert!(logs.contains("update_sha256_verified"));
 
+        let _ = fs::remove_dir_all(directory);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn create_unique_partial_blocks_concurrent_writers_on_windows() {
+        let directory = temporary_directory();
+        assert!(fs::create_dir_all(&directory).is_ok());
+        let partial = create_unique_partial(&directory, "1.9.0").expect("partial file");
+        let partial_path = partial.path().to_path_buf();
+
+        assert!(
+            OpenOptions::new().write(true).open(&partial_path).is_err(),
+            "concurrent writer must be blocked by FILE_SHARE_READ on partial file"
+        );
+        assert!(
+            fs::remove_file(&partial_path).is_err(),
+            "concurrent delete must be blocked by FILE_SHARE_READ on partial file"
+        );
+        drop(partial);
+        assert!(!partial_path.exists());
+        let _ = fs::remove_dir_all(directory);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn stream_verified_finalize_rejects_non_pe_before_replacing_final_file() {
+        let directory = temporary_directory();
+        assert!(fs::create_dir_all(&directory).is_ok());
+        let final_path = directory.join("BarePDF-Setup-x64-v1.9.0.exe");
+        assert!(fs::write(&final_path, b"existing-installer").is_ok());
+
+        let payload = b"not-a-valid-pe";
+        let mut partial = create_unique_partial(&directory, "1.9.0").expect("partial file");
+        assert!(partial.as_file_mut().write_all(payload).is_ok());
+        let update = VerifiedUpdate::for_test("1.9.0", sha256_hex(payload), payload.len() as u64);
+        let cancelled = AtomicBool::new(false);
+        let mut verify_calls = 0_usize;
+
+        let result = finalize_partial_download_with(
+            partial,
+            &update,
+            &final_path,
+            &cancelled,
+            true,
+            |_path, _update| {
+                verify_calls += 1;
+                Ok(())
+            },
+        );
+        assert!(result.is_err());
+        assert_eq!(verify_calls, 0);
+        assert_eq!(
+            fs::read(&final_path).expect("existing installer untouched"),
+            b"existing-installer"
+        );
+        let _ = fs::remove_dir_all(directory);
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn finalize_partial_download_verifies_once_when_stream_verified_and_twice_otherwise() {
+        let directory = temporary_directory();
+        assert!(create_update_directory(&directory).is_ok());
+        let payload = b"verified-deb-payload";
+        let update = VerifiedUpdate::for_test("1.2.6", sha256_hex(payload), payload.len() as u64);
+        let cancelled = AtomicBool::new(false);
+
+        let final_stream = directory.join("stream.deb");
+        let mut partial_stream = create_unique_partial(&directory, "1.2.6").expect("partial");
+        assert!(partial_stream.as_file_mut().write_all(payload).is_ok());
+        let mut stream_calls = Vec::new();
+        assert!(finalize_partial_download_with(
+            partial_stream,
+            &update,
+            &final_stream,
+            &cancelled,
+            true,
+            |path, _update| {
+                stream_calls.push(path.to_path_buf());
+                Ok(())
+            },
+        )
+        .is_ok());
+        assert_eq!(stream_calls, vec![final_stream.clone()]);
+
+        let final_unverified = directory.join("unverified.deb");
+        let mut partial_unverified = create_unique_partial(&directory, "1.2.6").expect("partial");
+        let temp_unverified = partial_unverified.path().to_path_buf();
+        assert!(partial_unverified.as_file_mut().write_all(payload).is_ok());
+        let mut unverified_calls = Vec::new();
+        assert!(finalize_partial_download_with(
+            partial_unverified,
+            &update,
+            &final_unverified,
+            &cancelled,
+            false,
+            |path, _update| {
+                unverified_calls.push(path.to_path_buf());
+                Ok(())
+            },
+        )
+        .is_ok());
+        assert_eq!(unverified_calls, vec![temp_unverified, final_unverified]);
         let _ = fs::remove_dir_all(directory);
     }
 }

@@ -5,6 +5,7 @@ use semver::Version;
 use serde::Deserialize;
 use std::io::Read;
 use std::sync::atomic::AtomicBool;
+use std::sync::Arc;
 use std::time::Duration;
 use ureq::Agent;
 
@@ -27,27 +28,42 @@ const MAX_INSTALLER_BYTES: u64 = 256 * 1024 * 1024;
 const METADATA_TIMEOUT: Duration = Duration::from_secs(30);
 const UPDATE_PUBLIC_KEY_HEX: &str = include_str!("../../../../../assets/update-public-key.hex");
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct VerifiedUpdate {
+#[derive(Debug, PartialEq, Eq)]
+struct VerifiedUpdateInner {
     version: String,
     release_url: String,
     release_notes: String,
-    pub(super) installer_url: String,
-    pub(super) installer_sha256: String,
-    pub(super) installer_size: u64,
+    installer_url: String,
+    installer_sha256: String,
+    installer_size: u64,
 }
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct VerifiedUpdate(Arc<VerifiedUpdateInner>);
 
 impl VerifiedUpdate {
     pub(crate) fn version(&self) -> &str {
-        &self.version
+        &self.0.version
     }
 
     pub(crate) fn release_url(&self) -> &str {
-        &self.release_url
+        &self.0.release_url
     }
 
     pub(crate) fn release_notes(&self) -> &str {
-        &self.release_notes
+        &self.0.release_notes
+    }
+
+    pub(super) fn installer_url(&self) -> &str {
+        &self.0.installer_url
+    }
+
+    pub(super) fn installer_sha256(&self) -> &str {
+        &self.0.installer_sha256
+    }
+
+    pub(super) fn installer_size(&self) -> u64 {
+        self.0.installer_size
     }
 
     #[cfg(test)]
@@ -60,14 +76,14 @@ impl VerifiedUpdate {
         let installer_url = format!(
             "https://github.com/Woffluon/BarePDF/releases/download/v{version}/BarePDF-Setup-x64-v{version}.exe"
         );
-        Self {
+        Self(Arc::new(VerifiedUpdateInner {
             version: version.to_owned(),
             release_url: format!("https://github.com/Woffluon/BarePDF/releases/tag/v{version}"),
             release_notes: String::new(),
             installer_url,
             installer_sha256,
             installer_size,
-        }
+        }))
     }
 }
 
@@ -106,6 +122,7 @@ pub(super) fn check_for_update(
         METADATA_TIMEOUT,
         cancelled,
     )?;
+    let manifest_content_length = response_content_length(&response);
     let mut reader = response
         .body_mut()
         .with_config()
@@ -114,6 +131,7 @@ pub(super) fn check_for_update(
     let manifest = read_capped_body(
         &mut reader,
         METADATA_READ_LIMIT,
+        manifest_content_length,
         cancelled,
         "Update metadata body could not be read",
     )?;
@@ -140,6 +158,7 @@ pub(super) fn check_for_update(
 
     validate_manifest_signature_tags(Some(&manifest_tag), signature_tag.as_deref())?;
 
+    let signature_content_length = response_content_length(&signature_response);
     let mut reader = signature_response
         .body_mut()
         .with_config()
@@ -148,6 +167,7 @@ pub(super) fn check_for_update(
     let signature = read_capped_body(
         &mut reader,
         SIGNATURE_READ_LIMIT,
+        signature_content_length,
         cancelled,
         "Update signature body could not be read",
     )?;
@@ -192,13 +212,25 @@ pub(super) fn extract_release_tag(url: &str) -> Option<&str> {
     Some(tag)
 }
 
+fn response_content_length(response: &ureq::http::Response<ureq::Body>) -> Option<u64> {
+    response
+        .headers()
+        .get(ureq::http::header::CONTENT_LENGTH)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.trim().parse::<u64>().ok())
+}
+
 fn read_capped_body<R: Read>(
     reader: &mut R,
     limit: u64,
+    content_length_hint: Option<u64>,
     cancelled: &AtomicBool,
     operation: &'static str,
 ) -> Result<Vec<u8>, UpdateFailure> {
-    let mut body = Vec::new();
+    let initial_cap = content_length_hint
+        .and_then(|hint| usize::try_from(hint.min(limit).min(METADATA_READ_LIMIT)).ok())
+        .unwrap_or(0);
+    let mut body = Vec::with_capacity(initial_cap);
     let mut buffer = [0_u8; BODY_READ_CHUNK_BYTES];
     loop {
         super::transport::check_cancelled(cancelled)?;
@@ -382,14 +414,14 @@ pub(super) fn parse_manifest(
         }
         (manifest.installer.url, hash, manifest.installer.size)
     };
-    Ok(Some(VerifiedUpdate {
+    Ok(Some(VerifiedUpdate(Arc::new(VerifiedUpdateInner {
         version: manifest.version,
         release_url: manifest.release_url,
         release_notes: manifest.release_notes,
         installer_url,
         installer_sha256,
         installer_size,
-    }))
+    }))))
 }
 
 /// Selects the Linux installer identity from the manifest's `deb` entry. A manifest without a
@@ -558,6 +590,7 @@ mod tests {
         let body = read_capped_body(
             &mut reader,
             METADATA_READ_LIMIT,
+            None,
             &cancelled,
             "test body read",
         )
@@ -565,6 +598,48 @@ mod tests {
 
         assert_eq!(body.len(), limit);
         assert!(validate_metadata_size(&body).is_err());
+    }
+
+    #[test]
+    fn read_capped_body_preallocates_bounded_capacity_from_content_length_hint() {
+        let cancelled = AtomicBool::new(false);
+
+        let mut reader = io::Cursor::new(vec![b'a'; 1024]);
+        let body = read_capped_body(
+            &mut reader,
+            METADATA_READ_LIMIT,
+            Some(1024),
+            &cancelled,
+            "test body read",
+        )
+        .expect("hinted read");
+        assert_eq!(body.len(), 1024);
+        assert_eq!(body.capacity(), 1024);
+
+        let mut oversized_reader = io::Cursor::new(Vec::<u8>::new());
+        let capped = read_capped_body(
+            &mut oversized_reader,
+            SIGNATURE_READ_LIMIT,
+            Some(u64::MAX),
+            &cancelled,
+            "test body read",
+        )
+        .expect("capped hint read");
+        assert_eq!(
+            capped.capacity(),
+            usize::try_from(SIGNATURE_READ_LIMIT).expect("sig limit fits usize")
+        );
+
+        let mut empty_reader = io::Cursor::new(Vec::<u8>::new());
+        let unhinted = read_capped_body(
+            &mut empty_reader,
+            METADATA_READ_LIMIT,
+            None,
+            &cancelled,
+            "test body read",
+        )
+        .expect("unhinted read");
+        assert_eq!(unhinted.capacity(), 0);
     }
 
     #[test]
@@ -576,7 +651,7 @@ mod tests {
         };
 
         assert!(matches!(
-            read_capped_body(&mut reader, 2, &cancelled, "test body read"),
+            read_capped_body(&mut reader, 2, None, &cancelled, "test body read"),
             Err(UpdateFailure::Cancelled)
         ));
     }
@@ -584,7 +659,7 @@ mod tests {
     #[test]
     fn body_read_errors_keep_the_io_source() {
         let cancelled = AtomicBool::new(false);
-        let error = read_capped_body(&mut FailingReader, 1, &cancelled, "test body read")
+        let error = read_capped_body(&mut FailingReader, 1, None, &cancelled, "test body read")
             .expect_err("failing reader must surface an error");
 
         assert!(matches!(&error, UpdateFailure::Io { .. }));

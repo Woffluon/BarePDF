@@ -230,6 +230,38 @@ fn page_overlay_cache_caps_entries_and_rejects_empty_images() {
 }
 
 #[test]
+fn page_overlay_cache_evicts_least_recently_used_entry_instead_of_clearing() {
+    let doc = DocumentId::new(1);
+    let mut cache = PageOverlayCache::default();
+
+    let max_entries = u32::try_from(PageOverlayCache::MAX_ENTRIES).expect("cache bound fits u32");
+    for page in 0..max_entries {
+        cache.insert(doc, page, 10, 10, Image::default());
+    }
+    assert!(
+        cache.get(doc, 0, 10, 10).is_some(),
+        "touching page 0 promotes it to most-recently-used"
+    );
+
+    cache.insert(doc, 8, 10, 10, Image::default());
+    assert_eq!(cache.entries_len(), PageOverlayCache::MAX_ENTRIES);
+    assert!(
+        cache.get(doc, 1, 10, 10).is_none(),
+        "least-recently-used page 1 must be evicted"
+    );
+    assert!(
+        cache.get(doc, 0, 10, 10).is_some(),
+        "recently accessed page 0 must survive"
+    );
+    for page in 2..=8u32 {
+        assert!(
+            cache.get(doc, page, 10, 10).is_some(),
+            "surviving page {page} must stay cached"
+        );
+    }
+}
+
+#[test]
 fn thumbnail_cache_can_invalidate_one_page_without_evicting_siblings() {
     let mut cache = UiImageCache::new(32);
     let first = DocumentId::new(1);

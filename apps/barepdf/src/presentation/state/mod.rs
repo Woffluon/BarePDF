@@ -4,8 +4,8 @@ mod sessions;
 mod tests;
 
 pub(crate) use caches::{
-    adaptive_cache_budget, fit_bitmap_to_budget, CommittedOverlayCache, TextGeometryCache,
-    UiImageCache, ERASER_RADII,
+    adaptive_cache_budget, fit_bitmap_to_budget, ActiveStrokeStamp, CommittedOverlayCache,
+    TextGeometryCache, UiImageCache, ERASER_RADII,
 };
 pub(crate) use sessions::{
     next_crop_preview_request_id, next_print_preview_request_id, DrawingSession, DrawingTool,

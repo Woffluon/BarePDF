@@ -1,6 +1,6 @@
 #![allow(clippy::cast_possible_wrap, clippy::cast_precision_loss)]
 
-use super::state::{AppState, CommittedOverlayCache};
+use super::state::{ActiveStrokeStamp, AppState, CommittedOverlayCache};
 use super::ui::{
     compute_search_highlights, compute_selection_boxes, ensure_layout, visible_page_indices,
 };
@@ -197,41 +197,61 @@ pub(crate) fn refresh_page_model(app: &mut AppState, window: &AppWindow) {
     let indices = visible_page_indices(app, window);
     app.visible_page_indices.clone_from(&indices);
 
-    let model = VecModel::default();
-    for index in &indices {
-        let index = *index;
-        let Some(layout_page) = app.layout.pages.get(index as usize).cloned() else {
+    let existing_model = window.get_visible_pages();
+    let reuse_in_place = existing_model.row_count() == indices.len();
+    let mut new_items = (!reuse_in_place).then(|| Vec::with_capacity(indices.len()));
+    for (row, &index) in indices.iter().enumerate() {
+        let Some((page_w, page_h, y_offset)) = app
+            .layout
+            .pages
+            .get(index as usize)
+            .map(|p| (p.width as f32, p.height as f32, p.y_offset))
+        else {
             continue;
         };
         let image = app
             .active_document()
             .and_then(|document| app.page_images.get(document, index, RenderKind::Page));
         let has_bitmap = image.is_some();
-        let selection_boxes = compute_selection_boxes(
-            app,
-            index,
-            layout_page.width as f32,
-            layout_page.height as f32,
-        );
-        let search_highlights = compute_search_highlights(
-            app,
-            index,
-            layout_page.width as f32,
-            layout_page.height as f32,
-        );
-        model.push(PageItem {
-            page_index: index as i32,
-            page_number: SharedString::from((index + 1).to_string()),
-            width: layout_page.width as f32,
-            height: layout_page.height as f32,
-            y_offset: layout_page.y_offset,
+        let selection_boxes = compute_selection_boxes(app, index, page_w, page_h);
+        let search_highlights = compute_search_highlights(app, index, page_w, page_h);
+        let selection_model = if selection_boxes.is_empty() {
+            ModelRc::default()
+        } else {
+            ModelRc::new(VecModel::from(selection_boxes))
+        };
+        let search_model = if search_highlights.is_empty() {
+            ModelRc::default()
+        } else {
+            ModelRc::new(VecModel::from(search_highlights))
+        };
+        let page_index = index as i32;
+        let existing_number = reuse_in_place
+            .then(|| existing_model.row_data(row))
+            .flatten()
+            .filter(|prev| prev.page_index == page_index)
+            .map(|prev| prev.page_number);
+        let item = PageItem {
+            page_index,
+            page_number: existing_number
+                .unwrap_or_else(|| SharedString::from((index + 1).to_string())),
+            width: page_w,
+            height: page_h,
+            y_offset,
             bitmap: image.unwrap_or_default(),
             has_bitmap,
-            selection_boxes: ModelRc::new(VecModel::from(selection_boxes)),
-            search_highlights: ModelRc::new(VecModel::from(search_highlights)),
-        });
+            selection_boxes: selection_model,
+            search_highlights: search_model,
+        };
+        if let Some(items) = new_items.as_mut() {
+            items.push(item);
+        } else {
+            existing_model.set_row_data(row, item);
+        }
     }
-    window.set_visible_pages(ModelRc::new(model));
+    if let Some(items) = new_items {
+        window.set_visible_pages(ModelRc::new(VecModel::from(items)));
+    }
     sync_spread_page_properties(app, window);
     sync_presentation_page_dimensions(app, window);
     refresh_annotation_overlays(app, window);
@@ -313,14 +333,14 @@ pub(crate) fn refresh_annotation_overlays(app: &mut AppState, window: &AppWindow
     let has_unsaved = doc_annotations.is_some_and(|a| !a.is_empty());
     window.set_has_unsaved_annotations(has_unsaved);
 
-    let touched = collect_touched_pages(doc_annotations);
-    window.set_page_free_texts(build_free_texts_model(app, doc_annotations));
-
     let (first_page, second_page) =
         spread_pages(app.viewing_mode, app.current_page, app.page_count());
     if let Some(stroke) = app.drawing.active_stroke.clone() {
         let stroke_page = stroke.page.get();
         window.set_current_annotation_page_index(stroke_page as i32);
+        // Drop the UI property's reference first so `working_buffer` can be
+        // updated in place when uniquely owned instead of cloning the whole frame.
+        window.set_current_page_annotation_overlay(Image::default());
         let overlay = render_page_annotation_overlay(app, stroke_page, Some(&stroke));
         window.set_current_page_has_annotation_overlay(overlay.size().width > 0);
         window.set_current_page_annotation_overlay(overlay);
@@ -340,15 +360,26 @@ pub(crate) fn refresh_annotation_overlays(app: &mut AppState, window: &AppWindow
         return;
     }
 
+    let has_free_texts = doc_annotations.is_some_and(|a| !a.free_texts.is_empty());
+    if has_free_texts || window.get_page_free_texts().row_count() != 0 {
+        window.set_page_free_texts(build_free_texts_model(app, doc_annotations));
+    }
+
+    let touched = (app.viewing_mode == ViewingMode::ContinuousVertical && has_unsaved)
+        .then(|| collect_touched_pages(doc_annotations));
+
     window.set_current_annotation_page_index(first_page as i32);
     let current_overlay = render_page_annotation_overlay(app, first_page, None);
     window.set_current_page_has_annotation_overlay(current_overlay.size().width > 0);
     window.set_current_page_annotation_overlay(current_overlay);
     set_second_overlay(app, window, second_page);
 
-    if app.viewing_mode == ViewingMode::ContinuousVertical && has_unsaved {
-        let visible: std::collections::BTreeSet<u32> =
-            visible_page_indices(app, window).into_iter().collect();
+    if let Some(touched) = touched {
+        let visible = if touched.is_empty() {
+            Vec::new()
+        } else {
+            visible_page_indices(app, window)
+        };
         let page_count = app.page_count();
         let mut overlays = Vec::with_capacity(page_count as usize);
         for page_idx in 0..page_count {
@@ -361,8 +392,8 @@ pub(crate) fn refresh_annotation_overlays(app: &mut AppState, window: &AppWindow
             }
         }
         window.set_page_annotation_overlays(ModelRc::new(VecModel::from(overlays)));
-    } else if !has_unsaved {
-        window.set_page_annotation_overlays(ModelRc::new(VecModel::default()));
+    } else if !has_unsaved && window.get_page_annotation_overlays().row_count() != 0 {
+        window.set_page_annotation_overlays(ModelRc::default());
     }
 }
 
@@ -533,6 +564,71 @@ fn draw_signatures_on_overlay(
     }
 }
 
+fn update_cached_active_stroke(
+    cached: &mut CommittedOverlayCache,
+    page: u32,
+    w: u32,
+    h: u32,
+    active_stroke: Option<&InkStroke>,
+) {
+    let Some(stroke) = active_stroke.filter(|s| s.page.get() == page) else {
+        if let Some(rect) = cached.dirty_rect.take() {
+            restore_dirty_rect(
+                cached.working_buffer.make_mut_bytes(),
+                &cached.pixels,
+                w,
+                rect,
+            );
+        }
+        cached.rendered_stroke = None;
+        return;
+    };
+
+    let color = stroke.color.rgba();
+    let radius = ink_stroke_radius(w, stroke.width_pts);
+    let can_append = cached.rendered_stroke.as_ref().and_then(|prev| {
+        let same_stroke = !prev.is_dot
+            && prev.points_len >= 2
+            && stroke.points.len() >= prev.points_len
+            && prev.page == page
+            && prev.color == color
+            && prev.width_pts_bits == stroke.width_pts.to_bits()
+            && stroke
+                .points
+                .first()
+                .map(|p| (p.0.to_bits(), p.1.to_bits()))
+                == Some(prev.first_point_bits)
+            && stroke
+                .points
+                .get(prev.points_len - 1)
+                .map(|p| (p.0.to_bits(), p.1.to_bits()))
+                == Some(prev.last_point_bits);
+        same_stroke.then_some(prev.points_len)
+    });
+    if let Some(prev_len) = can_append {
+        if stroke.points.len() > prev_len {
+            let bytes = cached.working_buffer.make_mut_bytes();
+            let bw = f32::from(u16::try_from(w).unwrap_or(u16::MAX));
+            let bh = f32::from(u16::try_from(h).unwrap_or(u16::MAX));
+            for pair in stroke.points[(prev_len - 1)..].windows(2) {
+                let p0 = (pair[0].0 * bw, pair[0].1 * bh);
+                let p1 = (pair[1].0 * bw, pair[1].1 * bh);
+                draw_capsule_segment_aa(bytes, w, h, p0, p1, radius, color);
+                let seg_bounds = capsule_segment_bounds(w, h, p0, p1, radius);
+                cached.dirty_rect = union_bounds(cached.dirty_rect, seg_bounds);
+            }
+            cached.rendered_stroke = active_stroke_stamp(page, stroke);
+        }
+    } else {
+        let bytes = cached.working_buffer.make_mut_bytes();
+        if let Some(rect) = cached.dirty_rect.take() {
+            restore_dirty_rect(bytes, &cached.pixels, w, rect);
+        }
+        cached.dirty_rect = draw_ink_stroke_with_bounds(bytes, w, h, stroke);
+        cached.rendered_stroke = active_stroke_stamp(page, stroke);
+    }
+}
+
 pub(crate) fn render_page_annotation_overlay(
     app: &mut AppState,
     page: u32,
@@ -554,18 +650,18 @@ pub(crate) fn render_page_annotation_overlay(
     let doc_id = doc_id.unwrap_or_else(|| barepdf_core::DocumentId::new(1));
 
     if active_stroke.is_some() {
-        if let Some(cached) =
-            app.drawing.committed_overlay_cache.as_ref().filter(|c| {
+        let matches = app
+            .drawing
+            .committed_overlay_cache
+            .as_ref()
+            .is_some_and(|c| {
                 c.document_id == doc_id && c.page == page && c.width == w && c.height == h
-            })
-        {
-            let mut buffer =
-                SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(&cached.pixels, w, h);
-            let bytes = buffer.make_mut_bytes();
-            if let Some(stroke) = active_stroke.filter(|s| s.page.get() == page) {
-                draw_ink_stroke(bytes, w, h, stroke);
+            });
+        if matches {
+            if let Some(cached) = app.drawing.committed_overlay_cache.as_mut() {
+                update_cached_active_stroke(cached, page, w, h, active_stroke);
+                return Image::from_rgba8(cached.working_buffer.clone());
             }
-            return Image::from_rgba8(buffer);
         }
     }
 
@@ -581,16 +677,26 @@ pub(crate) fn render_page_annotation_overlay(
     }
 
     if active_stroke.is_some() {
+        let committed_pixels = bytes.to_vec();
+        let (dirty_rect, rendered_stroke) =
+            if let Some(stroke) = active_stroke.filter(|s| s.page.get() == page) {
+                (
+                    draw_ink_stroke_with_bounds(bytes, w, h, stroke),
+                    active_stroke_stamp(page, stroke),
+                )
+            } else {
+                (None, None)
+            };
         app.drawing.committed_overlay_cache = Some(CommittedOverlayCache {
             document_id: doc_id,
             page,
             width: w,
             height: h,
-            pixels: bytes.to_vec(),
+            pixels: committed_pixels,
+            working_buffer: buffer.clone(),
+            dirty_rect,
+            rendered_stroke,
         });
-        if let Some(stroke) = active_stroke.filter(|s| s.page.get() == page) {
-            draw_ink_stroke(bytes, w, h, stroke);
-        }
     }
 
     Image::from_rgba8(buffer)
@@ -645,19 +751,82 @@ pub(crate) fn render_signature_pad_preview(
     Image::from_rgba8(buffer)
 }
 
-fn draw_ink_stroke(bytes: &mut [u8], w: u32, h: u32, stroke: &InkStroke) {
-    let color = stroke.color.rgba();
+fn ink_stroke_radius(w: u32, width_pts: f32) -> f32 {
     let scale = (w as f32 / 600.0).max(0.5);
-    let radius = (stroke.width_pts * scale * 0.45).clamp(1.0, 32.0);
-    draw_normalized_polyline_in_box(
-        bytes,
-        w,
-        h,
-        (0, 0, w as i32, h as i32),
-        &stroke.points,
-        color,
-        radius,
-    );
+    (width_pts * scale * 0.45).clamp(1.0, 32.0)
+}
+
+fn active_stroke_stamp(page: u32, stroke: &InkStroke) -> Option<ActiveStrokeStamp> {
+    let first = stroke.points.first()?;
+    let last = stroke.points.last()?;
+    Some(ActiveStrokeStamp {
+        page,
+        color: stroke.color.rgba(),
+        width_pts_bits: stroke.width_pts.to_bits(),
+        first_point_bits: (first.0.to_bits(), first.1.to_bits()),
+        last_point_bits: (last.0.to_bits(), last.1.to_bits()),
+        points_len: stroke.points.len(),
+        is_dot: stroke.points.len() == 1,
+    })
+}
+
+fn union_bounds(
+    a: Option<(u32, u32, u32, u32)>,
+    b: Option<(u32, u32, u32, u32)>,
+) -> Option<(u32, u32, u32, u32)> {
+    match (a, b) {
+        (Some(a), Some(b)) => Some((a.0.min(b.0), a.1.min(b.1), a.2.max(b.2), a.3.max(b.3))),
+        (Some(a), None) => Some(a),
+        (None, Some(b)) => Some(b),
+        (None, None) => None,
+    }
+}
+
+fn restore_dirty_rect(dst: &mut [u8], src: &[u8], w: u32, rect: (u32, u32, u32, u32)) {
+    let (min_x, min_y, max_x, max_y) = rect;
+    let row_start_byte = (min_x as usize) * 4;
+    let row_end_byte = ((max_x as usize) + 1) * 4;
+    let stride = (w as usize) * 4;
+    for y in min_y..=max_y {
+        let base = (y as usize) * stride;
+        let start = base + row_start_byte;
+        let end = base + row_end_byte;
+        if end <= dst.len() && end <= src.len() {
+            dst[start..end].copy_from_slice(&src[start..end]);
+        }
+    }
+}
+
+fn draw_ink_stroke_with_bounds(
+    bytes: &mut [u8],
+    w: u32,
+    h: u32,
+    stroke: &InkStroke,
+) -> Option<(u32, u32, u32, u32)> {
+    if stroke.points.is_empty() {
+        return None;
+    }
+    let color = stroke.color.rgba();
+    let radius = ink_stroke_radius(w, stroke.width_pts);
+    let bw = w as i32 as f32;
+    let bh = h as i32 as f32;
+    if stroke.points.len() == 1 {
+        let p = (stroke.points[0].0 * bw, stroke.points[0].1 * bh);
+        draw_capsule_segment_aa(bytes, w, h, p, p, radius, color);
+        return capsule_segment_bounds(w, h, p, p, radius);
+    }
+    let mut dirty = None;
+    for pair in stroke.points.windows(2) {
+        let p0 = (pair[0].0 * bw, pair[0].1 * bh);
+        let p1 = (pair[1].0 * bw, pair[1].1 * bh);
+        draw_capsule_segment_aa(bytes, w, h, p0, p1, radius, color);
+        dirty = union_bounds(dirty, capsule_segment_bounds(w, h, p0, p1, radius));
+    }
+    dirty
+}
+
+fn draw_ink_stroke(bytes: &mut [u8], w: u32, h: u32, stroke: &InkStroke) {
+    let _ = draw_ink_stroke_with_bounds(bytes, w, h, stroke);
 }
 
 fn draw_normalized_polyline_in_box(
@@ -688,6 +857,24 @@ fn draw_normalized_polyline_in_box(
     }
 }
 
+fn capsule_segment_bounds(
+    canvas_w: u32,
+    canvas_h: u32,
+    p0: (f32, f32),
+    p1: (f32, f32),
+    radius: f32,
+) -> Option<(u32, u32, u32, u32)> {
+    if canvas_w == 0 || canvas_h == 0 || radius <= 0.0 {
+        return None;
+    }
+    let r_pad = radius + 1.5;
+    let min_x = clamped_f32_to_u32((p0.0.min(p1.0) - r_pad).floor(), canvas_w.saturating_sub(1));
+    let max_x = clamped_f32_to_u32((p0.0.max(p1.0) + r_pad).ceil(), canvas_w.saturating_sub(1));
+    let min_y = clamped_f32_to_u32((p0.1.min(p1.1) - r_pad).floor(), canvas_h.saturating_sub(1));
+    let max_y = clamped_f32_to_u32((p0.1.max(p1.1) + r_pad).ceil(), canvas_h.saturating_sub(1));
+    Some((min_x, min_y, max_x, max_y))
+}
+
 pub(crate) fn draw_capsule_segment_aa(
     bytes: &mut [u8],
     canvas_w: u32,
@@ -697,14 +884,14 @@ pub(crate) fn draw_capsule_segment_aa(
     radius: f32,
     color: (u8, u8, u8, u8),
 ) {
-    if canvas_w == 0 || canvas_h == 0 || radius <= 0.0 || color.3 == 0 {
+    if color.3 == 0 {
         return;
     }
-    let r_pad = radius + 1.5;
-    let min_x = clamped_f32_to_u32((p0.0.min(p1.0) - r_pad).floor(), canvas_w.saturating_sub(1));
-    let max_x = clamped_f32_to_u32((p0.0.max(p1.0) + r_pad).ceil(), canvas_w.saturating_sub(1));
-    let min_y = clamped_f32_to_u32((p0.1.min(p1.1) - r_pad).floor(), canvas_h.saturating_sub(1));
-    let max_y = clamped_f32_to_u32((p0.1.max(p1.1) + r_pad).ceil(), canvas_h.saturating_sub(1));
+    let Some((min_x, min_y, max_x, max_y)) =
+        capsule_segment_bounds(canvas_w, canvas_h, p0, p1, radius)
+    else {
+        return;
+    };
 
     let vx = p1.0 - p0.0;
     let vy = p1.1 - p0.1;
@@ -1622,6 +1809,96 @@ mod tests {
                 render_signature_pad_preview(&[], None, Some(&(1, 1, vec![255, 0, 0, 255])), 2.0);
             assert_eq!(preview.size().width, 1);
             assert_eq!(preview.size().height, 1);
+        });
+    }
+
+    #[test]
+    fn incremental_active_stroke_overlay_matches_full_redraw_byte_for_byte() {
+        run_on_ui_thread(|| {
+            let mut app = AppState::new(barepdf_core::UserPreferences::default());
+            let doc_id = barepdf_core::DocumentId::new(92);
+            app.application
+                .tabs
+                .open(PathBuf::from("ink.pdf"), "ink.pdf".to_string());
+            if let Some(tab) = app.application.tabs.active_mut() {
+                tab.document = Some(DocumentState::Ready(ReadyDocument::new(
+                    doc_id,
+                    PathBuf::from("ink.pdf"),
+                    barepdf_core::PageCount::new(1).expect("1 page"),
+                    Instant::now(),
+                )));
+            }
+            app.first_page_dimensions = (300.0, 400.0);
+            app.page_dimensions = std::sync::Arc::new(vec![(300.0, 400.0)]);
+
+            let mut committed = barepdf_core::DocumentAnnotations::default();
+            committed.strokes.push(barepdf_core::InkStroke {
+                page: barepdf_core::PageIndex::zero(),
+                points: vec![(0.1, 0.2), (0.8, 0.25)],
+                color: barepdf_core::InkColor::Blue,
+                width_pts: 4.0,
+            });
+            app.drawing.annotations.insert(doc_id, committed.clone());
+
+            let (overlay_w, overlay_h) = overlay_dimensions_for_page(&app, 0);
+            let render_fresh = |stroke: &InkStroke| -> Vec<u8> {
+                let mut buf = SharedPixelBuffer::<Rgba8Pixel>::new(overlay_w, overlay_h);
+                let bytes = buf.make_mut_bytes();
+                draw_highlights_on_overlay(bytes, overlay_w, overlay_h, &committed, 0);
+                for s in &committed.strokes {
+                    draw_ink_stroke(bytes, overlay_w, overlay_h, s);
+                }
+                draw_signatures_on_overlay(bytes, overlay_w, overlay_h, &committed, 0);
+                draw_ink_stroke(bytes, overlay_w, overlay_h, stroke);
+                bytes.to_vec()
+            };
+
+            let image_bytes = |img: Image| -> Vec<u8> {
+                img.to_rgba8().expect("rgba8 buffer").as_bytes().to_vec()
+            };
+
+            // 1. Single dot, 2. dot -> 2-point segment, 3. incremental multi-point stroke
+            //    (using semi-transparent yellow to catch any double-blending mismatch).
+            let mut stroke = InkStroke {
+                page: barepdf_core::PageIndex::zero(),
+                points: vec![(0.2, 0.4)],
+                color: barepdf_core::InkColor::Yellow,
+                width_pts: 6.0,
+            };
+            let first_img = render_page_annotation_overlay(&mut app, 0, Some(&stroke));
+            let first_expected = render_fresh(&stroke);
+            assert_eq!(image_bytes(first_img), first_expected, "dot mismatch");
+
+            for next_pt in [(0.3, 0.45), (0.4, 0.42), (0.55, 0.6), (0.65, 0.58)] {
+                stroke.points.push(next_pt);
+                let inc_img = render_page_annotation_overlay(&mut app, 0, Some(&stroke));
+                let expected = render_fresh(&stroke);
+                assert_eq!(
+                    image_bytes(inc_img),
+                    expected,
+                    "incremental mismatch at len={}",
+                    stroke.points.len()
+                );
+            }
+
+            // 4. Replacing with a completely different stroke must restore the dirty rect
+            //    so zero pixels from the previous stroke remain.
+            let replacement = InkStroke {
+                page: barepdf_core::PageIndex::zero(),
+                points: vec![(0.15, 0.8), (0.35, 0.85)],
+                color: barepdf_core::InkColor::Red,
+                width_pts: 3.0,
+            };
+            let replaced_img = render_page_annotation_overlay(&mut app, 0, Some(&replacement));
+            assert_eq!(
+                image_bytes(replaced_img),
+                render_fresh(&replacement),
+                "dirty-rect restore left ghost pixels after stroke replacement"
+            );
+
+            // 5. Same-length repeated call must remain identical.
+            let same_img = render_page_annotation_overlay(&mut app, 0, Some(&replacement));
+            assert_eq!(image_bytes(same_img), render_fresh(&replacement));
         });
     }
 }

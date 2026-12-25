@@ -907,4 +907,26 @@ mod tests {
         ));
         assert!(matches!(handle.join(), Ok(Ok(()))));
     }
+
+    #[test]
+    fn update_enum_and_verified_update_sizes_stay_compact() {
+        let verified_size = std::mem::size_of::<VerifiedUpdate>();
+        let event_size = std::mem::size_of::<UpdateEvent>();
+        let command_size = std::mem::size_of::<UpdateCommand>();
+        let failure_size = std::mem::size_of::<UpdateFailure>();
+        let ureq_err_size = std::mem::size_of::<ureq::Error>();
+        let io_err_size = std::mem::size_of::<std::io::Error>();
+        let json_err_size = std::mem::size_of::<serde_json::Error>();
+        let semver_err_size = std::mem::size_of::<semver::Error>();
+        let platform_err_size = std::mem::size_of::<barepdf_platform::PlatformError>();
+        println!(
+            "SIZEOF VerifiedUpdate={verified_size} UpdateEvent={event_size} UpdateCommand={command_size} UpdateFailure={failure_size} ureq={ureq_err_size} io={io_err_size} json={json_err_size} semver={semver_err_size} platform={platform_err_size}"
+        );
+        assert_eq!(verified_size, std::mem::size_of::<Arc<()>>());
+        assert!(event_size <= 80, "UpdateEvent grew to {event_size} bytes");
+        assert!(
+            command_size <= 48,
+            "UpdateCommand grew to {command_size} bytes"
+        );
+    }
 }

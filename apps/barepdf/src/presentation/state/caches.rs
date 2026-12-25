@@ -1,8 +1,7 @@
 use barepdf_core::{DocumentId, PageTextGeometry, ZoomFactor};
 use barepdf_render::RenderKind;
 use lru::LruCache;
-use slint::{Image, Rgba8Pixel};
-use std::collections::HashMap;
+use slint::{Image, Rgba8Pixel, SharedPixelBuffer};
 use std::mem::size_of;
 use std::num::NonZeroUsize;
 use std::sync::Arc;
@@ -267,21 +266,49 @@ impl UiImageCache {
 }
 
 #[derive(Clone, Debug, PartialEq)]
+pub(crate) struct ActiveStrokeStamp {
+    pub(crate) page: u32,
+    pub(crate) color: (u8, u8, u8, u8),
+    pub(crate) width_pts_bits: u32,
+    pub(crate) first_point_bits: (u32, u32),
+    pub(crate) last_point_bits: (u32, u32),
+    pub(crate) points_len: usize,
+    pub(crate) is_dot: bool,
+}
+
+#[derive(Clone, Debug)]
 pub(crate) struct CommittedOverlayCache {
     pub(crate) document_id: DocumentId,
     pub(crate) page: u32,
     pub(crate) width: u32,
     pub(crate) height: u32,
     pub(crate) pixels: Vec<u8>,
+    pub(crate) working_buffer: SharedPixelBuffer<Rgba8Pixel>,
+    pub(crate) dirty_rect: Option<(u32, u32, u32, u32)>,
+    pub(crate) rendered_stroke: Option<ActiveStrokeStamp>,
+}
+
+impl PartialEq for CommittedOverlayCache {
+    fn eq(&self, other: &Self) -> bool {
+        self.document_id == other.document_id
+            && self.page == other.page
+            && self.width == other.width
+            && self.height == other.height
+            && self.pixels == other.pixels
+            && self.working_buffer.as_bytes() == other.working_buffer.as_bytes()
+            && self.dirty_rect == other.dirty_rect
+            && self.rendered_stroke == other.rendered_stroke
+    }
 }
 
 /// Per-page cache of rendered committed annotation overlays (no active stroke).
 /// Keyed by `(document, page)` with the expected overlay dimensions; an Image
 /// handle clone is cheap, so hits avoid re-rendering unchanged pages during
 /// pointer-move refreshes. Entries are invalidated by annotation mutations
-/// (see `presentation/callbacks/drawing.rs`) and bounded by `MAX_ENTRIES`.
+/// (see `presentation/callbacks/drawing.rs`) and bounded by `MAX_ENTRIES`
+/// with LRU eviction.
 pub(crate) struct PageOverlayCache {
-    entries: HashMap<(DocumentId, u32), (u32, u32, Image)>,
+    entries: LruCache<(DocumentId, u32), (u32, u32, Image)>,
     pub(crate) hits: u64,
     pub(crate) misses: u64,
 }
@@ -297,7 +324,9 @@ impl PageOverlayCache {
 
     pub(crate) fn new() -> Self {
         Self {
-            entries: HashMap::new(),
+            entries: LruCache::new(
+                NonZeroUsize::new(Self::MAX_ENTRIES).unwrap_or(NonZeroUsize::MIN),
+            ),
             hits: 0,
             misses: 0,
         }
@@ -335,16 +364,11 @@ impl PageOverlayCache {
         if width == 0 || height == 0 {
             return;
         }
-        if !self.entries.contains_key(&(document, page)) && self.entries.len() >= Self::MAX_ENTRIES
-        {
-            self.entries.clear();
-        }
-        self.entries
-            .insert((document, page), (width, height, image));
+        self.entries.put((document, page), (width, height, image));
     }
 
     pub(crate) fn remove_page(&mut self, document: DocumentId, page: u32) {
-        self.entries.remove(&(document, page));
+        self.entries.pop(&(document, page));
     }
 
     #[cfg(test)]
@@ -353,8 +377,16 @@ impl PageOverlayCache {
     }
 
     pub(crate) fn clear_document(&mut self, document: DocumentId) {
-        self.entries
-            .retain(|(entry_document, _), _| *entry_document != document);
+        let keys: Vec<(DocumentId, u32)> = self
+            .entries
+            .iter()
+            .filter_map(|(&(entry_document, page), _)| {
+                (entry_document == document).then_some((entry_document, page))
+            })
+            .collect();
+        for key in keys {
+            self.entries.pop(&key);
+        }
     }
 }
 

@@ -2013,4 +2013,11 @@ mod tests {
         assert!(matches!(terminal, ToolEvent::Completed { key: k, .. } if k == key));
         assert_eq!(worker.progress_receiver.len(), super::EVENT_CAPACITY - 1);
     }
+
+    #[test]
+    fn tool_operation_size_is_reported() {
+        let op_size = std::mem::size_of::<ToolOperation>();
+        println!("SIZEOF ToolOperation={op_size}");
+        assert!(op_size <= 128, "ToolOperation grew to {op_size} bytes");
+    }
 }

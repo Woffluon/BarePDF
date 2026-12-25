@@ -2,7 +2,7 @@ use super::crop_reorder::{
     compute_crop_boxes, format_byte_size, format_margin_value, format_reorder_sequence,
     margins_to_points, pt_to_px, px_to_pt,
 };
-use super::events::{handle_tool_event, push_bounded_log, TOOL_LOG_LIMIT};
+use super::events::{append_tool_log, handle_tool_event, push_bounded_log, TOOL_LOG_LIMIT};
 use crate::infrastructure::pdf_runtime::{OutlineNode, PdfBackend, PdfDocument, TextSpan};
 use crate::infrastructure::{
     PdfOperationStage, ToolEvent, ToolJobKey, ToolOperation, ToolOutcome, ToolWorker,
@@ -120,6 +120,48 @@ fn crop_boxes_convert_pixel_margins_to_points_when_px_unit_selected() {
 
     let unchanged_pt = margins_to_points((48.0, 24.0, 48.0, 24.0), false);
     assert_eq!(unchanged_pt, (48.0, 24.0, 48.0, 24.0));
+}
+
+#[test]
+fn append_tool_log_mutates_vec_model_in_place_and_caps_entries() {
+    use slint::{Model, VecModel};
+
+    crate::presentation::test_support::run_on_ui_thread(|| {
+        let window = AppWindow::new().expect("headless AppWindow constructs");
+        append_tool_log(&window, 0, "line-0");
+        let initial_ptr = window
+            .get_tools_logs()
+            .as_any()
+            .downcast_ref::<VecModel<ToolLogItem>>()
+            .map(|m| std::ptr::from_ref(m) as usize);
+        assert!(
+            initial_ptr.is_some(),
+            "first append must install a VecModel<ToolLogItem>"
+        );
+
+        for idx in 1..(TOOL_LOG_LIMIT + 45) {
+            append_tool_log(&window, 0, format!("line-{idx}"));
+        }
+
+        let model = window.get_tools_logs();
+        let after_ptr = model
+            .as_any()
+            .downcast_ref::<VecModel<ToolLogItem>>()
+            .map(|m| std::ptr::from_ref(m) as usize);
+        assert_eq!(
+            after_ptr, initial_ptr,
+            "subsequent appends must mutate the existing VecModel in place"
+        );
+        assert_eq!(model.row_count(), TOOL_LOG_LIMIT);
+        assert_eq!(
+            model.row_data(0).map(|e| e.message),
+            Some(SharedString::from("line-45"))
+        );
+        assert_eq!(
+            model.row_data(TOOL_LOG_LIMIT - 1).map(|e| e.message),
+            Some(SharedString::from("line-544"))
+        );
+    });
 }
 
 #[test]

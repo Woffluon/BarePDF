@@ -42,10 +42,10 @@ pub(crate) fn refresh_merge_files(window: &AppWindow, app: &mut AppState) {
         .tools_merge_files
         .iter()
         .map(|path| {
-            SharedString::from(path.file_name().map_or_else(
-                || path.display().to_string(),
-                |name| name.to_string_lossy().to_string(),
-            ))
+            path.file_name().map_or_else(
+                || SharedString::from(path.display().to_string()),
+                |name| SharedString::from(name.to_string_lossy().as_ref()),
+            )
         })
         .collect::<Vec<_>>();
     let active = app
@@ -205,10 +205,10 @@ fn cancel_active_tool(state: &Rc<RefCell<AppState>>, window: &AppWindow) {
     app.wake_pump();
 }
 
-fn file_stem_or_default(path: &std::path::Path) -> String {
-    path.file_stem().map_or_else(
-        || "document".to_string(),
-        |s| s.to_string_lossy().to_string(),
+fn file_stem_or_default(path: &std::path::Path) -> std::borrow::Cow<'_, str> {
+    path.file_stem().map_or(
+        std::borrow::Cow::Borrowed("document"),
+        std::ffi::OsStr::to_string_lossy,
     )
 }
 
@@ -628,7 +628,7 @@ fn connect_split_callback(
             let Some(output_dir) = dialogs_split_exec.pick_directory() else {
                 return;
             };
-            let base_name = file_stem_or_default(&source_path);
+            let base_name = file_stem_or_default(&source_path).into_owned();
             if let Some(window) = weak.upgrade() {
                 set_tool_source(&mut state_split_exec.borrow_mut(), source_path.clone());
                 queue_tool_operation(

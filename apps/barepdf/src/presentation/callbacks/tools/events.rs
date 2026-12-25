@@ -37,21 +37,26 @@ pub(super) fn push_bounded_log(entries: &mut Vec<ToolLogItem>, item: ToolLogItem
 
 pub(super) fn append_tool_log(window: &AppWindow, level: i32, message: impl Into<String>) {
     let message = message.into();
+    let item = ToolLogItem {
+        timestamp: SharedString::from(format_log_timestamp()),
+        level,
+        message: SharedString::from(message),
+    };
     let model = window.get_tools_logs();
+    if let Some(vec_model) = model.as_any().downcast_ref::<VecModel<ToolLogItem>>() {
+        vec_model.push(item);
+        while vec_model.row_count() > TOOL_LOG_LIMIT {
+            vec_model.remove(0);
+        }
+        return;
+    }
     let mut entries = Vec::with_capacity(model.row_count().min(TOOL_LOG_LIMIT) + 1);
     for idx in 0..model.row_count() {
         if let Some(entry) = model.row_data(idx) {
             entries.push(entry);
         }
     }
-    push_bounded_log(
-        &mut entries,
-        ToolLogItem {
-            timestamp: SharedString::from(format_log_timestamp()),
-            level,
-            message: SharedString::from(message),
-        },
-    );
+    push_bounded_log(&mut entries, item);
     window.set_tools_logs(ModelRc::new(VecModel::from(entries)));
 }
 

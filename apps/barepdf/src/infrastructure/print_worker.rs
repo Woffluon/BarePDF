@@ -18,6 +18,7 @@ const SHUTDOWN_RETRY_TIMEOUT: Duration = Duration::from_secs(1);
 const POINTS_PER_INCH: f64 = 72.0;
 const MAX_TARGET_DPI: u16 = 600;
 const MAX_PRINT_BITMAP_BYTES: u64 = 256 * 1024 * 1024;
+const MAX_MULTI_COPY_CACHE_BYTES: usize = 128 * 1024 * 1024;
 
 pub(crate) struct PrintRequest {
     pub(crate) id: PrintJobId,
@@ -350,6 +351,71 @@ fn execute_job<B: PdfBackend>(
     progress: &Sender<PrintEvent>,
     shutdown: &AtomicBool,
 ) -> Result<(), JobFailure> {
+    execute_job_with_cache_budget(
+        backend,
+        request,
+        progress,
+        shutdown,
+        MAX_MULTI_COPY_CACHE_BYTES,
+    )
+}
+
+fn spool_page(
+    sink: &mut dyn PrinterSink,
+    job_id: PrintJobId,
+    page_index: barepdf_core::PageIndex,
+    width: u32,
+    height: u32,
+    pixels: &[u8],
+) -> Result<(), JobFailure> {
+    let page = PrintPage::new(width, height, pixels).map_err(|error| print_failure(&error))?;
+    let spool_start = std::time::Instant::now();
+    sink.write_page(page)
+        .map_err(|error| print_failure(&error))?;
+    let spool_duration = spool_start.elapsed();
+    tracing::info!(
+        job_id = %job_id.get(),
+        page = page_index.get() + 1,
+        duration_ms = spool_duration.as_millis(),
+        "Spooled page to printer sink"
+    );
+    Ok(())
+}
+
+fn render_print_page_pixels(
+    document: &dyn barepdf_pdf::PdfDocument,
+    job_id: PrintJobId,
+    page_index: barepdf_core::PageIndex,
+    dpi: u16,
+) -> Result<(u32, u32, Vec<u8>), JobFailure> {
+    let (width_points, height_points) = document
+        .page_dimensions(page_index)
+        .map_err(|error| pdf_failure(&error))?;
+    let (target_width, target_height) = raster_dimensions(width_points, height_points, dpi)?;
+
+    let render_start = std::time::Instant::now();
+    let bitmap = document
+        .render_page_background(page_index, target_width, target_height, Rotation::Degrees0)
+        .map_err(|error| pdf_failure(&error))?;
+    let (width, height, mut pixels) = bitmap.into_parts();
+    rgba_to_bgra(&mut pixels);
+    let render_duration = render_start.elapsed();
+    tracing::info!(
+        job_id = %job_id.get(),
+        page = page_index.get() + 1,
+        duration_ms = render_duration.as_millis(),
+        "Rendered print page"
+    );
+    Ok((width, height, pixels))
+}
+
+fn execute_job_with_cache_budget<B: PdfBackend>(
+    backend: &B,
+    request: &mut PrintRequest,
+    progress: &Sender<PrintEvent>,
+    shutdown: &AtomicBool,
+    cache_budget_bytes: usize,
+) -> Result<(), JobFailure> {
     check_cancel(request, shutdown)?;
     let open_result = backend.open_path(
         &request.path,
@@ -393,44 +459,48 @@ fn execute_job<B: PdfBackend>(
     sink.begin(&request.title)
         .map_err(|error| print_failure(&error))?;
 
+    let copies = request.copies.get();
+    let cache_enabled = copies > 1 && cache_budget_bytes > 0;
+    let mut page_cache: Vec<Option<(u32, u32, Vec<u8>)>> = if cache_enabled {
+        let mut cache = Vec::with_capacity(request.range.len());
+        cache.resize_with(request.range.len(), || None);
+        cache
+    } else {
+        Vec::new()
+    };
+    let mut cached_bytes = 0_usize;
+
     let mut completed = 0_u32;
-    for _ in 0..request.copies.get() {
-        for page_index in request.range.pages() {
+    for copy_index in 0..copies {
+        let is_last_copy = copy_index + 1 == copies;
+        for (slot, page_index) in request.range.pages().enumerate() {
             check_cancel(request, shutdown)?;
-            let (width_points, height_points) = document
-                .page_dimensions(page_index)
-                .map_err(|error| pdf_failure(&error))?;
-            let (target_width, target_height) =
-                raster_dimensions(width_points, height_points, dpi)?;
 
-            let render_start = std::time::Instant::now();
-            let bitmap = document
-                .render_page_background(page_index, target_width, target_height, Rotation::Degrees0)
-                .map_err(|error| pdf_failure(&error))?;
-            let (width, height, mut pixels) = bitmap.into_parts();
-            rgba_to_bgra(&mut pixels);
-            let page =
-                PrintPage::new(width, height, &pixels).map_err(|error| print_failure(&error))?;
-            let render_duration = render_start.elapsed();
-            tracing::info!(
-                job_id = %request.id.get(),
-                page = page_index.get() + 1,
-                duration_ms = render_duration.as_millis(),
-                "Rendered print page"
-            );
+            if cache_enabled && page_cache[slot].is_some() {
+                if is_last_copy {
+                    if let Some((width, height, pixels)) = page_cache[slot].take() {
+                        cached_bytes = cached_bytes.saturating_sub(pixels.len());
+                        spool_page(&mut *sink, request.id, page_index, width, height, &pixels)?;
+                    }
+                } else if let Some((width, height, pixels)) = page_cache[slot].as_ref() {
+                    spool_page(&mut *sink, request.id, page_index, *width, *height, pixels)?;
+                }
+            } else {
+                let (width, height, pixels) =
+                    render_print_page_pixels(&*document, request.id, page_index, dpi)?;
+                spool_page(&mut *sink, request.id, page_index, width, height, &pixels)?;
 
-            let spool_start = std::time::Instant::now();
-            sink.write_page(page)
-                .map_err(|error| print_failure(&error))?;
-            let spool_duration = spool_start.elapsed();
-            tracing::info!(
-                job_id = %request.id.get(),
-                page = page_index.get() + 1,
-                duration_ms = spool_duration.as_millis(),
-                "Spooled page to printer sink"
-            );
+                if cache_enabled
+                    && !is_last_copy
+                    && cached_bytes
+                        .checked_add(pixels.len())
+                        .is_some_and(|next_bytes| next_bytes <= cache_budget_bytes)
+                {
+                    cached_bytes += pixels.len();
+                    page_cache[slot] = Some((width, height, pixels));
+                }
+            }
 
-            drop(pixels);
             completed = completed.saturating_add(1);
             let _ = progress.try_send(PrintEvent::Progress {
                 job_id: request.id,
@@ -718,9 +788,17 @@ mod tests {
         let state = state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        assert_eq!(state.rendered, vec![1, 2, 1, 2]);
+        assert_eq!(state.rendered, vec![1, 2]);
         assert_eq!(state.spooled, vec![1, 2, 1, 2]);
-        assert_eq!(state.render_pointers, state.spool_pointers);
+        assert_eq!(
+            state.spool_pointers,
+            vec![
+                state.render_pointers[0],
+                state.render_pointers[1],
+                state.render_pointers[0],
+                state.render_pointers[1],
+            ]
+        );
         assert_eq!((state.began, state.finished), (1, 1));
         drop(state);
         let progress = progress_receiver.try_iter().collect::<Vec<_>>();
@@ -733,6 +811,122 @@ mod tests {
                 ..
             })
         ));
+    }
+
+    #[test]
+    fn multi_copy_print_renders_each_page_once_for_three_copies_two_pages() {
+        let state = Arc::new(Mutex::new(FakeState::default()));
+        let backend = FakeBackend {
+            state: state.clone(),
+            page_count: count(2),
+        };
+        let mut request = request(
+            state.clone(),
+            PrintRange::all(count(2)),
+            Copies::new(3).expect("valid copies"),
+            Arc::new(AtomicBool::new(false)),
+        );
+        let (progress_sender, progress_receiver) = bounded(8);
+
+        assert!(execute_job(
+            &backend,
+            &mut request,
+            &progress_sender,
+            &AtomicBool::new(false)
+        )
+        .is_ok());
+        let state = state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        assert_eq!(state.rendered, vec![0, 1]);
+        assert_eq!(state.spooled, vec![0, 1, 0, 1, 0, 1]);
+        assert_eq!(
+            state.spool_pointers,
+            vec![
+                state.render_pointers[0],
+                state.render_pointers[1],
+                state.render_pointers[0],
+                state.render_pointers[1],
+                state.render_pointers[0],
+                state.render_pointers[1],
+            ]
+        );
+        assert_eq!((state.began, state.finished), (1, 1));
+        drop(state);
+        let progress = progress_receiver.try_iter().collect::<Vec<_>>();
+        assert_eq!(progress.len(), 6);
+        assert!(matches!(
+            progress.last(),
+            Some(PrintEvent::Progress {
+                completed: 6,
+                total: 6,
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    fn multi_copy_print_respects_cache_memory_budget() {
+        let state = Arc::new(Mutex::new(FakeState::default()));
+        let backend = FakeBackend {
+            state: state.clone(),
+            page_count: count(2),
+        };
+        let mut request = request(
+            state.clone(),
+            PrintRange::all(count(2)),
+            Copies::new(3).expect("valid copies"),
+            Arc::new(AtomicBool::new(false)),
+        );
+        let (progress_sender, _progress_receiver) = bounded(8);
+
+        // Each 1x1 fake RGBA page is 4 bytes; budget of 4 caches only page 0.
+        assert!(execute_job_with_cache_budget(
+            &backend,
+            &mut request,
+            &progress_sender,
+            &AtomicBool::new(false),
+            4,
+        )
+        .is_ok());
+        let state = state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        assert_eq!(state.rendered, vec![0, 1, 1, 1]);
+        assert_eq!(state.spooled, vec![0, 1, 0, 1, 0, 1]);
+        assert_eq!(state.spool_pointers[0], state.render_pointers[0]);
+        assert_eq!(state.spool_pointers[2], state.render_pointers[0]);
+        assert_eq!(state.spool_pointers[4], state.render_pointers[0]);
+    }
+
+    #[test]
+    fn multi_copy_print_with_zero_budget_falls_back_to_rerendering() {
+        let state = Arc::new(Mutex::new(FakeState::default()));
+        let backend = FakeBackend {
+            state: state.clone(),
+            page_count: count(2),
+        };
+        let mut request = request(
+            state.clone(),
+            PrintRange::all(count(2)),
+            Copies::new(3).expect("valid copies"),
+            Arc::new(AtomicBool::new(false)),
+        );
+        let (progress_sender, _progress_receiver) = bounded(8);
+
+        assert!(execute_job_with_cache_budget(
+            &backend,
+            &mut request,
+            &progress_sender,
+            &AtomicBool::new(false),
+            0,
+        )
+        .is_ok());
+        let state = state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        assert_eq!(state.rendered, vec![0, 1, 0, 1, 0, 1]);
+        assert_eq!(state.spooled, vec![0, 1, 0, 1, 0, 1]);
     }
 
     #[test]
