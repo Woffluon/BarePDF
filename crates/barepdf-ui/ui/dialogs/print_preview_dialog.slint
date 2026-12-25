@@ -10,13 +10,13 @@ export component PrintPreviewDialog inherits Rectangle {
     in property <image> image;
     in property <bool> has-image: false;
     in property <string> total-pages: "0";
-    in property <[string]> printers: ["Microsoft Print to PDF", "OneNote (Desktop)", "Varsayılan Yazıcı"];
+    in property <[string]> printers: [];
     in-out property <int> selected-printer: 0;
     in-out property <int> copies: 1;
-    in-out property <int> range-mode: 0; // 0: All / Tümü, 1: Current / Geçerli, 2: Custom / Özel
+    in-out property <int> range-mode: 0; // 0: All, 1: Current, 2: Custom
     in-out property <int> paper-size: 0; // 0: A4, 1: Letter, 2: Legal
-    in-out property <int> duplex: 0; // 0: Tek Taraflı, 1: Uzun Kenar, 2: Kısa Kenar
-    in-out property <int> scale-mode: 0; // 0: Sığdır, 1: %100, 2: Özel
+    in-out property <int> duplex: 0; // 0: One-sided, 1: Flip on long edge, 2: Flip on short edge
+    in-out property <int> scale-mode: 0; // 0: Fit, 1: 100%, 2: Custom
     in-out property <int> n-up: 0; // 0: 1, 1: 2, 2: 4, 3: 6
     in-out property <int> custom-scale: 100;
     in-out property <string> custom-scale-str: "100";
@@ -24,37 +24,37 @@ export component PrintPreviewDialog inherits Rectangle {
     property <bool> printer-dropdown-open: false;
     in property <bool> range-valid: true;
     in property <string> range-error: "";
-    in property <string> text-title: "Yazdır";
-    in property <string> text-cancel-tooltip: "Kapat";
-    in property <string> text-empty: "Sayfa önizlemesi";
-    in property <string> text-page: "Sayfa";
-    in property <string> text-previous: "Önceki";
-    in property <string> text-next: "Sonraki";
-    in property <string> text-page-range: "Sayfa Aralığı";
-    in property <string> text-range-placeholder: "Örn: 1-3, 5, 8-10";
-    in property <string> text-range-accessible: "Yazdırılacak sayfalar";
-    in property <string> text-orientation: "Yönlendirme";
-    in property <string> text-orientation-auto: "Otomatik";
-    in property <string> text-orientation-portrait: "Dikey";
-    in property <string> text-orientation-landscape: "Yatay";
-    in property <string> text-printer: "Yazıcı Seçimi";
-    in property <string> text-select-printer: "Yazıcı seçiniz";
-    in property <string> text-copies: "Kopya Sayısı";
-    in property <string> text-all-pages: "Tümü";
-    in property <string> text-current-page: "Geçerli";
-    in property <string> text-custom-range: "Özel";
-    in property <string> text-more-settings: "Daha Fazla Ayar";
-    in property <string> text-paper-size: "Kağıt Boyutu";
-    in property <string> text-duplex: "Çift Taraflı Yazdırma";
-    in property <string> text-duplex-off: "Tek Taraflı";
-    in property <string> text-duplex-long: "Uzun Kenar";
-    in property <string> text-duplex-short: "Kısa Kenar";
-    in property <string> text-scale: "Ölçekleme";
-    in property <string> text-scale-fit: "Sığdır";
-    in property <string> text-scale-custom: "Özel";
-    in property <string> text-n-up: "Sayfa Başına Sayfa";
-    in property <string> text-cancel: "İptal";
-    in property <string> text-continue: "Yazdır";
+    in property <string> text-title: "Print preview";
+    in property <string> text-cancel-tooltip: "Cancel print preview";
+    in property <string> text-empty: "Page preview";
+    in property <string> text-page: "Page";
+    in property <string> text-previous: "Previous";
+    in property <string> text-next: "Next";
+    in property <string> text-page-range: "Page range";
+    in property <string> text-range-placeholder: "All pages or 1-3";
+    in property <string> text-range-accessible: "Print page range";
+    in property <string> text-orientation: "Orientation";
+    in property <string> text-orientation-auto: "Auto";
+    in property <string> text-orientation-portrait: "Portrait";
+    in property <string> text-orientation-landscape: "Landscape";
+    in property <string> text-printer: "Destination";
+    in property <string> text-select-printer: "Select a printer";
+    in property <string> text-copies: "Copies";
+    in property <string> text-all-pages: "All";
+    in property <string> text-current-page: "Current";
+    in property <string> text-custom-range: "Custom";
+    in property <string> text-more-settings: "More settings";
+    in property <string> text-paper-size: "Paper size";
+    in property <string> text-duplex: "Two-sided printing";
+    in property <string> text-duplex-off: "One-sided";
+    in property <string> text-duplex-long: "Flip on long edge";
+    in property <string> text-duplex-short: "Flip on short edge";
+    in property <string> text-scale: "Scale";
+    in property <string> text-scale-fit: "Fit to printable area";
+    in property <string> text-scale-custom: "Custom";
+    in property <string> text-n-up: "Pages per sheet";
+    in property <string> text-cancel: "Cancel";
+    in property <string> text-continue: "Continue";
     callback previous();
     callback next();
     callback range-changed(string);
@@ -114,7 +114,7 @@ export component PrintPreviewDialog inherits Rectangle {
                         alignment: space-between;
 
                         Text {
-                            text: root.text-title != "" ? root.text-title : "Yazdır";
+                            text: root.text-title != "" ? root.text-title : "Print preview";
                             color: ThemeTokens.text;
                             font-size: 14px;
                             font-weight: 600;
@@ -131,7 +131,7 @@ export component PrintPreviewDialog inherits Rectangle {
                                 : (close-touch.has-hover ? ThemeTokens.control-hover : transparent);
                             animate background { duration: ThemeTokens.motion-fast; }
                             accessible-role: button;
-                            accessible-label: root.text-cancel-tooltip != "" ? root.text-cancel-tooltip : "Kapat";
+                            accessible-label: root.text-cancel-tooltip != "" ? root.text-cancel-tooltip : "Cancel print preview";
 
                             close-touch := TouchArea {
                                 mouse-cursor: pointer;
@@ -215,13 +215,13 @@ export component PrintPreviewDialog inherits Rectangle {
                                                 alignment: center;
                                                 spacing: 8px;
                                                 Text {
-                                                    text: root.text-empty != "" ? root.text-empty : "Sayfa önizlemesi";
+                                                    text: root.text-empty != "" ? root.text-empty : "Page preview";
                                                     color: #626972;
                                                     font-size: 13px;
                                                     horizontal-alignment: center;
                                                 }
                                                 Text {
-                                                    text: (root.text-page != "" ? root.text-page : "Sayfa") + " " + (root.page + 1);
+                                                    text: (root.text-page != "" ? root.text-page : "Page") + " " + (root.page + 1);
                                                     color: #8f96a0;
                                                     font-size: 11px;
                                                     horizontal-alignment: center;
@@ -462,7 +462,7 @@ export component PrintPreviewDialog inherits Rectangle {
                                     spacing: 12px;
 
                                     TextButton {
-                                        text: root.text-previous != "" ? root.text-previous : "Önceki";
+                                        text: root.text-previous != "" ? root.text-previous : "Previous";
                                         enabled: root.page > 0;
                                         compact: true;
                                         clicked => { root.previous(); }
@@ -479,7 +479,7 @@ export component PrintPreviewDialog inherits Rectangle {
                                             padding-right: 12px;
                                             alignment: center;
                                             Text {
-                                                text: (root.text-page != "" ? root.text-page : "Sayfa") + " " + (root.page + 1) + " / " + root.total-pages;
+                                                text: (root.text-page != "" ? root.text-page : "Page") + " " + (root.page + 1) + " / " + root.total-pages;
                                                 color: ThemeTokens.text;
                                                 font-size: 11.5px;
                                                 font-weight: 600;
@@ -489,7 +489,7 @@ export component PrintPreviewDialog inherits Rectangle {
                                     }
 
                                     TextButton {
-                                        text: root.text-next != "" ? root.text-next : "Sonraki";
+                                        text: root.text-next != "" ? root.text-next : "Next";
                                         enabled: root.page + 1 < root.total-pages.to-float();
                                         compact: true;
                                         clicked => { root.next(); }
@@ -520,7 +520,7 @@ export component PrintPreviewDialog inherits Rectangle {
                                 VerticalLayout {
                                     spacing: 6px;
                                     Text {
-                                        text: root.text-printer != "" ? root.text-printer : "Yazıcı Seçimi";
+                                        text: root.text-printer != "" ? root.text-printer : "Destination";
                                         color: ThemeTokens.text;
                                         font-size: 12px;
                                         font-weight: 600;
@@ -546,7 +546,7 @@ export component PrintPreviewDialog inherits Rectangle {
                                             alignment: space-between;
 
                                             Text {
-                                                text: root.selected-printer >= 0 && root.selected-printer < root.printers.length ? root.printers[root.selected-printer] : (root.text-select-printer != "" ? root.text-select-printer : "Yazıcı seçiniz");
+                                                text: root.selected-printer >= 0 && root.selected-printer < root.printers.length ? root.printers[root.selected-printer] : (root.text-select-printer != "" ? root.text-select-printer : "Select a printer");
                                                 color: ThemeTokens.text;
                                                 font-size: 12px;
                                                 font-weight: 500;
@@ -627,7 +627,7 @@ export component PrintPreviewDialog inherits Rectangle {
                                 VerticalLayout {
                                     spacing: 6px;
                                     Text {
-                                        text: root.text-copies != "" ? root.text-copies : "Kopya Sayısı";
+                                        text: root.text-copies != "" ? root.text-copies : "Copies";
                                         color: ThemeTokens.text;
                                         font-size: 12px;
                                         font-weight: 600;
@@ -667,7 +667,7 @@ export component PrintPreviewDialog inherits Rectangle {
                                 VerticalLayout {
                                     spacing: 6px;
                                     Text {
-                                        text: root.text-page-range != "" ? root.text-page-range : "Sayfa Aralığı";
+                                        text: root.text-page-range != "" ? root.text-page-range : "Page range";
                                         color: ThemeTokens.text;
                                         font-size: 12px;
                                         font-weight: 600;
@@ -675,7 +675,7 @@ export component PrintPreviewDialog inherits Rectangle {
                                     HorizontalLayout {
                                         spacing: 6px;
                                         TextButton {
-                                            text: root.text-all-pages != "" ? root.text-all-pages : "Tümü";
+                                            text: root.text-all-pages != "" ? root.text-all-pages : "All";
                                             active: root.range-mode == 0;
                                             horizontal-stretch: 1;
                                             clicked => {
@@ -685,7 +685,7 @@ export component PrintPreviewDialog inherits Rectangle {
                                             }
                                         }
                                         TextButton {
-                                            text: root.text-current-page != "" ? root.text-current-page : "Geçerli";
+                                            text: root.text-current-page != "" ? root.text-current-page : "Current";
                                             active: root.range-mode == 1;
                                             horizontal-stretch: 1;
                                             clicked => {
@@ -695,7 +695,7 @@ export component PrintPreviewDialog inherits Rectangle {
                                             }
                                         }
                                         TextButton {
-                                            text: root.text-custom-range != "" ? root.text-custom-range : "Özel";
+                                            text: root.text-custom-range != "" ? root.text-custom-range : "Custom";
                                             active: root.range-mode == 2;
                                             horizontal-stretch: 1;
                                             clicked => { root.range-mode = 2; }
@@ -769,7 +769,7 @@ export component PrintPreviewDialog inherits Rectangle {
                                             }
 
                                             Text {
-                                                text: root.text-more-settings != "" ? root.text-more-settings : "Daha Fazla Ayar";
+                                                text: root.text-more-settings != "" ? root.text-more-settings : "More settings";
                                                 color: ThemeTokens.text;
                                                 font-size: 12px;
                                                 font-weight: 600;
@@ -786,7 +786,7 @@ export component PrintPreviewDialog inherits Rectangle {
                                         VerticalLayout {
                                             spacing: 5px;
                                             Text {
-                                                text: root.text-paper-size != "" ? root.text-paper-size : "Kağıt Boyutu";
+                                                text: root.text-paper-size != "" ? root.text-paper-size : "Paper size";
                                                 color: ThemeTokens.text;
                                                 font-size: 11.5px;
                                                 font-weight: 600;
@@ -818,7 +818,7 @@ export component PrintPreviewDialog inherits Rectangle {
                                         VerticalLayout {
                                             spacing: 5px;
                                             Text {
-                                                text: root.text-duplex != "" ? root.text-duplex : "Çift Taraflı Yazdırma";
+                                                text: root.text-duplex != "" ? root.text-duplex : "Two-sided printing";
                                                 color: ThemeTokens.text;
                                                 font-size: 11.5px;
                                                 font-weight: 600;
@@ -826,19 +826,19 @@ export component PrintPreviewDialog inherits Rectangle {
                                             HorizontalLayout {
                                                 spacing: 5px;
                                                 TextButton {
-                                                    text: root.text-duplex-off != "" ? root.text-duplex-off : "Tek Taraflı";
+                                                    text: root.text-duplex-off != "" ? root.text-duplex-off : "One-sided";
                                                     active: root.duplex == 0;
                                                     horizontal-stretch: 1;
                                                     clicked => { root.duplex = 0; root.duplex-changed(0); }
                                                 }
                                                 TextButton {
-                                                    text: root.text-duplex-long != "" ? root.text-duplex-long : "Uzun Kenar";
+                                                    text: root.text-duplex-long != "" ? root.text-duplex-long : "Flip on long edge";
                                                     active: root.duplex == 1;
                                                     horizontal-stretch: 1;
                                                     clicked => { root.duplex = 1; root.duplex-changed(1); }
                                                 }
                                                 TextButton {
-                                                    text: root.text-duplex-short != "" ? root.text-duplex-short : "Kısa Kenar";
+                                                    text: root.text-duplex-short != "" ? root.text-duplex-short : "Flip on short edge";
                                                     active: root.duplex == 2;
                                                     horizontal-stretch: 1;
                                                     clicked => { root.duplex = 2; root.duplex-changed(2); }
@@ -850,7 +850,7 @@ export component PrintPreviewDialog inherits Rectangle {
                                         VerticalLayout {
                                             spacing: 5px;
                                             Text {
-                                                text: root.text-orientation != "" ? root.text-orientation : "Yönlendirme";
+                                                text: root.text-orientation != "" ? root.text-orientation : "Orientation";
                                                 color: ThemeTokens.text;
                                                 font-size: 11.5px;
                                                 font-weight: 600;
@@ -858,19 +858,19 @@ export component PrintPreviewDialog inherits Rectangle {
                                             HorizontalLayout {
                                                 spacing: 5px;
                                                 TextButton {
-                                                    text: root.text-orientation-auto != "" ? root.text-orientation-auto : "Otomatik";
+                                                    text: root.text-orientation-auto != "" ? root.text-orientation-auto : "Auto";
                                                     active: root.orientation == 0;
                                                     horizontal-stretch: 1;
                                                     clicked => { root.orientation = 0; root.orientation-changed(0); }
                                                 }
                                                 TextButton {
-                                                    text: root.text-orientation-portrait != "" ? root.text-orientation-portrait : "Dikey";
+                                                    text: root.text-orientation-portrait != "" ? root.text-orientation-portrait : "Portrait";
                                                     active: root.orientation == 1;
                                                     horizontal-stretch: 1;
                                                     clicked => { root.orientation = 1; root.orientation-changed(1); }
                                                 }
                                                 TextButton {
-                                                    text: root.text-orientation-landscape != "" ? root.text-orientation-landscape : "Yatay";
+                                                    text: root.text-orientation-landscape != "" ? root.text-orientation-landscape : "Landscape";
                                                     active: root.orientation == 2;
                                                     horizontal-stretch: 1;
                                                     clicked => { root.orientation = 2; root.orientation-changed(2); }
@@ -882,7 +882,7 @@ export component PrintPreviewDialog inherits Rectangle {
                                         VerticalLayout {
                                             spacing: 6px;
                                             Text {
-                                                text: root.text-scale != "" ? root.text-scale : "Ölçekleme";
+                                                text: root.text-scale != "" ? root.text-scale : "Scale";
                                                 color: ThemeTokens.text;
                                                 font-size: 11.5px;
                                                 font-weight: 600;
@@ -890,19 +890,19 @@ export component PrintPreviewDialog inherits Rectangle {
                                             HorizontalLayout {
                                                 spacing: 5px;
                                                 TextButton {
-                                                    text: root.text-scale-fit != "" ? root.text-scale-fit : "Sığdır";
+                                                    text: root.text-scale-fit != "" ? root.text-scale-fit : "Fit to printable area";
                                                     active: root.scale-mode == 0;
                                                     horizontal-stretch: 1;
                                                     clicked => { root.scale-mode = 0; }
                                                 }
                                                 TextButton {
-                                                    text: "%100";
+                                                    text: "100%";
                                                     active: root.scale-mode == 1;
                                                     horizontal-stretch: 1;
                                                     clicked => { root.scale-mode = 1; }
                                                 }
                                                 TextButton {
-                                                    text: root.text-scale-custom != "" ? root.text-scale-custom : "Özel";
+                                                    text: root.text-scale-custom != "" ? root.text-scale-custom : "Custom";
                                                     active: root.scale-mode == 2;
                                                     horizontal-stretch: 1;
                                                     clicked => { root.scale-mode = 2; }
@@ -964,7 +964,7 @@ export component PrintPreviewDialog inherits Rectangle {
                                         VerticalLayout {
                                             spacing: 5px;
                                             Text {
-                                                text: root.text-n-up != "" ? root.text-n-up : "Sayfa Başına Sayfa";
+                                                text: root.text-n-up != "" ? root.text-n-up : "Pages per sheet";
                                                 color: ThemeTokens.text;
                                                 font-size: 11.5px;
                                                 font-weight: 600;
@@ -1010,11 +1010,11 @@ export component PrintPreviewDialog inherits Rectangle {
 
                         DialogFooter {
                             TextButton {
-                                text: root.text-cancel != "" ? root.text-cancel : "İptal";
+                                text: root.text-cancel != "" ? root.text-cancel : "Cancel";
                                 clicked => { root.cancel(); }
                             }
                             TextButton {
-                                text: root.text-continue != "" ? root.text-continue : "Yazdır";
+                                text: root.text-continue != "" ? root.text-continue : "Continue";
                                 primary: true;
                                 enabled: root.range-valid;
                                 clicked => { root.confirm(); }

@@ -1,12 +1,19 @@
-#![allow(
+#![cfg_attr(
+    not(test),
+    deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)
+)]
+
+#[allow(
     clippy::all,
     clippy::unwrap_used,
     clippy::expect_used,
     clippy::panic,
     clippy::unreachable
 )]
-
-slint::include_modules!();
+mod generated {
+    slint::include_modules!();
+}
+pub use generated::*;
 
 #[cfg(test)]
 #[deny(clippy::all, clippy::pedantic)]

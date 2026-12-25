@@ -363,7 +363,7 @@ export component ThemeStudioDialog inherits Rectangle {
                                 y: (parent.height - self.height) / 2;
                                 border-radius: ThemeTokens.control-radius;
                                 background: close-touch.pressed ? ThemeTokens.control-pressed
-                                    : (close-touch.has-hover ? ThemeTokens.control-hover : #00000000);
+                                    : (close-touch.has-hover ? ThemeTokens.control-hover : transparent);
                                 animate background { duration: ThemeTokens.motion-fast; }
                                 accessible-role: button;
                                 accessible-label: root.text-close;
