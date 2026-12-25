@@ -2,13 +2,15 @@ use crate::printing::{PrintDialogOptions, PrintOrientation};
 use barepdf_platform::printing::{PrintDuplex, PrintError, PrintPage};
 use std::ffi::OsStr;
 use std::os::windows::ffi::OsStrExt;
-use windows_sys::Win32::Foundation::{GetLastError, GlobalFree, HANDLE, HGLOBAL, HWND};
+use windows_sys::Win32::Foundation::{GetLastError, GlobalFree, HGLOBAL, HWND};
 use windows_sys::Win32::Graphics::Gdi::{
     CreateDCW, DeleteDC, GetDeviceCaps, StretchDIBits, BITMAPINFO, BITMAPINFOHEADER, BI_RGB,
     DEVMODEW, DIB_RGB_COLORS, DMORIENT_LANDSCAPE, DMORIENT_PORTRAIT, DM_ORIENTATION, GDI_ERROR,
     HDC, HORZRES, RGBQUAD, SRCCOPY, VERTRES,
 };
-use windows_sys::Win32::Graphics::Printing::{ClosePrinter, DocumentPropertiesW, OpenPrinterW};
+use windows_sys::Win32::Graphics::Printing::{
+    ClosePrinter, DocumentPropertiesW, OpenPrinterW, PRINTER_HANDLE,
+};
 use windows_sys::Win32::Storage::Xps::{AbortDoc, EndDoc, EndPage, StartDocW, StartPage, DOCINFOW};
 use windows_sys::Win32::System::Memory::{GlobalLock, GlobalSize, GlobalUnlock};
 use windows_sys::Win32::UI::Controls::Dialogs::{
@@ -415,7 +417,7 @@ fn alloc_devmode_buffer(u64_len: usize) -> Option<Vec<u64>> {
 }
 
 fn prepare_direct_devmode(
-    hprinter: HANDLE,
+    hprinter: PRINTER_HANDLE,
     wide_name: &mut [u16],
     orientation: PrintOrientation,
     duplex: PrintDuplex,
@@ -510,18 +512,20 @@ pub(crate) fn create_direct_printer_device(
     }
 
     let mut wide_name = wide_null(OsStr::new(printer_name));
-    let mut hprinter: HANDLE = std::ptr::null_mut();
+    let mut hprinter = PRINTER_HANDLE {
+        Value: std::ptr::null_mut(),
+    };
 
     // SAFETY: `wide_name` is a live mutable NUL-terminated UTF-16 buffer for the duration of the
     // call and `hprinter` is a valid out-pointer initialized on success.
     let opened =
         unsafe { OpenPrinterW(wide_name.as_mut_ptr(), &raw mut hprinter, std::ptr::null()) };
 
-    let devmode_buf = if opened != 0 && !hprinter.is_null() {
-        struct PrinterGuard(HANDLE);
+    let devmode_buf = if opened != 0 && !hprinter.Value.is_null() {
+        struct PrinterGuard(PRINTER_HANDLE);
         impl Drop for PrinterGuard {
             fn drop(&mut self) {
-                if !self.0.is_null() {
+                if !self.0.Value.is_null() {
                     // SAFETY: ClosePrinter is called once on a valid open printer handle.
                     unsafe { ClosePrinter(self.0) };
                 }
