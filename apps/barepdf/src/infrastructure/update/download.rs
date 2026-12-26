@@ -510,7 +510,10 @@ fn verify_file_integrity(
             target_arch = "aarch64"
         )
     ))]
-    options.custom_flags(crate::diagnostics::LINUX_O_NOFOLLOW);
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        options.custom_flags(crate::diagnostics::LINUX_O_NOFOLLOW);
+    }
     let mut file = options.open(path).map_err(|source| UpdateFailure::Io {
         operation: "Could not reopen downloaded update",
         source,

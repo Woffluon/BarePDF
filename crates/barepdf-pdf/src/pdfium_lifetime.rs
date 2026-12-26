@@ -254,18 +254,18 @@ fn is_safe_regular_library_file(path: &Path) -> bool {
         return false;
     };
     let file_type = meta.file_type();
-    if !file_type.is_file() || file_type.is_symlink() {
-        return false;
-    }
     #[cfg(windows)]
     {
         use std::os::windows::fs::MetadataExt;
         const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0000_0400;
-        if (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0 {
-            return false;
-        }
+        file_type.is_file()
+            && !file_type.is_symlink()
+            && (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) == 0
     }
-    true
+    #[cfg(not(windows))]
+    {
+        file_type.is_file() && !file_type.is_symlink()
+    }
 }
 
 #[doc(hidden)]
