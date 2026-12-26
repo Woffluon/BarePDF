@@ -374,6 +374,7 @@ impl PartialTempFile {
         &mut self.file
     }
 
+    #[cfg(any(windows, test))]
     fn path(&self) -> &Path {
         &self.path
     }
