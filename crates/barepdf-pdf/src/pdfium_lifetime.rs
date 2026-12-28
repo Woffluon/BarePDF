@@ -8,7 +8,13 @@ use std::sync::{Condvar, Mutex, MutexGuard, OnceLock};
 
 #[cfg(windows)]
 const EXPECTED_WINDOWS_PDFIUM_DLL_SHA256: &str =
-    "03cc8de22238ea9ffbbf41703f8ef8aae77faeab735583815481f5c2c70a63c7";
+    "79d4676b656cfb1abcea88f9ade3b4b0826c5200382db5f4ec72a636c598c118";
+#[cfg(windows)]
+const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0000_0400;
+#[cfg(windows)]
+const FILE_SHARE_READ: u32 = 0x0000_0001;
+#[cfg(windows)]
+const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
 
 fn poisoned_gate_error() -> PdfError {
     PdfError::PlatformError(
@@ -183,11 +189,19 @@ impl Default for PriorityFfiGate {
 }
 
 impl Drop for PriorityFfiGuard<'_> {
+    /// Releases the gate and wakes the next eligible waiter; fails closed on panic or poison.
+    ///
+    /// If the owning thread is unwinding from a panic, the gate is permanently marked poisoned
+    /// before clearing `held` so no subsequent caller observes partially mutated PDFium FFI state.
+    /// If the internal state mutex itself was poisoned, we still clear `held` via `into_inner()`
+    /// solely to unblock parked waiters with `notify_all()` so they observe `is_poisoned()` and
+    /// fail closed immediately rather than deadlocking.
     fn drop(&mut self) {
         if std::thread::panicking() {
             self.gate
                 .mark_poisoned("thread panicked while holding PDFium FFI guard");
         }
+        // Fail-closed: `into_inner()` only resets `held` and wakes waiters to fail on `is_poisoned()`.
         let mut state = self.gate.state.lock().unwrap_or_else(|poisoned| {
             self.gate
                 .mark_poisoned("FFI gate state mutex poisoned on drop");
@@ -249,15 +263,11 @@ pub fn pdfium_ffi_lock() -> Result<PriorityFfiGuard<'static>, PdfError> {
     acquire_pdfium_ffi(FfiPriority::Background)
 }
 
-fn is_safe_regular_library_file(path: &Path) -> bool {
-    let Ok(meta) = std::fs::symlink_metadata(path) else {
-        return false;
-    };
+fn is_safe_regular_metadata(meta: &std::fs::Metadata) -> bool {
     let file_type = meta.file_type();
     #[cfg(windows)]
     {
         use std::os::windows::fs::MetadataExt;
-        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0000_0400;
         file_type.is_file()
             && !file_type.is_symlink()
             && (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) == 0
@@ -266,6 +276,12 @@ fn is_safe_regular_library_file(path: &Path) -> bool {
     {
         file_type.is_file() && !file_type.is_symlink()
     }
+}
+
+fn is_safe_regular_library_file(path: &Path) -> bool {
+    std::fs::symlink_metadata(path)
+        .map(|meta| is_safe_regular_metadata(&meta))
+        .unwrap_or(false)
 }
 
 #[doc(hidden)]
@@ -282,23 +298,6 @@ pub fn resolve_pdfium_library_path_with_policy(
 
     if sibling.is_some() {
         return sibling;
-    }
-
-    #[cfg(target_os = "linux")]
-    {
-        let appimage_lib = exe
-            .parent()
-            .and_then(|d| d.parent())
-            .map(|d| d.join("lib").join(dll_name))
-            .filter(|path| is_safe_regular_library_file(path));
-        if appimage_lib.is_some() {
-            return appimage_lib;
-        }
-
-        let system_path = PathBuf::from("/usr/lib/barepdf").join(dll_name);
-        if is_safe_regular_library_file(&system_path) {
-            return Some(system_path);
-        }
     }
 
     if !allow_fallbacks {
@@ -338,23 +337,12 @@ fn resolve_pdfium_library_path(exe: &Path, dll_name: impl AsRef<Path>) -> Option
     resolve_pdfium_library_path_with_policy(exe, dll_name, allow_fallbacks)
 }
 
-/// Computes the SHA-256 digest of `path` and verifies it matches `expected_hex` (case-insensitive).
-///
-/// # Errors
-///
-/// Returns [`PdfError::PlatformError`] if the file cannot be read or the digest does not match.
-#[doc(hidden)]
-pub fn verify_library_sha256(path: &Path, expected_hex: &str) -> Result<(), PdfError> {
+fn verify_reader_sha256(reader: &mut impl Read, expected_hex: &str) -> Result<(), PdfError> {
     const HEX: &[u8; 16] = b"0123456789abcdef";
-    let mut file = std::fs::File::open(path).map_err(|error| {
-        PdfError::PlatformError(format!(
-            "Failed to open PDFium library for integrity check: {error}"
-        ))
-    })?;
     let mut hasher = Sha256::new();
     let mut buffer = [0_u8; 16 * 1024];
     loop {
-        let bytes_read = file.read(&mut buffer).map_err(|error| {
+        let bytes_read = reader.read(&mut buffer).map_err(|error| {
             PdfError::PlatformError(format!(
                 "Failed to read PDFium library for integrity check: {error}"
             ))
@@ -376,6 +364,82 @@ pub fn verify_library_sha256(path: &Path, expected_hex: &str) -> Result<(), PdfE
         )));
     }
     Ok(())
+}
+
+#[cfg(windows)]
+fn open_verified_windows_library(
+    path: &Path,
+    expected_hex: &str,
+) -> Result<std::fs::File, PdfError> {
+    use std::os::windows::fs::OpenOptionsExt;
+
+    if !is_safe_regular_library_file(path) {
+        return Err(PdfError::PlatformError(
+            "Sibling PDFium library must be a regular non-symlink file".into(),
+        ));
+    }
+
+    let mut file = std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(FILE_SHARE_READ)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path)
+        .map_err(|error| {
+            PdfError::PlatformError(format!(
+                "Failed to open PDFium library for integrity check: {error}"
+            ))
+        })?;
+
+    let meta = file.metadata().map_err(|error| {
+        PdfError::PlatformError(format!(
+            "Failed to inspect PDFium library handle metadata: {error}"
+        ))
+    })?;
+    if !is_safe_regular_metadata(&meta) {
+        return Err(PdfError::PlatformError(
+            "Sibling PDFium library must be a regular non-symlink file".into(),
+        ));
+    }
+
+    verify_reader_sha256(&mut file, expected_hex)?;
+    Ok(file)
+}
+
+/// Computes the SHA-256 digest of `path` and verifies it matches `expected_hex` (case-insensitive).
+///
+/// # Errors
+///
+/// Returns [`PdfError::PlatformError`] if the file cannot be read or the digest does not match.
+#[doc(hidden)]
+pub fn verify_library_sha256(path: &Path, expected_hex: &str) -> Result<(), PdfError> {
+    #[cfg(windows)]
+    {
+        open_verified_windows_library(path, expected_hex).map(|_| ())
+    }
+    #[cfg(not(windows))]
+    {
+        if !is_safe_regular_library_file(path) {
+            return Err(PdfError::PlatformError(
+                "Sibling PDFium library must be a regular non-symlink file".into(),
+            ));
+        }
+        let mut file = std::fs::File::open(path).map_err(|error| {
+            PdfError::PlatformError(format!(
+                "Failed to open PDFium library for integrity check: {error}"
+            ))
+        })?;
+        let meta = file.metadata().map_err(|error| {
+            PdfError::PlatformError(format!(
+                "Failed to inspect PDFium library handle metadata: {error}"
+            ))
+        })?;
+        if !is_safe_regular_metadata(&meta) {
+            return Err(PdfError::PlatformError(
+                "Sibling PDFium library must be a regular non-symlink file".into(),
+            ));
+        }
+        verify_reader_sha256(&mut file, expected_hex)
+    }
 }
 
 pub(crate) fn process_pdfium() -> Result<&'static Pdfium, PdfError> {
@@ -411,10 +475,13 @@ pub(crate) fn process_pdfium() -> Result<&'static Pdfium, PdfError> {
         ));
     }
     #[cfg(windows)]
-    verify_library_sha256(&library_path, EXPECTED_WINDOWS_PDFIUM_DLL_SHA256)?;
+    let _locked_dll =
+        open_verified_windows_library(&library_path, EXPECTED_WINDOWS_PDFIUM_DLL_SHA256)?;
     let bindings = Pdfium::bind_to_library(library_path).map_err(|error| {
         PdfError::PlatformError(format!("Failed to bind PDFium library: {error}"))
     })?;
+    #[cfg(windows)]
+    drop(_locked_dll);
     PDFIUM
         .set(Pdfium::new(bindings))
         .map_err(|_| PdfError::PlatformError("PDFium was initialized concurrently".into()))?;
@@ -434,10 +501,10 @@ mod tests {
         let temp = tempdir().expect("create temp dir");
         let bin_dir = temp.path().join("bin");
         fs::create_dir_all(&bin_dir).expect("create bin dir");
-        let fake_exe = bin_dir.join("barepdf");
+        let fake_exe = bin_dir.join("barepdf.exe");
         fs::write(&fake_exe, b"").expect("write fake exe");
 
-        let dll_name = "libpdfium.so";
+        let dll_name = "pdfium.dll";
 
         // When no candidate exists and fallbacks are disabled: None
         assert_eq!(
@@ -482,39 +549,6 @@ mod tests {
         );
     }
 
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn resolve_pdfium_library_path_with_policy_resolves_linux_appimage_lib_path() {
-        let temp = tempdir().expect("create temp dir");
-        let bin_dir = temp.path().join("usr/bin");
-        let lib_dir = temp.path().join("usr/lib");
-        fs::create_dir_all(&bin_dir).expect("create usr/bin dir");
-        fs::create_dir_all(&lib_dir).expect("create usr/lib dir");
-        let fake_exe = bin_dir.join("barepdf");
-        fs::write(&fake_exe, b"").expect("write fake exe");
-        let bundled_lib = lib_dir.join("libpdfium.so");
-        fs::write(&bundled_lib, b"test-lib").expect("write bundled lib");
-
-        assert_eq!(
-            resolve_pdfium_library_path_with_policy(&fake_exe, "libpdfium.so", false),
-            Some(bundled_lib)
-        );
-    }
-
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn resolve_pdfium_library_path_with_policy_resolves_linux_system_path_when_present() {
-        let exe = Path::new("/usr/bin/barepdf");
-        let dll_name = "libpdfium.so";
-        let system_candidate = PathBuf::from("/usr/lib/barepdf").join(dll_name);
-        if system_candidate.exists() {
-            assert_eq!(
-                resolve_pdfium_library_path_with_policy(exe, dll_name, false),
-                Some(system_candidate)
-            );
-        }
-    }
-
     #[test]
     fn resolve_pdfium_library_path_with_policy_rejects_directories_and_symlinks() {
         let temp = tempdir().expect("create temp dir");
@@ -535,10 +569,10 @@ mod tests {
         fs::write(&target, b"real").expect("write target");
         let link_path = bin_dir.join("pdfium.dll");
 
-        #[cfg(unix)]
-        let created_link = std::os::unix::fs::symlink(&target, &link_path).is_ok();
         #[cfg(windows)]
         let created_link = std::os::windows::fs::symlink_file(&target, &link_path).is_ok();
+        #[cfg(not(windows))]
+        let created_link = false;
 
         if created_link {
             assert!(!is_safe_regular_library_file(&link_path));
@@ -594,5 +628,36 @@ mod tests {
             verify_library_sha256(&fake_dll, &"0".repeat(64)),
             Err(PdfError::PlatformError(_))
         ));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn open_verified_windows_library_holds_read_share_lock_until_dropped() {
+        let temp = tempdir().expect("create temp dir");
+        let fake_dll = temp.path().join("pdfium.dll");
+        fs::write(&fake_dll, b"barepdf-lock-test").expect("write fake dll");
+
+        let mut hasher = Sha256::new();
+        hasher.update(b"barepdf-lock-test");
+        let expected = hasher
+            .finalize()
+            .iter()
+            .fold(String::with_capacity(64), |mut out, b| {
+                use std::fmt::Write as _;
+                let _ = write!(out, "{b:02x}");
+                out
+            });
+
+        let locked = open_verified_windows_library(&fake_dll, &expected)
+            .expect("open verified windows library");
+        assert!(
+            fs::OpenOptions::new().write(true).open(&fake_dll).is_err(),
+            "concurrent write must be blocked while verified DLL handle is held"
+        );
+        drop(locked);
+        assert!(
+            fs::OpenOptions::new().write(true).open(&fake_dll).is_ok(),
+            "write access is restored after handle drop"
+        );
     }
 }

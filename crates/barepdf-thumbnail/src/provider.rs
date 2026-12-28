@@ -18,6 +18,7 @@ use windows::Win32::UI::Shell::PropertiesSystem::{
 use windows::Win32::UI::Shell::{
     IThumbnailProvider, IThumbnailProvider_Impl, WTSAT_ARGB, WTSAT_UNKNOWN, WTS_ALPHATYPE,
 };
+use zeroize::Zeroizing;
 
 /// Max allowed PDF size for stream buffering in thumbnail handler (100 MiB).
 const MAX_THUMBNAIL_PDF_BYTES: usize = 100 * 1024 * 1024;
@@ -235,11 +236,14 @@ impl BarePdfThumbnailProvider {
                 .render_with_config(&render_config)
                 .map_err(ThumbnailError::Render)?;
             let (width, height) = validate_rendered_dimensions(bitmap.width(), bitmap.height())?;
-            let rgba = bitmap.as_rgba_bytes();
+            let rgba = Zeroizing::new(bitmap.as_rgba_bytes());
             (width, height, rgba)
         };
 
-        create_32bit_dib_section(width, height, &rgba).ok_or(ThumbnailError::BitmapCreation)
+        let result =
+            create_32bit_dib_section(width, height, &rgba).ok_or(ThumbnailError::BitmapCreation);
+        drop(rgba);
+        result
     }
 }
 

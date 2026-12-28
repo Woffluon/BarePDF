@@ -22,7 +22,7 @@ pub mod provider;
 
 use provider::BarePdfThumbnailProvider;
 use std::ffi::c_void;
-use std::sync::atomic::{AtomicIsize, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicPtr, AtomicUsize, Ordering};
 use windows::core::{implement, Error, IUnknown, Interface, Ref, Result, BOOL, GUID, HRESULT};
 use windows::Win32::Foundation::{
     CLASS_E_CLASSNOTAVAILABLE, CLASS_E_NOAGGREGATION, E_POINTER, E_UNEXPECTED, HMODULE, S_FALSE,
@@ -35,7 +35,7 @@ use windows::Win32::System::SystemServices::DLL_PROCESS_ATTACH;
 /// {4F7B3E21-9C8D-4E15-A2B0-8E9D6F3C1A5B}
 pub const CLSID_BAREPDF_THUMBNAIL: GUID = GUID::from_u128(0x4f7b3e21_9c8d_4e15_a2b0_8e9d6f3c1a5b);
 
-static G_HINSTANCE: AtomicIsize = AtomicIsize::new(0);
+static G_HINSTANCE: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
 static ACTIVE_OBJECTS: AtomicUsize = AtomicUsize::new(0);
 static SERVER_LOCKS: AtomicUsize = AtomicUsize::new(0);
 
@@ -52,7 +52,7 @@ pub(crate) fn debug_log(message: &str) {
 }
 
 fn get_hinstance() -> HMODULE {
-    HMODULE(G_HINSTANCE.load(Ordering::Acquire) as *mut _)
+    HMODULE(G_HINSTANCE.load(Ordering::Acquire))
 }
 
 /// Increments the active COM object counter, synchronized with `DllCanUnloadNow`'s `Acquire` load.
@@ -168,7 +168,7 @@ pub unsafe extern "system" fn DllMain(
     _reserved: *mut c_void,
 ) -> BOOL {
     if dw_reason == DLL_PROCESS_ATTACH {
-        G_HINSTANCE.store(hinstance.0 as isize, Ordering::Release);
+        G_HINSTANCE.store(hinstance.0, Ordering::Release);
     }
     BOOL::from(true)
 }

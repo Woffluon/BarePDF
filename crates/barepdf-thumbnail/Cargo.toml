@@ -15,7 +15,9 @@ name = "barepdf_thumbnail"
 
 [target.'cfg(windows)'.dependencies]
 pdfium-render.workspace = true
+sha2.workspace = true
 windows-core.workspace = true
+zeroize.workspace = true
 windows = { workspace = true, features = [
     "Win32_Foundation",
     "Win32_System_Com",

@@ -11,10 +11,10 @@ if ([string]::IsNullOrWhiteSpace($Destination)) {
     $Destination = Join-Path $RepoRoot "target\release\pdfium.dll"
 }
 
-$PdfiumVersion = "chromium/7988"
+$PdfiumVersion = "chromium/7881"
 $PdfiumUrl = "https://github.com/bblanchon/pdfium-binaries/releases/download/$PdfiumVersion/pdfium-win-x64.tgz"
-$ExpectedSha256 = "654daf488d9357d2787cec439d0dbdb93d7e180e2cb28e5f1d41c66d2645daec"
-$ExpectedDllSha256 = "03cc8de22238ea9ffbbf41703f8ef8aae77faeab735583815481f5c2c70a63c7"
+$ExpectedSha256 = "73cc0de638ac2095e7445bf56a38200a5b7c7ca0e9f4ba144598f2457377ac08"
+$ExpectedDllSha256 = "79d4676b656cfb1abcea88f9ade3b4b0826c5200382db5f4ec72a636c598c118"
 $TempDirectory = Join-Path ([System.IO.Path]::GetTempPath()) ("barepdf-pdfium-" + [System.Guid]::NewGuid())
 $ArchivePath = Join-Path $TempDirectory "pdfium-win-x64.tgz"
 $ExtractDirectory = Join-Path $TempDirectory "extracted"
