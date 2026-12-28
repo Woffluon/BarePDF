@@ -1,8 +1,8 @@
 use crate::PlatformError;
 
 /// Validates that an external URL strictly uses `http` or `https` and contains no
-/// control characters, BiDi/zero-width characters, whitespace, quotes, shell metacharacters,
-/// or authority userinfo (`@`).
+/// control characters (raw or percent-encoded), BiDi/zero-width characters, whitespace,
+/// quotes, shell metacharacters, or authority userinfo (`@`).
 ///
 /// Query parameter `&` is intentionally allowed because callers invoke platform launchers
 /// directly without a shell (`ShellExecuteW` on Windows and `xdg-open --` on Linux).
@@ -49,6 +49,26 @@ pub fn validate_external_url(url: &str) -> Result<(), PlatformError> {
         }
     }
 
+    let bytes = url.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes.get(i) == Some(&b'%') {
+            if let (Some(&hi), Some(&lo)) = (bytes.get(i + 1), bytes.get(i + 2)) {
+                if let Some(decoded) = decode_percent_byte(hi, lo) {
+                    if decoded <= 0x1F || decoded == 0x7F {
+                        return Err(PlatformError::InvalidData {
+                            operation: "Could not open URL",
+                            reason: "URL contains percent-encoded control characters",
+                        });
+                    }
+                    i += 3;
+                    continue;
+                }
+            }
+        }
+        i += 1;
+    }
+
     let rest = url.get(scheme_len..).unwrap_or("");
     let host = rest.split(['/', '?', '#']).next().unwrap_or("");
     if host.is_empty() || host.starts_with(':') || host.contains('@') {
@@ -59,6 +79,25 @@ pub fn validate_external_url(url: &str) -> Result<(), PlatformError> {
     }
 
     Ok(())
+}
+
+const fn decode_percent_byte(hi: u8, lo: u8) -> Option<u8> {
+    let Some(h) = hex_nibble(hi) else {
+        return None;
+    };
+    let Some(l) = hex_nibble(lo) else {
+        return None;
+    };
+    Some((h << 4) | l)
+}
+
+const fn hex_nibble(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
 }
 
 #[cfg(test)]
@@ -72,6 +111,34 @@ mod tests {
         assert!(validate_external_url("http://localhost:8080/test").is_ok());
         assert!(validate_external_url("https://barepdf.com/docs?query=test&page=1#intro").is_ok());
         assert!(validate_external_url("HTTPS://example.com/Path").is_ok());
+        assert!(
+            validate_external_url("https://example.com/my%20file.pdf?q=%C3%A9&c=%E2%82%AC").is_ok()
+        );
+        assert!(validate_external_url("https://example.com/%2500").is_ok());
+    }
+
+    #[test]
+    fn rejects_percent_encoded_control_characters() {
+        let cases = [
+            "https://example.com/%00evil",
+            "https://example.com/path?a=%0a",
+            "https://example.com/path?a=%0A",
+            "https://example.com/path?a=%0d",
+            "https://example.com/path?a=%0D",
+            "https://example.com/%0d%0aSet-Cookie:x=1",
+            "https://example.com/%09tab",
+            "https://example.com/%1funit",
+            "https://example.com/%1Funit",
+            "https://example.com/%7fdel",
+            "https://example.com/%7Fdel",
+        ];
+        for case in cases {
+            let res = validate_external_url(case);
+            assert!(
+                matches!(res, Err(PlatformError::InvalidData { .. })),
+                "Expected InvalidData for {case:?}, got {res:?}"
+            );
+        }
     }
 
     #[test]

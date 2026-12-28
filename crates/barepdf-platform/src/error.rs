@@ -76,4 +76,21 @@ mod tests {
         );
         assert!(unavailable.source().is_none());
     }
+
+    #[test]
+    fn external_error_is_send_sync_and_preserves_source_chain() {
+        fn assert_send_sync<T: Send + Sync + std::error::Error + 'static>() {}
+        assert_send_sync::<PlatformError>();
+
+        let error = PlatformError::External {
+            operation: "Dialog",
+            source: Box::new(std::io::Error::other("backend failed")),
+        };
+        assert_eq!(error.to_string(), "Dialog: backend failed");
+        assert!(error.source().is_some());
+        assert_eq!(
+            error.source().map(ToString::to_string).as_deref(),
+            Some("backend failed")
+        );
+    }
 }

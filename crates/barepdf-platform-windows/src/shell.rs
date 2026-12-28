@@ -35,18 +35,57 @@ pub fn open_url(url: &str) -> Result<(), PlatformError> {
 }
 
 pub fn trigger_virtual_keyboard() {
-    if let Some(tabtip) = resolve_tabtip_path(std::env::var_os("CommonProgramFiles").as_deref()) {
+    let common_files = known_common_program_files();
+    if let Some(tabtip) = resolve_tabtip_path(common_files.as_deref()) {
         let _ = std::process::Command::new(tabtip).spawn();
     }
 }
 
+fn known_common_program_files() -> Option<std::ffi::OsString> {
+    use std::os::windows::ffi::OsStringExt;
+    use windows::Win32::System::Com::CoTaskMemFree;
+    use windows::Win32::UI::Shell::{
+        FOLDERID_ProgramFilesCommon, SHGetKnownFolderPath, KF_FLAG_DEFAULT,
+    };
+
+    struct CoTaskMemGuard(*mut u16);
+    impl Drop for CoTaskMemGuard {
+        fn drop(&mut self) {
+            if !self.0.is_null() {
+                // SAFETY: `self.0` was allocated by `SHGetKnownFolderPath` via `CoTaskMemAlloc`
+                // and has not been freed yet.
+                unsafe { CoTaskMemFree(Some(self.0.cast())) };
+            }
+        }
+    }
+
+    // SAFETY: `FOLDERID_ProgramFilesCommon` is a static GUID, token is `None` (current user),
+    // and the returned `PWSTR` is owned by `CoTaskMemGuard` until dropped.
+    let raw = unsafe { SHGetKnownFolderPath(&FOLDERID_ProgramFilesCommon, KF_FLAG_DEFAULT, None) }
+        .ok()?;
+    let _guard = CoTaskMemGuard(raw.0);
+    if raw.0.is_null() {
+        return None;
+    }
+    // SAFETY: `SHGetKnownFolderPath` guarantees a valid NUL-terminated UTF-16 string while `_guard` is alive.
+    let wide = unsafe { raw.as_wide() };
+    (!wide.is_empty()).then(|| std::ffi::OsString::from_wide(wide))
+}
+
 fn resolve_tabtip_path(common_files: Option<&std::ffi::OsStr>) -> Option<std::path::PathBuf> {
+    use std::os::windows::fs::MetadataExt;
+    use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
+
     let base = std::path::Path::new(common_files?);
     if !base.is_absolute() {
         return None;
     }
     let path = base.join("Microsoft Shared").join("ink").join("TabTip.exe");
-    path.is_file().then_some(path)
+    let metadata = std::fs::symlink_metadata(&path).ok()?;
+    (metadata.is_file()
+        && !metadata.file_type().is_symlink()
+        && (metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) == 0)
+        .then_some(path)
 }
 
 #[cfg(test)]
@@ -151,6 +190,33 @@ mod tests {
         std::fs::write(&exe, b"stub").expect("write stub exe");
 
         assert_eq!(resolve_tabtip_path(Some(dir.path().as_os_str())), Some(exe));
+    }
+
+    #[test]
+    fn test_resolve_tabtip_path_rejects_symlink_reparse_point_when_supported() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let target_exe = dir.path().join("real_tabtip.exe");
+        std::fs::write(&target_exe, b"stub").expect("write real stub");
+
+        let ink_dir = dir.path().join("Microsoft Shared").join("ink");
+        std::fs::create_dir_all(&ink_dir).expect("create ink dir");
+        let link_exe = ink_dir.join("TabTip.exe");
+
+        match std::os::windows::fs::symlink_file(&target_exe, &link_exe) {
+            Ok(()) => {
+                assert!(resolve_tabtip_path(Some(dir.path().as_os_str())).is_none());
+            }
+            Err(err) if err.raw_os_error() == Some(1314) => {
+                // ERROR_PRIVILEGE_NOT_HELD: creating symlinks requires Developer Mode or admin.
+            }
+            Err(err) => panic!("unexpected symlink error: {err}"),
+        }
+    }
+
+    #[test]
+    fn test_known_common_program_files_resolves_absolute_directory() {
+        let path = known_common_program_files().expect("CommonProgramFiles known folder exists");
+        assert!(std::path::Path::new(&path).is_absolute());
     }
 
     #[test]

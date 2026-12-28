@@ -18,12 +18,12 @@ use windows_sys::Win32::Graphics::Gdi::{
 use windows_sys::Win32::UI::Controls::MARGINS;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::ReleaseCapture;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    GetWindowLongPtrW, GetWindowPlacement, IsIconic, IsZoomed, PostMessageW, SendMessageW,
-    SetWindowLongPtrW, SetWindowPlacement, SetWindowPos, ShowWindow, GWL_STYLE, HTBOTTOM,
-    HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCAPTION, HTLEFT, HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT,
-    HWND_TOP, SWP_FRAMECHANGED, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER,
-    SWP_SHOWWINDOW, SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE, SW_SHOWMAXIMIZED, SW_SHOWMINIMIZED,
-    SW_SHOWNORMAL, WINDOWPLACEMENT, WM_CLOSE, WM_LBUTTONUP, WM_NCLBUTTONDOWN,
+    GetWindowLongPtrW, GetWindowPlacement, IsIconic, IsWindow, IsZoomed, PostMessageW,
+    SendMessageW, SetWindowLongPtrW, SetWindowPlacement, SetWindowPos, ShowWindow, GWL_STYLE,
+    HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCAPTION, HTLEFT, HTRIGHT, HTTOP, HTTOPLEFT,
+    HTTOPRIGHT, HWND_TOP, SWP_FRAMECHANGED, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE,
+    SWP_NOZORDER, SWP_SHOWWINDOW, SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE, SW_SHOWMAXIMIZED,
+    SW_SHOWMINIMIZED, SW_SHOWNORMAL, WINDOWPLACEMENT, WM_CLOSE, WM_LBUTTONUP, WM_NCLBUTTONDOWN,
     WPF_RESTORETOMAXIMIZED, WS_MAXIMIZE,
 };
 
@@ -279,8 +279,13 @@ impl WindowHit {
 
 fn win32_hwnd(window: WindowHandle<'_>) -> Option<HWND> {
     if let RawWindowHandle::Win32(handle) = window.as_raw() {
-        let hwnd = handle.hwnd.get() as HWND;
-        (!hwnd.is_null()).then_some(hwnd)
+        let hwnd: HWND = std::ptr::without_provenance_mut(handle.hwnd.get() as usize);
+        if hwnd.is_null() {
+            return None;
+        }
+        // SAFETY: `IsWindow` accepts any `HWND` value and safely reports whether it refers to
+        // a live window handle without dereferencing invalid memory.
+        (unsafe { IsWindow(hwnd) } != 0).then_some(hwnd)
     } else {
         None
     }

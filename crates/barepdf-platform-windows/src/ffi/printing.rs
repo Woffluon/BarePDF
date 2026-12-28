@@ -250,6 +250,7 @@ fn dialog_printer_from_dialog(dialog: &PRINTDLGW) -> DialogPrinter {
 struct LockedDevMode {
     handle: HGLOBAL,
     ptr: *mut DEVMODEW,
+    byte_len: usize,
 }
 
 impl LockedDevMode {
@@ -257,17 +258,16 @@ impl LockedDevMode {
         if dev_mode.is_null() {
             return None;
         }
-        // SAFETY: `GlobalSize` accepts a valid `HGLOBAL` and returns 0 on failure.
-        let byte_len = unsafe { GlobalSize(dev_mode) };
-        if byte_len < std::mem::size_of::<DEVMODEW>() {
-            return None;
-        }
-        // SAFETY: `dev_mode` is non-null and its allocation covers at least `DEVMODEW`.
+        // SAFETY: `dev_mode` is a non-null `HGLOBAL`; `GlobalLock` returns null if the handle
+        // is invalid or discarded.
         let ptr = unsafe { GlobalLock(dev_mode) }.cast::<DEVMODEW>();
         if ptr.is_null() {
             return None;
         }
-        if !ptr.is_aligned() {
+        // SAFETY: `dev_mode` is currently locked; `GlobalSize` verifies the live allocation
+        // covers at least `DEVMODEW` before any dereference occurs.
+        let byte_len = unsafe { GlobalSize(dev_mode) };
+        if byte_len < std::mem::size_of::<DEVMODEW>() || !ptr.is_aligned() {
             // SAFETY: `GlobalLock` succeeded above; unlock before returning `None`.
             let _ = unsafe { GlobalUnlock(dev_mode) };
             return None;
@@ -275,6 +275,7 @@ impl LockedDevMode {
         Some(Self {
             handle: dev_mode,
             ptr,
+            byte_len,
         })
     }
 }
@@ -286,8 +287,10 @@ impl Drop for LockedDevMode {
     }
 }
 
-fn devmode_covers_field(dm_size: u16, field_end_offset: usize) -> bool {
-    usize::from(dm_size) >= field_end_offset
+fn devmode_covers_field(dm_size: u16, buffer_bytes: usize, field_end_offset: usize) -> bool {
+    let dm_size = usize::from(dm_size);
+    let max_dm_size = std::mem::size_of::<DEVMODEW>().min(buffer_bytes);
+    dm_size >= field_end_offset && dm_size <= max_dm_size
 }
 
 fn devmode_dm_fields_end() -> usize {
@@ -308,12 +311,17 @@ fn devmode_duplex_end() -> usize {
     std::mem::offset_of!(DEVMODEW, dmDuplex) + std::mem::size_of::<i16>()
 }
 
-/// Writes `dmOrientation` only when `dmSize` covers both `dmFields` and `dmOrientation`.
+/// Writes `dmOrientation` only when `dmSize` covers both `dmFields` and `dmOrientation` and
+/// does not exceed `size_of::<DEVMODEW>()` or `buffer_bytes`.
 ///
 /// # Safety
 /// `devmode` must be non-null, aligned, and valid for reads of `offset_of!(DEVMODEW, dmSize) + 2`
-/// bytes and writes up to `dmSize` bytes (capped by `size_of::<DEVMODEW>()`).
-unsafe fn write_devmode_orientation(devmode: *mut DEVMODEW, orientation: PrintOrientation) -> bool {
+/// bytes and writes up to `dmSize` bytes (capped by `size_of::<DEVMODEW>().min(buffer_bytes)`).
+unsafe fn write_devmode_orientation(
+    devmode: *mut DEVMODEW,
+    buffer_bytes: usize,
+    orientation: PrintOrientation,
+) -> bool {
     let orientation = match orientation {
         PrintOrientation::Portrait => match i16::try_from(DMORIENT_PORTRAIT) {
             Ok(v) => v,
@@ -327,12 +335,12 @@ unsafe fn write_devmode_orientation(devmode: *mut DEVMODEW, orientation: PrintOr
     };
     // SAFETY: Caller guarantees `devmode` is non-null, aligned, and readable through `dmSize`.
     let dm_size = unsafe { (*devmode).dmSize };
-    if !devmode_covers_field(dm_size, devmode_dm_fields_end())
-        || !devmode_covers_field(dm_size, devmode_orientation_end())
+    if !devmode_covers_field(dm_size, buffer_bytes, devmode_dm_fields_end())
+        || !devmode_covers_field(dm_size, buffer_bytes, devmode_orientation_end())
     {
         return false;
     }
-    // SAFETY: `dm_size` covers both `dmFields` and `dmOrientation`.
+    // SAFETY: `dm_size` covers both `dmFields` and `dmOrientation` within `buffer_bytes`.
     unsafe {
         (*devmode).dmFields |= DM_ORIENTATION;
         (*devmode).Anonymous1.Anonymous1.dmOrientation = orientation;
@@ -340,20 +348,21 @@ unsafe fn write_devmode_orientation(devmode: *mut DEVMODEW, orientation: PrintOr
     true
 }
 
-/// Writes `dmCopies` only when `dmSize` covers both `dmFields` and `dmCopies`.
+/// Writes `dmCopies` only when `dmSize` covers both `dmFields` and `dmCopies` and
+/// does not exceed `size_of::<DEVMODEW>()` or `buffer_bytes`.
 ///
 /// # Safety
 /// `devmode` must be non-null, aligned, and valid for reads of `offset_of!(DEVMODEW, dmSize) + 2`
-/// bytes and writes up to `dmSize` bytes (capped by `size_of::<DEVMODEW>()`).
-unsafe fn write_devmode_copies(devmode: *mut DEVMODEW, copies: i16) -> bool {
+/// bytes and writes up to `dmSize` bytes (capped by `size_of::<DEVMODEW>().min(buffer_bytes)`).
+unsafe fn write_devmode_copies(devmode: *mut DEVMODEW, buffer_bytes: usize, copies: i16) -> bool {
     // SAFETY: Caller guarantees `devmode` is non-null, aligned, and readable through `dmSize`.
     let dm_size = unsafe { (*devmode).dmSize };
-    if !devmode_covers_field(dm_size, devmode_dm_fields_end())
-        || !devmode_covers_field(dm_size, devmode_copies_end())
+    if !devmode_covers_field(dm_size, buffer_bytes, devmode_dm_fields_end())
+        || !devmode_covers_field(dm_size, buffer_bytes, devmode_copies_end())
     {
         return false;
     }
-    // SAFETY: `dm_size` covers both `dmFields` and `dmCopies`.
+    // SAFETY: `dm_size` covers both `dmFields` and `dmCopies` within `buffer_bytes`.
     unsafe {
         (*devmode).dmFields |= DM_COPIES;
         (*devmode).Anonymous1.Anonymous1.dmCopies = copies;
@@ -361,12 +370,17 @@ unsafe fn write_devmode_copies(devmode: *mut DEVMODEW, copies: i16) -> bool {
     true
 }
 
-/// Writes `dmDuplex` only when `dmSize` covers both `dmFields` and `dmDuplex`.
+/// Writes `dmDuplex` only when `dmSize` covers both `dmFields` and `dmDuplex` and
+/// does not exceed `size_of::<DEVMODEW>()` or `buffer_bytes`.
 ///
 /// # Safety
 /// `devmode` must be non-null, aligned, and valid for reads of `offset_of!(DEVMODEW, dmSize) + 2`
-/// bytes and writes up to `dmSize` bytes (capped by `size_of::<DEVMODEW>()`).
-unsafe fn write_devmode_duplex(devmode: *mut DEVMODEW, duplex: PrintDuplex) -> bool {
+/// bytes and writes up to `dmSize` bytes (capped by `size_of::<DEVMODEW>().min(buffer_bytes)`).
+unsafe fn write_devmode_duplex(
+    devmode: *mut DEVMODEW,
+    buffer_bytes: usize,
+    duplex: PrintDuplex,
+) -> bool {
     let duplex_val = match duplex {
         PrintDuplex::OneSided => DMDUP_SIMPLEX,
         PrintDuplex::TwoSidedLongEdge => DMDUP_VERTICAL,
@@ -374,12 +388,12 @@ unsafe fn write_devmode_duplex(devmode: *mut DEVMODEW, duplex: PrintDuplex) -> b
     };
     // SAFETY: Caller guarantees `devmode` is non-null, aligned, and readable through `dmSize`.
     let dm_size = unsafe { (*devmode).dmSize };
-    if !devmode_covers_field(dm_size, devmode_dm_fields_end())
-        || !devmode_covers_field(dm_size, devmode_duplex_end())
+    if !devmode_covers_field(dm_size, buffer_bytes, devmode_dm_fields_end())
+        || !devmode_covers_field(dm_size, buffer_bytes, devmode_duplex_end())
     {
         return false;
     }
-    // SAFETY: `dm_size` covers both `dmFields` and `dmDuplex`.
+    // SAFETY: `dm_size` covers both `dmFields` and `dmDuplex` within `buffer_bytes`.
     unsafe {
         (*devmode).dmFields |= DM_DUPLEX;
         (*devmode).dmDuplex = duplex_val;
@@ -392,7 +406,7 @@ fn apply_orientation(dev_mode: HGLOBAL, orientation: PrintOrientation) {
         return;
     };
     // SAFETY: `LockedDevMode::lock` verified non-null, alignment, and `GlobalSize >= size_of::<DEVMODEW>()`.
-    let _ = unsafe { write_devmode_orientation(locked.ptr, orientation) };
+    let _ = unsafe { write_devmode_orientation(locked.ptr, locked.byte_len, orientation) };
 }
 
 fn apply_duplex(dev_mode: HGLOBAL, duplex: PrintDuplex) {
@@ -400,7 +414,7 @@ fn apply_duplex(dev_mode: HGLOBAL, duplex: PrintDuplex) {
         return;
     };
     // SAFETY: `LockedDevMode::lock` verified non-null, alignment, and `GlobalSize >= size_of::<DEVMODEW>()`.
-    let _ = unsafe { write_devmode_duplex(locked.ptr, duplex) };
+    let _ = unsafe { write_devmode_duplex(locked.ptr, locked.byte_len, duplex) };
 }
 
 #[inline]
@@ -460,17 +474,15 @@ fn prepare_direct_devmode(
     }
 
     let devmode = in_buf.as_mut_ptr().cast::<DEVMODEW>();
-    // SAFETY: `in_buf` is 8-byte aligned (`DEVMODEW` alignment <= 8) and at least `size_of::<DEVMODEW>()`
-    // bytes; each helper additionally checks `dmSize` before writing.
+    // SAFETY: `in_buf` is 8-byte aligned (`DEVMODEW` alignment <= 8) and at least `devmode_bytes`
+    // (`>= size_of::<DEVMODEW>()`); each helper additionally checks `dmSize` bounds.
     unsafe {
-        let _ = write_devmode_copies(devmode, copies_i16);
-        let _ = write_devmode_orientation(devmode, orientation);
-        let _ = write_devmode_duplex(devmode, duplex);
+        let _ = write_devmode_copies(devmode, devmode_bytes, copies_i16);
+        let _ = write_devmode_orientation(devmode, devmode_bytes, orientation);
+        let _ = write_devmode_duplex(devmode, devmode_bytes, duplex);
     }
 
-    let Some(mut out_buf) = alloc_devmode_buffer(u64_len) else {
-        return Some(in_buf);
-    };
+    let mut out_buf = alloc_devmode_buffer(u64_len)?;
     // SAFETY: `wide_name` is a live mutable NUL-terminated UTF-16 buffer; `in_buf` and `out_buf`
     // are distinct non-overlapping 8-byte aligned buffers.
     let merge_res = unsafe {
@@ -488,9 +500,9 @@ fn prepare_direct_devmode(
     } else {
         tracing::warn!(
             merge_res,
-            "DocumentPropertiesW merge failed; falling back to unmerged DEVMODEW buffer"
+            "DocumentPropertiesW merge failed; discarding unmerged DEVMODEW buffer"
         );
-        Some(in_buf)
+        None
     }
 }
 
@@ -920,6 +932,7 @@ mod tests {
         use barepdf_platform::printing::PrintDuplex;
         use windows_sys::Win32::Graphics::Gdi::DEVMODEW;
 
+        let devmode_size = std::mem::size_of::<DEVMODEW>();
         // SAFETY: `DEVMODEW` is a plain C aggregate where zeroing is valid.
         let mut dm: DEVMODEW = unsafe { std::mem::zeroed() };
         dm.dmSize = 70; // Shorter than dmFields / dmOrientation / dmCopies / dmDuplex.
@@ -927,11 +940,44 @@ mod tests {
         unsafe {
             assert!(!write_devmode_orientation(
                 &raw mut dm,
+                devmode_size,
                 PrintOrientation::Landscape
             ));
-            assert!(!write_devmode_copies(&raw mut dm, 3));
+            assert!(!write_devmode_copies(&raw mut dm, devmode_size, 3));
             assert!(!write_devmode_duplex(
                 &raw mut dm,
+                devmode_size,
+                PrintDuplex::TwoSidedLongEdge
+            ));
+        }
+        assert_eq!(dm.dmFields, 0);
+
+        // Oversized `dmSize` (> size_of::<DEVMODEW>() or > buffer_bytes) must also be rejected.
+        // SAFETY: `dm` is a full aligned `DEVMODEW`; oversized `dmSize` must prevent writes.
+        unsafe {
+            dm.dmSize = u16::try_from(devmode_size + 1).expect("DEVMODEW + 1 fits in u16");
+            assert!(!write_devmode_orientation(
+                &raw mut dm,
+                devmode_size + 64,
+                PrintOrientation::Landscape
+            ));
+            assert!(!write_devmode_copies(&raw mut dm, devmode_size + 64, 3));
+            assert!(!write_devmode_duplex(
+                &raw mut dm,
+                devmode_size + 64,
+                PrintDuplex::TwoSidedLongEdge
+            ));
+
+            dm.dmSize = u16::try_from(devmode_size).expect("DEVMODEW dmSize");
+            assert!(!write_devmode_orientation(
+                &raw mut dm,
+                devmode_size - 1,
+                PrintOrientation::Landscape
+            ));
+            assert!(!write_devmode_copies(&raw mut dm, devmode_size - 1, 3));
+            assert!(!write_devmode_duplex(
+                &raw mut dm,
+                devmode_size - 1,
                 PrintDuplex::TwoSidedLongEdge
             ));
         }
@@ -960,11 +1006,13 @@ mod tests {
             dm.dmSize = u16::try_from(std::mem::size_of::<DEVMODEW>()).expect("DEVMODEW dmSize");
             assert!(write_devmode_orientation(
                 &raw mut dm,
+                devmode_size,
                 PrintOrientation::Landscape
             ));
-            assert!(write_devmode_copies(&raw mut dm, 3));
+            assert!(write_devmode_copies(&raw mut dm, devmode_size, 3));
             assert!(write_devmode_duplex(
                 &raw mut dm,
+                devmode_size,
                 PrintDuplex::TwoSidedLongEdge
             ));
         }

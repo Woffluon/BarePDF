@@ -58,6 +58,8 @@ impl WindowsClipboard {
         operation: &'static str,
         f: impl FnOnce(&mut Clipboard) -> Result<T, arboard::Error>,
     ) -> Result<T, PlatformError> {
+        // Fail-closed on mutex poison: a panic while holding the clipboard lock can leave
+        // Win32 clipboard ownership or `Option<Clipboard>` state inconsistent.
         let mut lock = self.inner.lock().map_err(|_| PlatformError::Unavailable {
             operation: "Clipboard",
         })?;

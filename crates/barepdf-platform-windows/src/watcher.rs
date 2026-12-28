@@ -23,6 +23,8 @@ use windows_sys::Win32::System::Threading::{
 };
 
 const WAIT_OBJECT_0: u32 = 0;
+const WATCHER_EVENT_QUEUE_CAPACITY: usize = 8;
+const WATCHER_STOP_TIMEOUT: Duration = Duration::from_secs(2);
 
 struct OwnedEventHandle(HANDLE);
 
@@ -160,6 +162,7 @@ pub struct WindowsDocumentFileWatcher {
     debounce: Duration,
     shutdown: Arc<AtomicBool>,
     stop_event: Mutex<Option<Arc<OwnedEventHandle>>>,
+    done_receiver: Mutex<Option<Receiver<()>>>,
     thread_handle: Mutex<Option<JoinHandle<()>>>,
     notify_callback: Arc<dyn Fn(FileChangeEvent) + Send + Sync + 'static>,
 }
@@ -187,9 +190,9 @@ impl WindowsDocumentFileWatcher {
         path: impl AsRef<Path>,
         debounce: Duration,
     ) -> Result<(Self, Receiver<FileChangeEvent>), PlatformError> {
-        let (tx, rx) = mpsc::channel();
+        let (tx, rx) = mpsc::sync_channel(WATCHER_EVENT_QUEUE_CAPACITY);
         let callback = Arc::new(move |event| {
-            let _ = tx.send(event);
+            dispatch_watcher_event(&tx, event);
         });
         let watcher = Self::with_callback_internal(path.as_ref(), debounce, callback)?;
         Ok((watcher, rx))
@@ -222,6 +225,7 @@ impl WindowsDocumentFileWatcher {
             debounce,
             shutdown: Arc::new(AtomicBool::new(false)),
             stop_event: Mutex::new(None),
+            done_receiver: Mutex::new(None),
             thread_handle: Mutex::new(None),
             notify_callback: callback,
         };
@@ -260,6 +264,7 @@ impl WindowsDocumentFileWatcher {
         let stop_event = Arc::new(OwnedEventHandle::new_manual_reset()?);
         self.shutdown.store(false, Ordering::Release);
 
+        let (done_tx, done_rx) = mpsc::sync_channel::<()>(1);
         let debounce = self.debounce;
         let thread_target = target_path.clone();
         let thread_shutdown = Arc::clone(&self.shutdown);
@@ -267,9 +272,17 @@ impl WindowsDocumentFileWatcher {
         let thread_callback = Arc::clone(&self.notify_callback);
         let initial_snapshot = FileSnapshot::capture(&target_path);
 
+        struct DoneSignal(mpsc::SyncSender<()>);
+        impl Drop for DoneSignal {
+            fn drop(&mut self) {
+                let _ = self.0.try_send(());
+            }
+        }
+
         let handle = std::thread::Builder::new()
             .name("barepdf-file-watcher".into())
             .spawn(move || {
+                let _done = DoneSignal(done_tx);
                 run_watcher_loop(
                     &thread_target,
                     &thread_shutdown,
@@ -285,6 +298,8 @@ impl WindowsDocumentFileWatcher {
                 source,
             })?;
 
+        // Recover from mutex poison on lifecycle state so newly spawned handles and threads
+        // remain tracked and can be cleaned up deterministically during `stop()`.
         *self
             .watched_path
             .lock()
@@ -293,6 +308,10 @@ impl WindowsDocumentFileWatcher {
             .stop_event
             .lock()
             .unwrap_or_else(PoisonError::into_inner) = Some(stop_event);
+        *self
+            .done_receiver
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(done_rx);
         *self
             .thread_handle
             .lock()
@@ -314,6 +333,8 @@ impl WindowsDocumentFileWatcher {
     /// Stops watching the current file.
     pub fn stop(&self) {
         self.shutdown.store(true, Ordering::Release);
+        // Recover from mutex poison on shutdown so kernel handles and worker threads are always
+        // signaled and joined/detached rather than leaked.
         *self
             .watched_path
             .lock()
@@ -321,6 +342,11 @@ impl WindowsDocumentFileWatcher {
 
         let stop_handle = self
             .stop_event
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        let done_rx = self
+            .done_receiver
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .take();
@@ -333,10 +359,39 @@ impl WindowsDocumentFileWatcher {
         if let Some(event) = &stop_handle {
             event.signal();
         }
-        if let Some(th) = thread {
-            let _ = th.join();
-        }
+        stop_thread_bounded(done_rx, thread, WATCHER_STOP_TIMEOUT);
         drop(stop_handle);
+    }
+}
+
+fn dispatch_watcher_event(tx: &mpsc::SyncSender<FileChangeEvent>, event: FileChangeEvent) {
+    if let Err(mpsc::TrySendError::Full(_)) = tx.try_send(event) {
+        tracing::warn!("Windows file watcher notification queue full; dropping event");
+    }
+}
+
+fn stop_thread_bounded(
+    done_rx: Option<Receiver<()>>,
+    thread: Option<JoinHandle<()>>,
+    timeout: Duration,
+) {
+    let Some(th) = thread else {
+        return;
+    };
+    if let Some(rx) = done_rx {
+        match rx.recv_timeout(timeout) {
+            Ok(()) | Err(mpsc::RecvTimeoutError::Disconnected) => {
+                let _ = th.join();
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                tracing::warn!(
+                    timeout_ms = timeout.as_millis(),
+                    "Timed out waiting for Windows file watcher thread to stop; detaching"
+                );
+            }
+        }
+    } else {
+        let _ = th.join();
     }
 }
 
@@ -468,6 +523,7 @@ impl Drop for WindowsDocumentFileWatcher {
 
 impl DocumentFileWatcherTrait for WindowsDocumentFileWatcher {
     fn watched_path(&self) -> Option<PathBuf> {
+        // Fail-closed on read if mutex was poisoned: avoid exposing a potentially stale path.
         self.watched_path
             .lock()
             .ok()
@@ -736,5 +792,64 @@ mod tests {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .is_none());
+    }
+
+    #[test]
+    fn stop_thread_bounded_returns_after_timeout_when_worker_blocks() {
+        let (done_tx, done_rx) = mpsc::sync_channel::<()>(1);
+        let (release_tx, release_rx) = mpsc::sync_channel::<()>(1);
+
+        let handle = std::thread::spawn(move || {
+            let _ = release_rx.recv();
+            let _ = done_tx.try_send(());
+        });
+
+        let started = Instant::now();
+        stop_thread_bounded(Some(done_rx), Some(handle), Duration::from_millis(40));
+        assert!(
+            started.elapsed() < Duration::from_millis(500),
+            "stop_thread_bounded must not block indefinitely on a hung thread"
+        );
+
+        let _ = release_tx.send(());
+    }
+
+    #[test]
+    fn stop_thread_bounded_joins_when_done_signal_arrives() {
+        let (done_tx, done_rx) = mpsc::sync_channel::<()>(1);
+        let completed = Arc::new(AtomicBool::new(false));
+        let completed_clone = Arc::clone(&completed);
+
+        let handle = std::thread::spawn(move || {
+            completed_clone.store(true, Ordering::Release);
+            let _ = done_tx.try_send(());
+        });
+
+        stop_thread_bounded(Some(done_rx), Some(handle), Duration::from_secs(2));
+        assert!(completed.load(Ordering::Acquire));
+    }
+
+    #[test]
+    fn dispatch_watcher_event_drops_excess_events_when_bounded_queue_is_full() {
+        let (tx, rx) = mpsc::sync_channel(WATCHER_EVENT_QUEUE_CAPACITY);
+        for i in 0..=WATCHER_EVENT_QUEUE_CAPACITY {
+            dispatch_watcher_event(
+                &tx,
+                FileChangeEvent::Modified(PathBuf::from(format!("doc_{i}.pdf"))),
+            );
+        }
+
+        for i in 0..WATCHER_EVENT_QUEUE_CAPACITY {
+            let received = rx.try_recv().expect("queued event should be present");
+            assert_eq!(
+                received.path(),
+                Path::new(&format!("doc_{i}.pdf")),
+                "first {WATCHER_EVENT_QUEUE_CAPACITY} events must be retained in FIFO order"
+            );
+        }
+        assert!(
+            rx.try_recv().is_err(),
+            "overflowing event beyond bounded capacity must be dropped without blocking"
+        );
     }
 }

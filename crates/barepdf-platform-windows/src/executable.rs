@@ -11,7 +11,15 @@ pub fn is_installed_build() -> bool {
     std::env::current_exe()
         .ok()
         .and_then(|path| path.parent().map(|parent| parent.join("unins000.exe")))
-        .is_some_and(|path| path.is_file())
+        .is_some_and(|path| is_regular_non_reparse_file(&path))
+}
+
+fn is_regular_non_reparse_file(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_ok_and(|metadata| {
+        metadata.is_file()
+            && !metadata.file_type().is_symlink()
+            && (metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) == 0
+    })
 }
 
 /// Reads the fixed four-part version embedded in a Windows executable.
@@ -75,7 +83,7 @@ pub fn launch_installer(path: &Path) -> Result<(), PlatformError> {
 
 #[cfg(test)]
 mod tests {
-    use super::{fixed_file_version, lock_executable_for_launch};
+    use super::{fixed_file_version, is_regular_non_reparse_file, lock_executable_for_launch};
     use std::fs::{self, OpenOptions};
     use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -121,5 +129,27 @@ mod tests {
         );
         drop(writer);
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn regular_non_reparse_file_accepts_regular_file_and_rejects_dir_missing_and_symlink() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        assert!(!is_regular_non_reparse_file(dir.path()));
+        assert!(!is_regular_non_reparse_file(
+            &dir.path().join("missing.exe")
+        ));
+
+        let file_path = dir.path().join("unins000.exe");
+        fs::write(&file_path, b"stub").expect("write regular file");
+        assert!(is_regular_non_reparse_file(&file_path));
+
+        let link_path = dir.path().join("link_unins000.exe");
+        match std::os::windows::fs::symlink_file(&file_path, &link_path) {
+            Ok(()) => assert!(!is_regular_non_reparse_file(&link_path)),
+            Err(err) if err.raw_os_error() == Some(1314) => {
+                // ERROR_PRIVILEGE_NOT_HELD: creating symlinks requires Developer Mode or admin.
+            }
+            Err(err) => panic!("unexpected symlink error: {err}"),
+        }
     }
 }

@@ -322,7 +322,7 @@ fn write_jpeg_rows(
 
 fn wic_error(operation: &'static str, error: &windows::core::Error) -> ImageEncodeError {
     tracing::warn!(operation, hresult = ?error.code(), "WIC imaging operation failed");
-    ImageEncodeError::new(format!("{operation}: {error}"))
+    ImageEncodeError::with_source(format!("{operation}: {error}"), error.clone())
 }
 
 struct OutputReservation {
@@ -384,10 +384,11 @@ impl ComApartment {
             })
         } else {
             tracing::warn!(hresult = ?result, "Failed to initialize COM apartment for WIC");
-            Err(ImageEncodeError::new(format!(
-                "could not initialize COM for WIC: {}",
-                windows::core::Error::from_hresult(result)
-            )))
+            let error = windows::core::Error::from_hresult(result);
+            Err(ImageEncodeError::with_source(
+                format!("could not initialize COM for WIC: {error}"),
+                error,
+            ))
         }
     }
 }
@@ -449,10 +450,12 @@ pub fn decode_image_rgba(path: &Path) -> Result<RawBitmap, ImageEncodeError> {
         .read(true)
         .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT.0)
         .open(path)
-        .map_err(|error| ImageEncodeError::new(format!("could not open image file: {error}")))?;
-    let metadata = file
-        .metadata()
-        .map_err(|error| ImageEncodeError::new(format!("could not inspect image file: {error}")))?;
+        .map_err(|error| {
+            ImageEncodeError::with_source(format!("could not open image file: {error}"), error)
+        })?;
+    let metadata = file.metadata().map_err(|error| {
+        ImageEncodeError::with_source(format!("could not inspect image file: {error}"), error)
+    })?;
     if !metadata.is_file()
         || (metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT.0) != 0
         || metadata.len() > MAX_DECODE_IMAGE_FILE_BYTES
@@ -542,7 +545,8 @@ pub fn decode_image_rgba(path: &Path) -> Result<RawBitmap, ImageEncodeError> {
     }
     .map_err(|error| wic_error("could not copy decoded RGBA pixels", &error))?;
 
-    RawBitmap::new(width, height, rgba_pixels).map_err(|e| ImageEncodeError::new(e.to_string()))
+    RawBitmap::new(width, height, rgba_pixels)
+        .map_err(|error| ImageEncodeError::with_source(error.to_string(), error))
 }
 
 #[cfg(test)]
@@ -639,5 +643,23 @@ mod tests {
             }
             Err(err) => panic!("unexpected symlink error: {err}"),
         }
+    }
+
+    #[test]
+    fn image_encode_error_preserves_source_chain_for_io_and_wic_errors() {
+        use std::error::Error;
+
+        let dir = tempdir().unwrap();
+        let missing = dir.path().join("missing.png");
+        let io_err = decode_image_rgba(&missing).unwrap_err();
+        assert!(io_err.to_string().contains("could not open image file"));
+        let source = io_err.source().expect("io source error must be preserved");
+        assert!(source.downcast_ref::<std::io::Error>().is_some());
+
+        let com_err = windows::core::Error::from_hresult(windows::core::HRESULT(-2147467259));
+        let wic = wic_error("could not decode test image", &com_err);
+        assert!(wic.to_string().contains("could not decode test image"));
+        let wic_source = wic.source().expect("WIC source error must be preserved");
+        assert!(wic_source.downcast_ref::<windows::core::Error>().is_some());
     }
 }

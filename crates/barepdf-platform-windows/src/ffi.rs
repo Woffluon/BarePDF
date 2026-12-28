@@ -10,7 +10,7 @@ use std::ffi::OsStr;
 use std::os::windows::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, SyncSender};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Mutex, MutexGuard, OnceLock};
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows_sys::Win32::Storage::FileSystem::{
     GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW, VS_FIXEDFILEINFO,
@@ -35,6 +35,29 @@ struct DropTarget {
 }
 
 static DROP_TARGETS: OnceLock<Mutex<HashMap<usize, DropTarget>>> = OnceLock::new();
+
+fn lock_targets_mutex(
+    targets: &Mutex<HashMap<usize, DropTarget>>,
+) -> (MutexGuard<'_, HashMap<usize, DropTarget>>, bool) {
+    match targets.lock() {
+        Ok(guard) => (guard, false),
+        Err(poisoned) => {
+            tracing::warn!("DROP_TARGETS mutex was poisoned; recovering registry");
+            (poisoned.into_inner(), true)
+        }
+    }
+}
+
+fn lock_drop_targets() -> MutexGuard<'static, HashMap<usize, DropTarget>> {
+    let targets = DROP_TARGETS.get_or_init(Default::default);
+    lock_targets_mutex(targets).0
+}
+
+fn lock_existing_drop_targets() -> Option<MutexGuard<'static, HashMap<usize, DropTarget>>> {
+    DROP_TARGETS
+        .get()
+        .map(|targets| lock_targets_mutex(targets).0)
+}
 
 const MAX_DROP_FILES: u32 = 64;
 const MAX_DROP_PATH_UNITS: usize = 32_768;
@@ -71,10 +94,9 @@ struct ReentrancyGuard(usize);
 
 impl Drop for ReentrancyGuard {
     fn drop(&mut self) {
-        if let Ok(mut targets) = DROP_TARGETS.get_or_init(Default::default).lock() {
-            if let Some(target) = targets.get_mut(&self.0) {
-                target.processing = false;
-            }
+        let mut targets = lock_drop_targets();
+        if let Some(target) = targets.get_mut(&self.0) {
+            target.processing = false;
         }
     }
 }
@@ -87,7 +109,6 @@ enum DropError {
     Allocation,
     PathLengthMismatch { expected: usize, actual: usize },
     TargetsUnavailable,
-    TargetsPoisoned,
     TargetMissing,
     QueueFull,
     ChannelDisconnected,
@@ -206,10 +227,10 @@ pub(crate) fn open_url(url: &str) -> Result<(), PlatformError> {
             SW_SHOWNORMAL,
         )
     };
-    if (result as usize) <= 32 {
+    if result.addr() <= 32 {
         return Err(PlatformError::Windows {
             operation: "Could not open URL",
-            code: u32::try_from(result as usize).unwrap_or_default(),
+            code: u32::try_from(result.addr()).unwrap_or_default(),
         });
     }
     Ok(())
@@ -234,13 +255,32 @@ fn non_null_hwnd(hwnd: HWND) -> Option<HWND> {
     (!hwnd.is_null()).then_some(hwnd)
 }
 
+fn reconcile_previous_window_proc(
+    targets: &Mutex<HashMap<usize, DropTarget>>,
+    hwnd_key: usize,
+    previous_window_proc: isize,
+) -> bool {
+    let (mut guard, was_poisoned) = lock_targets_mutex(targets);
+    if was_poisoned {
+        guard.remove(&hwnd_key);
+        return false;
+    }
+    if let Some(target) = guard.get_mut(&hwnd_key) {
+        target.previous_window_proc = previous_window_proc;
+        true
+    } else {
+        guard.remove(&hwnd_key);
+        false
+    }
+}
+
 unsafe fn register_file_drop(hwnd: HWND) -> Option<Receiver<Vec<PathBuf>>> {
     if hwnd.is_null() {
         return None;
     }
-    let hwnd_key = hwnd as usize;
+    let hwnd_key = hwnd.addr();
     let drop_proc_addr = drop_window_proc as *const () as isize;
-    let targets = DROP_TARGETS.get_or_init(|| Mutex::new(HashMap::new()));
+    let targets = DROP_TARGETS.get_or_init(Default::default);
 
     // Double registration guard: reject if HWND is already registered.
     // Pre-insert the expected previous procedure before calling SetWindowLongPtrW, then release
@@ -248,7 +288,7 @@ unsafe fn register_file_drop(hwnd: HWND) -> Option<Receiver<Vec<PathBuf>>> {
     // the real previous procedure and do not self-deadlock.
     let (sender, receiver) = mpsc::sync_channel(8);
     let expected_previous_proc = {
-        let mut guard = targets.lock().ok()?;
+        let mut guard = lock_targets_mutex(targets).0;
         if guard.contains_key(&hwnd_key) {
             return None;
         }
@@ -278,20 +318,13 @@ unsafe fn register_file_drop(hwnd: HWND) -> Option<Receiver<Vec<PathBuf>>> {
         return None;
     }
 
-    if previous_window_proc != expected_previous_proc {
-        let Ok(mut guard) = targets.lock() else {
-            // SAFETY: Restoring the original procedure on the owner thread after registry failure.
-            unsafe { SetWindowLongPtrW(hwnd, GWLP_WNDPROC, previous_window_proc) };
-            return None;
-        };
-        if let Some(target) = guard.get_mut(&hwnd_key) {
-            target.previous_window_proc = previous_window_proc;
-        } else {
-            drop(guard);
-            // SAFETY: Registry entry disappeared unexpectedly; restore the original procedure.
-            unsafe { SetWindowLongPtrW(hwnd, GWLP_WNDPROC, previous_window_proc) };
-            return None;
-        }
+    if previous_window_proc != expected_previous_proc
+        && !reconcile_previous_window_proc(targets, hwnd_key, previous_window_proc)
+    {
+        // SAFETY: Registry reconciliation failed or lock was poisoned after subclassing;
+        // restore the original procedure on the owner thread.
+        unsafe { SetWindowLongPtrW(hwnd, GWLP_WNDPROC, previous_window_proc) };
+        return None;
     }
 
     // SAFETY: Caller guarantees the HWND remains live and this runs on its owner thread. Passing
@@ -352,12 +385,10 @@ where
     H: FnOnce(HWND, HDROP) -> Result<(), DropError>,
 {
     let drop_guard = HdropGuard::new(wparam as HDROP, finish);
-    let hwnd_key = hwnd as usize;
+    let hwnd_key = hwnd.addr();
     // Reentrancy guard: prevent concurrent or reentrant drop processing on the same HWND
     {
-        let Ok(mut targets) = DROP_TARGETS.get_or_init(Default::default).lock() else {
-            return;
-        };
+        let mut targets = lock_drop_targets();
         let Some(target) = targets.get_mut(&hwnd_key) else {
             return;
         };
@@ -421,13 +452,9 @@ fn handle_drop_message(hwnd: HWND, message: u32, drop_handle: HDROP) -> Result<(
         paths.push(PathBuf::from(String::from_utf16_lossy(&buffer)));
     }
     let sender = {
-        let targets = DROP_TARGETS
-            .get()
-            .ok_or(DropError::TargetsUnavailable)?
-            .lock()
-            .map_err(|_| DropError::TargetsPoisoned)?;
+        let targets = lock_existing_drop_targets().ok_or(DropError::TargetsUnavailable)?;
         targets
-            .get(&(hwnd as usize))
+            .get(&hwnd.addr())
             .ok_or(DropError::TargetMissing)?
             .sender
             .clone()
@@ -439,35 +466,29 @@ fn handle_drop_message(hwnd: HWND, message: u32, drop_handle: HDROP) -> Result<(
 }
 
 unsafe fn forward_window_proc(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
-    let previous_window_proc = DROP_TARGETS
-        .get()
-        .and_then(|targets| targets.lock().ok())
-        .and_then(|targets| {
-            targets
-                .get(&(hwnd as usize))
-                .map(|target| target.previous_window_proc)
-        });
+    let previous_window_proc = lock_existing_drop_targets().and_then(|targets| {
+        targets
+            .get(&hwnd.addr())
+            .map(|target| target.previous_window_proc)
+    });
     // SAFETY: Caller is the active Windows callback for this HWND on its dispatch thread. Stored
     // procedure was captured from the same HWND and remains valid while registry entry is present.
     unsafe { forward_previous_or_default(previous_window_proc, hwnd, message, wparam, lparam) }
 }
 
 fn take_previous_window_proc(hwnd: HWND) -> Option<isize> {
-    DROP_TARGETS
-        .get()
-        .and_then(|targets| targets.lock().ok())
-        .and_then(|mut targets| {
-            targets
-                .remove(&(hwnd as usize))
-                .map(|target| target.previous_window_proc)
-        })
+    lock_existing_drop_targets().and_then(|mut targets| {
+        targets
+            .remove(&hwnd.addr())
+            .map(|target| target.previous_window_proc)
+    })
 }
 
 /// Converts a stored `GWLP_WNDPROC` integer into a `WNDPROC`.
 ///
 /// # Safety
-/// If `raw != 0`, `raw` must be a valid window procedure pointer returned by `SetWindowLongPtrW`
-/// for the target window with `"system"` ABI and process lifetime.
+/// If `raw != 0`, `raw` must be a valid window procedure pointer exposed by `SetWindowLongPtrW`
+/// or `GetWindowLongPtrW` for the target window with `"system"` ABI and process lifetime.
 unsafe fn as_wndproc(raw: isize) -> WNDPROC {
     const {
         assert!(std::mem::size_of::<isize>() == std::mem::size_of::<WNDPROC>());
@@ -475,9 +496,10 @@ unsafe fn as_wndproc(raw: isize) -> WNDPROC {
     if raw == 0 {
         return None;
     }
-    let ptr = raw as *const ();
-    // SAFETY: Caller guarantees non-zero `raw` is a valid `WNDPROC` function pointer from
-    // `SetWindowLongPtrW`; size parity with `WNDPROC` is verified above and `WNDPROC` is
+    let ptr = std::ptr::with_exposed_provenance::<()>(raw as usize);
+    // SAFETY: Caller guarantees non-zero `raw` is a valid `WNDPROC` function pointer exposed by
+    // `SetWindowLongPtrW`/`GetWindowLongPtrW`; `with_exposed_provenance` reconstructs the exposed
+    // pointer provenance, size parity with `WNDPROC` is verified above, and `WNDPROC` is
     // `Option<unsafe extern "system" fn(...)>` with null-pointer representation for `None`.
     Some(unsafe {
         std::mem::transmute::<
@@ -745,5 +767,87 @@ mod tests {
     fn handle_drop_message_rejects_unexpected_message() {
         let result = super::handle_drop_message(std::ptr::null_mut(), 0, std::ptr::null_mut());
         assert_eq!(result, Err(super::DropError::UnexpectedMessage(0)));
+    }
+
+    #[test]
+    fn lock_targets_mutex_recovers_after_poison() {
+        use std::collections::HashMap;
+        use std::sync::Mutex;
+
+        let targets = Mutex::new(HashMap::new());
+        let (sender, _receiver) = mpsc::sync_channel(1);
+        targets.lock().unwrap().insert(
+            0x1111,
+            DropTarget {
+                sender,
+                previous_window_proc: 42,
+                processing: false,
+            },
+        );
+
+        std::thread::scope(|s| {
+            let _ = s
+                .spawn(|| {
+                    let _guard = targets.lock().unwrap();
+                    panic!("intentional poison");
+                })
+                .join();
+        });
+        assert!(targets.is_poisoned());
+
+        let (guard, was_poisoned) = super::lock_targets_mutex(&targets);
+        assert!(was_poisoned);
+        assert_eq!(guard.get(&0x1111).map(|t| t.previous_window_proc), Some(42));
+    }
+
+    #[test]
+    fn reconcile_previous_window_proc_clears_stale_entry_on_poison_or_missing() {
+        use std::collections::HashMap;
+        use std::sync::Mutex;
+
+        const TEST_KEY: usize = 0x2222;
+        let targets = Mutex::new(HashMap::new());
+        let (sender, _receiver) = mpsc::sync_channel(1);
+        targets.lock().unwrap().insert(
+            TEST_KEY,
+            DropTarget {
+                sender,
+                previous_window_proc: 100,
+                processing: false,
+            },
+        );
+
+        // Healthy update overwrites stored procedure.
+        assert!(super::reconcile_previous_window_proc(
+            &targets, TEST_KEY, 200
+        ));
+        assert_eq!(
+            targets
+                .lock()
+                .unwrap()
+                .get(&TEST_KEY)
+                .map(|t| t.previous_window_proc),
+            Some(200)
+        );
+
+        // Missing entry returns false.
+        assert!(!super::reconcile_previous_window_proc(
+            &targets, 0x3333, 300
+        ));
+
+        // Poisoned mutex clears stale `hwnd_key` entry and returns false.
+        std::thread::scope(|s| {
+            let _ = s
+                .spawn(|| {
+                    let _guard = targets.lock().unwrap();
+                    panic!("intentional poison");
+                })
+                .join();
+        });
+        assert!(!super::reconcile_previous_window_proc(
+            &targets, TEST_KEY, 400
+        ));
+        let (guard, _) = super::lock_targets_mutex(&targets);
+        assert!(!guard.contains_key(&TEST_KEY));
     }
 }
