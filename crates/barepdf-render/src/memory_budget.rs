@@ -7,7 +7,7 @@ pub struct SystemHardwareProfile {
 }
 
 impl SystemHardwareProfile {
-    /// Detects the hardware profile using `BAREPDF_TOTAL_RAM_MB` or `/proc/meminfo` (on Linux),
+    /// Detects the hardware profile using `BAREPDF_TOTAL_RAM_MB`,
     /// falling back to `4096` MiB when no platform RAM measurement is supplied.
     ///
     /// On Windows, `barepdf-render` intentionally avoids a `windows-sys` dependency; application
@@ -46,28 +46,7 @@ fn resolve_total_ram_mb(env_override: Option<&str>, platform_ram_mb: Option<u64>
         return mb;
     }
 
-    platform_ram_mb
-        .filter(|&mb| mb > 0)
-        .or_else(detect_system_ram_mb)
-        .unwrap_or(4096)
-}
-
-fn detect_system_ram_mb() -> Option<u64> {
-    #[cfg(target_os = "linux")]
-    {
-        if let Ok(meminfo) = std::fs::read_to_string("/proc/meminfo") {
-            for line in meminfo.lines() {
-                if let Some(rest) = line.strip_prefix("MemTotal:") {
-                    let kb_str = rest.trim().trim_end_matches("kB").trim();
-                    if let Ok(kb) = kb_str.parse::<u64>() {
-                        return Some(kb / 1024);
-                    }
-                }
-            }
-        }
-    }
-
-    None
+    platform_ram_mb.filter(|&mb| mb > 0).unwrap_or(4096)
 }
 
 #[must_use]
@@ -139,7 +118,6 @@ mod tests {
         assert_eq!(resolve_total_ram_mb(Some(" 8192 "), None), 8192);
         assert_eq!(resolve_total_ram_mb(Some("invalid"), Some(16384)), 16384);
         assert_eq!(resolve_total_ram_mb(Some("0"), Some(16384)), 16384);
-        #[cfg(not(target_os = "linux"))]
         assert_eq!(resolve_total_ram_mb(None, None), 4096);
     }
 

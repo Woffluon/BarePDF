@@ -9,13 +9,5 @@ rustflags = [
     "--remap-path-scope=object,debuginfo,macro",
 ]
 
-# Target-specific rustflags override [build].rustflags in Cargo, so remap flags are repeated here.
-[target.x86_64-unknown-linux-gnu]
-rustflags = [
-    "-C", "link-arg=-fuse-ld=lld",
-    "--remap-path-prefix=.=/barepdf",
-    "--remap-path-scope=object,debuginfo,macro",
-]
-
 [env]
 RUST_TEST_THREADS = "4"

@@ -30,13 +30,9 @@ if ([string]::IsNullOrEmpty($PreviousEncodedRustflags)) {
 }
 
 try {
-    & $CargoPath build --release -p barepdf --locked
+    & $CargoPath build --release -p barepdf -p barepdf-thumbnail --locked
     if ($LASTEXITCODE -ne 0) {
         throw "Cargo release build failed with exit code $LASTEXITCODE"
-    }
-    & $CargoPath build --release -p barepdf-thumbnail --locked
-    if ($LASTEXITCODE -ne 0) {
-        throw "Cargo release build for barepdf-thumbnail failed with exit code $LASTEXITCODE"
     }
 } finally {
     if ($null -eq $PreviousEncodedRustflags) {
@@ -77,7 +73,7 @@ $PdfiumDll = Join-Path $RepoRoot "target\release\pdfium.dll"
 if (-not (Test-Path $PdfiumDll)) {
     throw "pdfium.dll is missing. Supply a separately verified PDFium binary at $PdfiumDll; staging never downloads unsigned native code."
 }
-$ExpectedPdfiumDllSha256 = "03cc8de22238ea9ffbbf41703f8ef8aae77faeab735583815481f5c2c70a63c7"
+$ExpectedPdfiumDllSha256 = "79d4676b656cfb1abcea88f9ade3b4b0826c5200382db5f4ec72a636c598c118"
 $ActualPdfiumDllSha256 = (Get-FileHash -LiteralPath $PdfiumDll -Algorithm SHA256).Hash.ToLowerInvariant()
 if ($ActualPdfiumDllSha256 -ne $ExpectedPdfiumDllSha256) {
     throw "pdfium.dll SHA-256 mismatch at $PdfiumDll. Expected $ExpectedPdfiumDllSha256, got $ActualPdfiumDllSha256."

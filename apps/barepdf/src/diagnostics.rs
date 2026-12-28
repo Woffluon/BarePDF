@@ -194,7 +194,6 @@ fn install_or_raise_level(min_level: LevelFilter) {
     }
 }
 
-#[cfg(any(windows, test))]
 pub(crate) fn windows_log_path(local_app_data: Option<&OsStr>) -> Option<PathBuf> {
     let base = local_app_data.filter(|value| !value.is_empty())?;
     Some(
@@ -205,52 +204,11 @@ pub(crate) fn windows_log_path(local_app_data: Option<&OsStr>) -> Option<PathBuf
     )
 }
 
-#[cfg(any(not(windows), test))]
-pub(crate) fn linux_log_path(
-    xdg_cache_home: Option<&OsStr>,
-    home: Option<&OsStr>,
-) -> Option<PathBuf> {
-    if let Some(cache_home) = xdg_cache_home.filter(|value| !value.is_empty()) {
-        return Some(
-            PathBuf::from(cache_home)
-                .join("barepdf")
-                .join("logs")
-                .join("barepdf.log"),
-        );
-    }
-    let home = home.filter(|value| !value.is_empty())?;
-    Some(
-        PathBuf::from(home)
-            .join(".cache")
-            .join("barepdf")
-            .join("logs")
-            .join("barepdf.log"),
-    )
-}
-
 pub(crate) fn default_log_path() -> Option<PathBuf> {
-    #[cfg(windows)]
-    {
-        windows_log_path(std::env::var_os("LOCALAPPDATA").as_deref())
-    }
-    #[cfg(not(windows))]
-    {
-        linux_log_path(
-            std::env::var_os("XDG_CACHE_HOME").as_deref(),
-            std::env::var_os("HOME").as_deref(),
-        )
-    }
+    windows_log_path(std::env::var_os("LOCALAPPDATA").as_deref())
 }
 
 const MAX_LOG_FILE_BYTES: u64 = 5 * 1024 * 1024;
-
-#[cfg(all(
-    target_os = "linux",
-    any(target_arch = "x86_64", target_arch = "x86", target_arch = "riscv64")
-))]
-pub(crate) const LINUX_O_NOFOLLOW: i32 = 0o400_000;
-#[cfg(all(target_os = "linux", target_arch = "aarch64"))]
-pub(crate) const LINUX_O_NOFOLLOW: i32 = 0o100_000;
 
 fn reject_symlink_or_non_regular(path: &Path) -> io::Result<Option<fs::Metadata>> {
     match fs::symlink_metadata(path) {
@@ -281,15 +239,19 @@ fn reject_symlink_or_non_regular(path: &Path) -> io::Result<Option<fs::Metadata>
 }
 
 fn rotate_log_file(log_path: &Path) {
+    // Write to stderr rather than `tracing::warn!` because `rotate_log_file` is invoked
+    // inside `TeeWriter::write` while holding `LogFileState`, where tracing would recurse.
     let rotated = log_path.with_extension("log.1");
     if let Err(err) = fs::remove_file(&rotated) {
         if err.kind() != io::ErrorKind::NotFound {
-            let _ = writeln!(io::stderr(), "log rotation remove failed: {err}");
+            let reason = redact_sensitive_info(&err.to_string());
+            let _ = writeln!(io::stderr(), "log rotation remove failed: {reason}");
         }
     }
     if let Err(err) = fs::rename(log_path, &rotated) {
         if err.kind() != io::ErrorKind::NotFound {
-            let _ = writeln!(io::stderr(), "log rotation rename failed: {err}");
+            let reason = redact_sensitive_info(&err.to_string());
+            let _ = writeln!(io::stderr(), "log rotation rename failed: {reason}");
         }
     }
 }
@@ -297,21 +259,6 @@ fn rotate_log_file(log_path: &Path) {
 fn open_log_file_only(log_path: &Path) -> io::Result<File> {
     let mut opts = OpenOptions::new();
     opts.create(true).append(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        opts.mode(0o600);
-        #[cfg(all(
-            target_os = "linux",
-            any(
-                target_arch = "x86_64",
-                target_arch = "x86",
-                target_arch = "riscv64",
-                target_arch = "aarch64"
-            )
-        ))]
-        opts.custom_flags(LINUX_O_NOFOLLOW);
-    }
     opts.open(log_path)
 }
 
@@ -629,37 +576,6 @@ mod tests {
     }
 
     #[test]
-    fn linux_log_path_prefers_xdg_cache_home_then_dot_cache() {
-        assert_eq!(linux_log_path(None, None), None);
-        assert_eq!(
-            linux_log_path(Some(OsStr::new("")), Some(OsStr::new(""))),
-            None
-        );
-        let xdg_path = linux_log_path(
-            Some(OsStr::new("/var/cache/custom")),
-            Some(OsStr::new("/home/alice")),
-        )
-        .expect("xdg log path");
-        assert_eq!(
-            xdg_path,
-            PathBuf::from("/var/cache/custom")
-                .join("barepdf")
-                .join("logs")
-                .join("barepdf.log")
-        );
-        let home_path =
-            linux_log_path(Some(OsStr::new("")), Some(OsStr::new("/home/alice"))).expect("home");
-        assert_eq!(
-            home_path,
-            PathBuf::from("/home/alice")
-                .join(".cache")
-                .join("barepdf")
-                .join("logs")
-                .join("barepdf.log")
-        );
-    }
-
-    #[test]
     fn reloadable_filter_upgrades_warn_to_info_for_update_logging() {
         let temp = tempfile::tempdir().expect("tempdir should be created");
         let log_path = temp.path().join("barepdf").join("logs").join("barepdf.log");
@@ -806,29 +722,6 @@ mod tests {
         let temp = tempfile::tempdir().expect("tempdir should be created");
         let err = open_log_file_at(temp.path()).expect_err("directory must be rejected");
         assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn open_log_file_at_rejects_symlinks_and_sets_private_mode() {
-        use std::os::unix::fs::{symlink, PermissionsExt};
-
-        let temp = tempfile::tempdir().expect("tempdir should be created");
-        let target = temp.path().join("target.log");
-        fs::write(&target, b"existing").expect("create target");
-        let link = temp.path().join("barepdf.log");
-        symlink(&target, &link).expect("create symlink");
-        let err = open_log_file_at(&link).expect_err("symlink must be rejected");
-        assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
-
-        let private_log = temp.path().join("private.log");
-        let _file = open_log_file_at(&private_log).expect("open private log");
-        let mode = fs::metadata(&private_log)
-            .expect("log metadata")
-            .permissions()
-            .mode()
-            & 0o777;
-        assert_eq!(mode, 0o600);
     }
 
     #[test]

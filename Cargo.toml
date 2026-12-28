@@ -5,7 +5,6 @@ members = [
     "crates/barepdf-render",
     "crates/barepdf-platform",
     "crates/barepdf-platform-windows",
-    "crates/barepdf-platform-linux",
     "crates/barepdf-i18n",
     "crates/barepdf-ui",
     "crates/barepdf-thumbnail",
@@ -14,7 +13,7 @@ members = [
 resolver = "2"
 
 [workspace.package]
-version = "1.33.29"
+version = "1.33.30"
 edition = "2021"
 rust-version = "1.100"
 authors = ["BarePDF Contributors"]
@@ -27,13 +26,11 @@ barepdf-pdf = { path = "crates/barepdf-pdf" }
 barepdf-render = { path = "crates/barepdf-render" }
 barepdf-platform = { path = "crates/barepdf-platform" }
 barepdf-platform-windows = { path = "crates/barepdf-platform-windows" }
-barepdf-platform-linux = { path = "crates/barepdf-platform-linux" }
 barepdf-i18n = { path = "crates/barepdf-i18n" }
 barepdf-ui = { path = "crates/barepdf-ui" }
 arboard = { version = "3.4", default-features = false }
 criterion = { version = "0.5", default-features = false }
 crossbeam-channel = "0.5"
-dhat = "0.3.3"
 ed25519-dalek = "3.0"
 i-slint-backend-winit = { version = "1.19", default-features = false }
 lru = "0.19.0"
@@ -44,6 +41,7 @@ semver = "1.0"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0.157"
 sha2 = "0.11"
+# `compat-1-18` is required by slint 1.19 (slint/lib.rs:218 compile_error! without it).
 slint = { version = "1.19", default-features = false, features = ["std", "backend-winit", "renderer-femtovg", "renderer-software", "accessibility", "compat-1-18"] }
 slint-build = "1.19"
 tempfile = "3.27"
@@ -67,8 +65,6 @@ all = { level = "warn", priority = -1 }
 
 [profile.dev]
 debug = 1
-# No-op on Windows MSVC (which uses PDB); speeds up incremental Linux/macOS dev builds.
-split-debuginfo = "unpacked"
 
 [profile.dev.build-override]
 opt-level = 2

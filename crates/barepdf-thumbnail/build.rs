@@ -1,7 +1,9 @@
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    #[cfg(target_os = "windows")]
-    {
+    println!("cargo:rerun-if-env-changed=CARGO_CFG_TARGET_OS");
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
+        println!("cargo:rerun-if-changed=build.rs");
         println!("cargo:rerun-if-env-changed=CARGO_PKG_VERSION");
+        println!("cargo:rerun-if-env-changed=CARGO_CFG_TARGET_ENV");
 
         let manifest_dir = std::path::PathBuf::from(
             std::env::var_os("CARGO_MANIFEST_DIR")

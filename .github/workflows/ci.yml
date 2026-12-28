@@ -147,20 +147,17 @@ jobs:
           tool: cargo-audit@0.22.0, cargo-deny
 
       - name: RustSec Audit
-        run: cargo audit --deny warnings
+        # RUSTSEC-2026-0724 affects zbus 5.18.0 (Unix/Linux-only via accesskit_unix -> atspi; absent on Windows).
+        run: cargo audit --deny warnings --ignore RUSTSEC-2026-0724
 
       - name: Dependency Policy Check (cargo-deny)
         run: cargo deny check advisories licenses bans sources
 
   rust-tests:
-    name: Rust Unit & Integration Tests (${{ matrix.os }})
+    name: Rust Unit & Integration Tests
     needs: changes
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || needs.changes.outputs.rust == 'true'
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [windows-latest, ubuntu-22.04]
-    runs-on: ${{ matrix.os }}
+    runs-on: windows-latest
     timeout-minutes: 25
     steps:
       - name: Checkout repository
@@ -178,48 +175,20 @@ jobs:
       - name: Cargo Cache
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
 
-      - name: Install Linux System Dependencies
-        if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y libfontconfig1-dev libxkbcommon-dev libxkbcommon-x11-dev libgl1-mesa-dev libgbm-dev xvfb lld
-
       - name: Install cargo-nextest
         uses: taiki-e/install-action@6b1983e84476c97f6b18dcdbcd440e2c7b9cb579 # v2.91.0
         with:
           tool: cargo-nextest
 
       - name: Fetch verified PDFium runtime (Windows)
-        if: runner.os == 'Windows'
         shell: powershell
         run: |
           powershell -File packaging/windows/scripts/fetch-pdfium.ps1 -Destination target/debug/pdfium.dll
           New-Item -ItemType Directory -Path target/debug/deps -Force | Out-Null
           Copy-Item target/debug/pdfium.dll -Destination target/debug/deps/pdfium.dll -Force
 
-      - name: Download Pinned Pdfium Linux Binary
-        if: runner.os == 'Linux'
-        run: |
-          mkdir -p target/debug/deps
-          curl -fsSL -o target/debug/pdfium-linux-x64.tgz https://github.com/bblanchon/pdfium-binaries/releases/download/chromium/7988/pdfium-linux-x64.tgz
-          tar -xzf target/debug/pdfium-linux-x64.tgz -C target/debug lib/libpdfium.so
-          mv target/debug/lib/libpdfium.so target/debug/libpdfium.so
-          cp target/debug/libpdfium.so target/debug/deps/libpdfium.so
-          rm -rf target/debug/lib target/debug/pdfium-linux-x64.tgz
-
       - name: Unit & Integration Tests (Windows)
-        if: runner.os == 'Windows'
         run: cargo nextest run --workspace --all-features --locked --test-threads 4
-
-      - name: Clippy Check (Linux)
-        if: runner.os == 'Linux'
-        run: |
-          cargo clippy --workspace --exclude barepdf-thumbnail --exclude barepdf-platform-windows --lib --bins --all-features --locked -- -D warnings -D clippy::unwrap_used -D clippy::expect_used -D clippy::panic -D clippy::unreachable
-          cargo clippy --workspace --exclude barepdf-thumbnail --exclude barepdf-platform-windows --tests --all-features --locked -- -D warnings
-
-      - name: Unit & Integration Tests (Linux)
-        if: runner.os == 'Linux'
-        run: xvfb-run -a cargo nextest run --workspace --exclude barepdf-thumbnail --all-features --locked --test-threads 4
 
   windows-build-and-package:
     name: Windows Package & Installer Test
@@ -307,102 +276,3 @@ jobs:
         with:
           name: BarePDF-Windows-CI-Build
           path: target/release/artifacts/*
-
-  linux-build-and-package:
-    name: Linux Package (.deb & AppImage) Test
-    needs: changes
-    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || needs.changes.outputs.rust == 'true'
-    runs-on: ubuntu-22.04
-    timeout-minutes: 25
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
-        with:
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
-          fetch-depth: 0
-
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
-        with:
-          toolchain: 1.100.1
-          components: clippy
-
-      - name: Cargo Cache
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-
-      - name: Install System Dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y libfontconfig1-dev libxkbcommon-dev libgl1-mesa-dev libgbm-dev libfuse2 file jq lld
-
-      - name: Install cargo-deb
-        uses: taiki-e/install-action@6b1983e84476c97f6b18dcdbcd440e2c7b9cb579 # v2.91.0
-        with:
-          tool: cargo-deb
-
-      - name: Download Pinned Pdfium Linux Binary
-        run: |
-          mkdir -p target/release
-          curl -fsSL -o target/release/pdfium-linux-x64.tgz https://github.com/bblanchon/pdfium-binaries/releases/download/chromium/7988/pdfium-linux-x64.tgz
-          tar -xzf target/release/pdfium-linux-x64.tgz -C target/release lib/libpdfium.so
-          mv target/release/lib/libpdfium.so target/release/
-          rm -rf target/release/lib target/release/pdfium-linux-x64.tgz
-
-      - name: Build BarePDF Release
-        run: cargo build --release --locked --package barepdf
-
-      - name: Build Debian/Pardus Package (.deb)
-        run: |
-          cargo deb --package barepdf --no-build
-          VERSION=$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[] | select(.name=="barepdf") | .version')
-          mv target/debian/*.deb "target/debian/barepdf_${VERSION}_amd64.deb"
-
-      - name: Generate AppImage
-        run: |
-          VERSION=$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[] | select(.name=="barepdf") | .version')
-          curl -fsSL -o appimagetool https://github.com/AppImage/AppImageKit/releases/download/continuous/appimagetool-x86_64.AppImage
-          chmod +x appimagetool
-          mkdir -p AppDir/usr/bin AppDir/usr/lib AppDir/usr/share/applications AppDir/usr/share/icons/hicolor/scalable/apps
-          cp target/release/barepdf AppDir/usr/bin/
-          cp target/release/libpdfium.so AppDir/usr/lib/
-          cp packaging/linux/barepdf.desktop AppDir/
-          cp packaging/linux/icons/barepdf.svg AppDir/usr/share/icons/hicolor/scalable/apps/
-          cp packaging/linux/icons/barepdf.svg AppDir/barepdf.svg
-          echo '#!/bin/sh' > AppDir/AppRun
-          echo 'HERE="$(dirname "$(readlink -f "${0}")")"' >> AppDir/AppRun
-          echo 'export LD_LIBRARY_PATH="${HERE}/usr/lib:${LD_LIBRARY_PATH}"' >> AppDir/AppRun
-          echo 'exec "${HERE}/usr/bin/barepdf" "$@"' >> AppDir/AppRun
-          chmod +x AppDir/AppRun
-          ARCH=x86_64 ./appimagetool --appimage-extract-and-run AppDir "BarePDF-${VERSION}-x86_64.AppImage"
-
-      - name: Smoke Test Debian Package (.deb)
-        run: |
-          VERSION=$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[] | select(.name=="barepdf") | .version')
-          DEB_PATH="target/debian/barepdf_${VERSION}_amd64.deb"
-          DEB_TMP=$(mktemp -d)
-          dpkg-deb -x "$DEB_PATH" "$DEB_TMP"
-          test -x "$DEB_TMP/usr/bin/barepdf"
-          test -f "$DEB_TMP/usr/lib/barepdf/libpdfium.so"
-          rm -rf "$DEB_TMP"
-          sudo apt-get install -y "./${DEB_PATH}"
-          test -f /usr/lib/barepdf/libpdfium.so
-          /usr/bin/barepdf --smoke-test
-          sudo dpkg -r barepdf
-          test ! -e /usr/lib/barepdf/libpdfium.so
-
-      - name: Smoke Test AppImage
-        run: |
-          VERSION=$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[] | select(.name=="barepdf") | .version')
-          "./BarePDF-${VERSION}-x86_64.AppImage" --appimage-extract-and-run --smoke-test
-
-      - name: Stage Linux Build Artifacts
-        run: |
-          mkdir -p target/linux-artifacts
-          cp target/debian/*.deb target/linux-artifacts/
-          cp ./*.AppImage target/linux-artifacts/
-
-      - name: Upload Linux Build Artifacts
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: BarePDF-Linux-CI-Build
-          path: target/linux-artifacts/*
