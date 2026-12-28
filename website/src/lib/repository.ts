@@ -37,7 +37,7 @@ export const repository = {
   defaultBranch: 'main',
   license: 'MIT',
   version: productVersion,
-  description: 'Offline, memory-bounded PDF reader and editor for Windows 10/11 and Linux built with Rust, Slint, and PDFium.',
+  description: 'Offline, memory-bounded PDF reader and editor for Windows 10/11 built with Rust, Slint, and PDFium.',
 };
 
 export const defaultReleaseFallback = {

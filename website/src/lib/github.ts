@@ -129,7 +129,7 @@ function parseReleaseAssets(value: unknown, tag: string): ReleaseAsset[] {
     return [{ name, size, downloadUrl, type, downloadCount }];
   });
 
-  return (['installer', 'portable', 'checksum', 'deb', 'appimage'] as const).flatMap((type: ReleaseAssetType) => {
+  return (['installer', 'portable', 'checksum'] as const).flatMap((type: ReleaseAssetType) => {
     const asset = candidates.find((candidate) => candidate.type === type);
     return asset ? [asset] : [];
   });

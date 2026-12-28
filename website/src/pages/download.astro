@@ -12,14 +12,12 @@ const downloadMetrics = await getDownloadMetrics();
 const installerAsset = release.assets.find((a) => a.type === 'installer');
 const portableAsset = release.assets.find((a) => a.type === 'portable');
 const checksumAsset = release.assets.find((a) => a.type === 'checksum');
-const debAsset = release.assets.find((a) => a.type === 'deb');
-const appimageAsset = release.assets.find((a) => a.type === 'appimage');
 const hasReleaseMetadata = release.state === 'published';
 ---
 
 <BaseLayout
-  title="Download BarePDF — Official Windows & Linux Releases"
-  description="Download official Windows setup installer, portable ZIP archive, Debian / Pardus (.deb), or Linux AppImage packages for BarePDF."
+  title="Download BarePDF — Official Windows Releases"
+  description="Download the official Windows setup installer, portable ZIP archive, and SHA-256 checksums for BarePDF."
   currentPath={`${baseUrl}/download`}
 >
   <section class="download-page-header">
@@ -31,9 +29,9 @@ const hasReleaseMetadata = release.state === 'published';
       </span>
       <h1 class="page-title" data-i18n data-en="Download BarePDF" data-tr="BarePDF’i İndirin">Download BarePDF</h1>
       <p class="page-subtitle" data-i18n
-        data-en="Official release packages for Windows 10/11 and Linux (Pardus 23/25, Debian, Ubuntu). Offline by default, with SHA-256 checksums."
-        data-tr="Windows 10/11 ve Linux (Pardus 23/25, Debian, Ubuntu) için resmi sürüm paketleri. Varsayılan olarak çevrimdışı ve SHA-256 doğrulamalı.">
-        Official release packages for Windows 10/11 and Linux (Pardus 23/25, Debian, Ubuntu). Offline by default, with SHA-256 checksums.
+        data-en="Official 64-bit release packages for Windows 10/11. Offline by default, with SHA-256 checksums."
+        data-tr="Windows 10/11 için resmi 64-bit sürüm paketleri. Varsayılan olarak çevrimdışı ve SHA-256 doğrulamalı.">
+        Official 64-bit release packages for Windows 10/11. Offline by default, with SHA-256 checksums.
       </p>
     </div>
   </section>
@@ -76,38 +74,6 @@ const hasReleaseMetadata = release.state === 'published';
                 iconType="checksum"
               />
             )}
-          </div>
-
-          <div class="platform-heading">
-            <h2 class="section-heading" data-i18n data-en="Linux / Pardus Packages" data-tr="Linux / Pardus Paketleri">Linux / Pardus Packages</h2>
-            <p class="section-sub" data-i18n data-en="Native packages for Pardus 23/25, Debian 12/13, Ubuntu 22.04+, and universal Linux." data-tr="Pardus 23/25, Debian 12/13, Ubuntu 22.04+ ve evrensel Linux için yerel paketler.">Native packages for Pardus 23/25, Debian 12/13, Ubuntu 22.04+, and universal Linux.</p>
-          </div>
-          <div class="cards-grid cards-grid-linux">
-            <DownloadCard
-              asset={debAsset ?? {
-                name: `barepdf_${release.tag.replace(/^v/, '')}_amd64.deb`,
-                size: 26000000,
-                downloadUrl: `${release.url}/download/${release.tag}/barepdf_${release.tag.replace(/^v/, '')}_amd64.deb`,
-                type: 'deb',
-              }}
-              title="Debian / Pardus Package"
-              description="Standard package for Pardus 23/25, Debian, and Ubuntu. Install via Pardus Paket Kurucu or sudo apt install."
-              badge="Recommended"
-              iconType="deb"
-            />
-
-            <DownloadCard
-              asset={appimageAsset ?? {
-                name: `BarePDF-${release.tag.replace(/^v/, '')}-x86_64.AppImage`,
-                size: 32000000,
-                downloadUrl: `${release.url}/download/${release.tag}/BarePDF-${release.tag.replace(/^v/, '')}-x86_64.AppImage`,
-                type: 'appimage',
-              }}
-              title="AppImage Package"
-              description="Universal standalone portable Linux package. Make executable (chmod +x) and run anywhere."
-              badge="Portable"
-              iconType="appimage"
-            />
           </div>
         </>
       ) : (
@@ -234,10 +200,6 @@ const hasReleaseMetadata = release.state === 'published';
     grid-template-columns: repeat(3, 1fr);
     gap: 1.5rem;
     margin-bottom: 3rem;
-  }
-
-  .cards-grid-linux {
-    grid-template-columns: repeat(2, 1fr);
   }
 
   .verification-guide-box,
