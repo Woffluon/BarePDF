@@ -1,4 +1,3 @@
-use crate::application::DocumentController;
 use crate::diagnostics::{self, DiagnosticEvent};
 use crate::infrastructure::platform::{open_url, PlatformClipboard};
 use barepdf_core::{
@@ -18,38 +17,39 @@ use std::time::{Duration, Instant};
 use super::super::models::refresh_page_model;
 use super::super::state::AppState;
 use super::super::ui::{
-    begin_open, invalidate_layout_and_render, is_pdf_path, navigate_to_page,
-    navigate_to_page_inner, pointer_to_pdf, render_visible_pages, request_visible_thumbnails,
-    save_zoom_preference, send_render_command, sync_effective_zoom, update_zoom_ui,
-    validated_page_input, view_mode_index, view_mode_label, zoom_mode_index, zoom_percentage,
+    begin_open, invalidate_layout_and_render, is_pdf_path, navigate_to_page, pointer_to_pdf,
+    render_visible_pages, request_visible_thumbnails, save_zoom_preference, send_render_command,
+    sync_effective_zoom, update_zoom_ui, validated_page_input, view_mode_index, view_mode_label,
+    zoom_mode_index, zoom_percentage,
 };
 
 fn navigation_target_page(app: &AppState, target: NavigationTarget) -> u32 {
+    let current_page = app.current_page().get();
     match target {
         NavigationTarget::Previous => {
             if app.viewing_mode == ViewingMode::TwoPageSpread {
-                app.current_page.saturating_sub(2)
+                current_page.saturating_sub(2)
             } else if app.viewing_mode == ViewingMode::BookMode {
-                if app.current_page <= 2 {
+                if current_page <= 2 {
                     0
                 } else {
-                    app.current_page.saturating_sub(2)
+                    current_page.saturating_sub(2)
                 }
             } else {
-                app.current_page.saturating_sub(1)
+                current_page.saturating_sub(1)
             }
         }
         NavigationTarget::Next => {
             if app.viewing_mode == ViewingMode::TwoPageSpread {
-                (app.current_page + 2).min(app.page_count().saturating_sub(1))
+                (current_page + 2).min(app.page_count().saturating_sub(1))
             } else if app.viewing_mode == ViewingMode::BookMode {
-                if app.current_page == 0 {
+                if current_page == 0 {
                     1.min(app.page_count().saturating_sub(1))
                 } else {
-                    (app.current_page + 2).min(app.page_count().saturating_sub(1))
+                    (current_page + 2).min(app.page_count().saturating_sub(1))
                 }
             } else {
-                (app.current_page + 1).min(app.page_count().saturating_sub(1))
+                (current_page + 1).min(app.page_count().saturating_sub(1))
             }
         }
         NavigationTarget::First => 0,
@@ -125,7 +125,7 @@ pub(super) fn connect_navigation_callbacks(
                 navigate_to_page(page, &state_entry, &scheduler_entry, &window);
             }
         } else if let Some(window) = weak.upgrade() {
-            let current = state_entry.borrow().current_page + 1;
+            let current = state_entry.borrow().current_page().get() + 1;
             window.set_current_page_str(SharedString::from(current.to_string()));
         }
     });
@@ -161,15 +161,18 @@ pub(super) fn connect_zoom_callbacks(
     let scheduler_in = scheduler.clone();
     window.on_request_zoom_in(move || {
         if let Some(window) = weak.upgrade() {
-            let mut app = state_in.borrow_mut();
-            sync_effective_zoom(&mut app);
-            let new_zoom = app.zoom_factor.zoom_in();
-            app.zoom_factor = new_zoom;
-            app.zoom_mode = ZoomMode::Custom(new_zoom);
-            app.update_cache_budget_for_zoom(new_zoom);
-            save_zoom_preference(&mut app);
-            invalidate_layout_and_render(&mut app, &scheduler_in, &window, false);
-            update_zoom_ui(&window, app.zoom_mode, app.zoom_factor);
+            let (zoom_mode, zoom_factor) = {
+                let mut app = state_in.borrow_mut();
+                sync_effective_zoom(&mut app);
+                let new_zoom = app.zoom_factor().zoom_in();
+                app.set_zoom_factor(new_zoom);
+                app.set_zoom_mode(ZoomMode::Custom(new_zoom));
+                app.update_cache_budget_for_zoom(new_zoom);
+                save_zoom_preference(&mut app);
+                invalidate_layout_and_render(&mut app, &scheduler_in, &window, false);
+                (app.zoom_mode(), app.zoom_factor())
+            };
+            update_zoom_ui(&window, zoom_mode, zoom_factor);
         }
     });
 
@@ -178,15 +181,18 @@ pub(super) fn connect_zoom_callbacks(
     let scheduler_out = scheduler.clone();
     window.on_request_zoom_out(move || {
         if let Some(window) = weak.upgrade() {
-            let mut app = state_out.borrow_mut();
-            sync_effective_zoom(&mut app);
-            let new_zoom = app.zoom_factor.zoom_out();
-            app.zoom_factor = new_zoom;
-            app.zoom_mode = ZoomMode::Custom(new_zoom);
-            app.update_cache_budget_for_zoom(new_zoom);
-            save_zoom_preference(&mut app);
-            invalidate_layout_and_render(&mut app, &scheduler_out, &window, false);
-            update_zoom_ui(&window, app.zoom_mode, app.zoom_factor);
+            let (zoom_mode, zoom_factor) = {
+                let mut app = state_out.borrow_mut();
+                sync_effective_zoom(&mut app);
+                let new_zoom = app.zoom_factor().zoom_out();
+                app.set_zoom_factor(new_zoom);
+                app.set_zoom_mode(ZoomMode::Custom(new_zoom));
+                app.update_cache_budget_for_zoom(new_zoom);
+                save_zoom_preference(&mut app);
+                invalidate_layout_and_render(&mut app, &scheduler_out, &window, false);
+                (app.zoom_mode(), app.zoom_factor())
+            };
+            update_zoom_ui(&window, zoom_mode, zoom_factor);
         }
     });
 
@@ -197,21 +203,24 @@ pub(super) fn connect_zoom_callbacks(
         let Some(window) = weak.upgrade() else {
             return SharedString::default();
         };
-        let mut app = state_set.borrow_mut();
-        sync_effective_zoom(&mut app);
-        let current = zoom_percentage(app.zoom_factor);
-        let Some(percent) = parse_zoom_percent(input.as_str()) else {
-            return SharedString::from(current);
+        let result = {
+            let mut app = state_set.borrow_mut();
+            sync_effective_zoom(&mut app);
+            let current = zoom_percentage(app.zoom_factor());
+            let Some(percent) = parse_zoom_percent(input.as_str()) else {
+                return SharedString::from(current);
+            };
+            let percent_u16 = u16::try_from(percent).unwrap_or(100);
+            let new_zoom = ZoomFactor::new(f32::from(percent_u16) / 100.0);
+            app.set_zoom_factor(new_zoom);
+            app.set_zoom_mode(ZoomMode::Custom(new_zoom));
+            app.update_cache_budget_for_zoom(new_zoom);
+            save_zoom_preference(&mut app);
+            invalidate_layout_and_render(&mut app, &scheduler_set, &window, false);
+            (app.zoom_mode(), app.zoom_factor())
         };
-        let percent_u16 = u16::try_from(percent).unwrap_or(100);
-        let new_zoom = ZoomFactor::new(f32::from(percent_u16) / 100.0);
-        app.zoom_factor = new_zoom;
-        app.zoom_mode = ZoomMode::Custom(new_zoom);
-        app.update_cache_budget_for_zoom(new_zoom);
-        save_zoom_preference(&mut app);
-        invalidate_layout_and_render(&mut app, &scheduler_set, &window, false);
-        update_zoom_ui(&window, app.zoom_mode, app.zoom_factor);
-        SharedString::from(zoom_percentage(app.zoom_factor))
+        update_zoom_ui(&window, result.0, result.1);
+        SharedString::from(zoom_percentage(result.1))
     });
 
     window.on_request_fit_width(zoom_mode_handler(
@@ -245,11 +254,14 @@ fn zoom_mode_handler(
     let scheduler = scheduler.clone();
     move || {
         if let Some(window) = weak.upgrade() {
-            let mut app = state.borrow_mut();
-            app.zoom_mode = mode;
-            save_zoom_preference(&mut app);
-            invalidate_layout_and_render(&mut app, &scheduler, &window, false);
-            window.set_zoom_mode(zoom_mode_index(app.zoom_mode));
+            let zoom_mode = {
+                let mut app = state.borrow_mut();
+                app.set_zoom_mode(mode);
+                save_zoom_preference(&mut app);
+                invalidate_layout_and_render(&mut app, &scheduler, &window, false);
+                app.zoom_mode()
+            };
+            window.set_zoom_mode(zoom_mode_index(zoom_mode));
         }
     }
 }
@@ -275,21 +287,25 @@ pub(super) fn connect_view_callbacks(
     let scheduler_view = scheduler.clone();
     window.on_request_toggle_view_mode(move || {
         if let Some(window) = weak.upgrade() {
-            let mut app = state_view.borrow_mut();
-            app.viewing_mode = match app.viewing_mode {
-                ViewingMode::ContinuousVertical => ViewingMode::SinglePage,
-                ViewingMode::SinglePage => ViewingMode::TwoPageSpread,
-                ViewingMode::TwoPageSpread => ViewingMode::BookMode,
-                ViewingMode::BookMode => ViewingMode::ContinuousVertical,
+            let (viewing_mode, lang, current_page) = {
+                let mut app = state_view.borrow_mut();
+                app.viewing_mode = match app.viewing_mode {
+                    ViewingMode::ContinuousVertical => ViewingMode::SinglePage,
+                    ViewingMode::SinglePage => ViewingMode::TwoPageSpread,
+                    ViewingMode::TwoPageSpread => ViewingMode::BookMode,
+                    ViewingMode::BookMode => ViewingMode::ContinuousVertical,
+                };
+                app.preferences.viewing_mode = app.viewing_mode;
+                app.layout_key = None;
+                (
+                    app.viewing_mode,
+                    app.preferences.language.resolve(),
+                    app.current_page().get(),
+                )
             };
-            app.preferences.viewing_mode = app.viewing_mode;
-            app.layout_key = None;
-            window.set_view_mode(view_mode_index(app.viewing_mode));
-            window.set_view_mode_label(SharedString::from(view_mode_label(
-                app.viewing_mode,
-                app.preferences.language.resolve(),
-            )));
-            navigate_to_page_inner(app.current_page, &mut app, &scheduler_view, &window);
+            window.set_view_mode(view_mode_index(viewing_mode));
+            window.set_view_mode_label(SharedString::from(view_mode_label(viewing_mode, lang)));
+            navigate_to_page(current_page, &state_view, &scheduler_view, &window);
         }
     });
 
@@ -299,7 +315,8 @@ pub(super) fn connect_view_callbacks(
     window.on_rotate_view_cw(move || {
         if let Some(window) = weak.upgrade() {
             let mut app = state_clockwise.borrow_mut();
-            app.rotation = app.rotation.rotate_cw();
+            let rotated = app.rotation().rotate_cw();
+            app.set_rotation(rotated);
             invalidate_layout_and_render(&mut app, &scheduler_clockwise, &window, true);
         }
     });
@@ -310,7 +327,8 @@ pub(super) fn connect_view_callbacks(
     window.on_rotate_view_ccw(move || {
         if let Some(window) = weak.upgrade() {
             let mut app = state_counter_cw.borrow_mut();
-            app.rotation = app.rotation.rotate_ccw();
+            let rotated = app.rotation().rotate_ccw();
+            app.set_rotation(rotated);
             invalidate_layout_and_render(&mut app, &scheduler_counter_cw, &window, true);
         }
     });
@@ -335,11 +353,14 @@ pub(super) fn connect_view_callbacks(
     let state_fullscreen = state.clone();
     window.on_request_toggle_fullscreen(move || {
         if let Some(window) = weak.upgrade() {
-            let mut app = state_fullscreen.borrow_mut();
-            let new_mode = app.request_toggle_fullscreen();
-            let enabled = new_mode == WindowMode::FullScreen;
+            let enabled = {
+                let mut app = state_fullscreen.borrow_mut();
+                let new_mode = app.request_toggle_fullscreen();
+                let enabled = new_mode == WindowMode::FullScreen;
+                super::super::window_chrome::apply_fullscreen_state(&window, &mut app, enabled);
+                enabled
+            };
             window.set_window_mode(i32::from(enabled));
-            super::super::window_chrome::apply_fullscreen_state(&window, &mut app, enabled);
             window.invoke_focus_main();
         }
     });
@@ -349,12 +370,19 @@ pub(super) fn connect_view_callbacks(
     let scheduler_presentation = scheduler.clone();
     window.on_request_presentation_mode(move || {
         if let Some(window) = weak.upgrade() {
-            let mut app = state_presentation.borrow_mut();
-            if app.request_presentation_mode() {
+            let entered = {
+                let mut app = state_presentation.borrow_mut();
+                if app.request_presentation_mode() {
+                    super::super::window_chrome::apply_fullscreen_state(&window, &mut app, true);
+                    app.generation = scheduler_presentation.bump_generation();
+                    render_visible_pages(&mut app, &scheduler_presentation, &window);
+                    true
+                } else {
+                    false
+                }
+            };
+            if entered {
                 window.set_window_mode(2);
-                super::super::window_chrome::apply_fullscreen_state(&window, &mut app, true);
-                app.generation = scheduler_presentation.bump_generation();
-                render_visible_pages(&mut app, &scheduler_presentation, &window);
             }
             window.invoke_focus_main();
         }
@@ -364,10 +392,17 @@ pub(super) fn connect_view_callbacks(
     let state_exit = state.clone();
     window.on_request_exit_special_mode(move || {
         if let Some(window) = weak.upgrade() {
-            let mut app = state_exit.borrow_mut();
-            if app.request_exit_special_mode() {
+            let exited = {
+                let mut app = state_exit.borrow_mut();
+                if app.request_exit_special_mode() {
+                    super::super::window_chrome::apply_fullscreen_state(&window, &mut app, false);
+                    true
+                } else {
+                    false
+                }
+            };
+            if exited {
                 window.set_window_mode(0);
-                super::super::window_chrome::apply_fullscreen_state(&window, &mut app, false);
             }
             window.invoke_focus_main();
         }
@@ -422,7 +457,7 @@ fn connect_clipboard_and_select_all_callbacks(
         };
         let (has_ready_document, current_page) = {
             let app = state_paste.borrow();
-            (app.active_document().is_some(), app.current_page)
+            (app.active_document().is_some(), app.current_page().get())
         };
         match classify_clipboard_paste(&raw_text, has_ready_document) {
             ClipboardPasteAction::Ignore => {}
@@ -442,30 +477,35 @@ fn connect_clipboard_and_select_all_callbacks(
     let weak = window.as_weak();
     let state_all = state.clone();
     window.on_request_select_all(move || {
-        let mut app = state_all.borrow_mut();
-        if app.page_count() == 0 {
-            return;
+        let window = weak.upgrade();
+        {
+            let mut app = state_all.borrow_mut();
+            if app.page_count() == 0 {
+                return;
+            }
+            let Some(document) = app.active_document() else {
+                return;
+            };
+            let last_page = app.page_count() - 1;
+            let last_character = app
+                .text_geometries
+                .get(document, last_page)
+                .map_or(u32::MAX, |geometry| {
+                    u32::try_from(geometry.glyphs.len()).unwrap_or(u32::MAX)
+                });
+            let Some(last_page_idx) = PageIndex::checked_new(last_page) else {
+                return;
+            };
+            app.selection = Some(TextSelection::new(
+                TextPosition::new(PageIndex::zero(), 0),
+                TextPosition::new(last_page_idx, last_character),
+            ));
+            if let Some(ref window) = window {
+                refresh_page_model(&mut app, window);
+            }
         }
-        let Some(document) = app.active_document() else {
-            return;
-        };
-        let last_page = app.page_count() - 1;
-        let last_character = app
-            .text_geometries
-            .get(document, last_page)
-            .map_or(u32::MAX, |geometry| {
-                u32::try_from(geometry.glyphs.len()).unwrap_or(u32::MAX)
-            });
-        let Some(last_page_idx) = PageIndex::checked_new(last_page) else {
-            return;
-        };
-        app.selection = Some(TextSelection::new(
-            TextPosition::new(PageIndex::zero(), 0),
-            TextPosition::new(last_page_idx, last_character),
-        ));
-        if let Some(window) = weak.upgrade() {
+        if let Some(window) = window {
             window.set_has_selection(true);
-            refresh_page_model(&mut app, &window);
         }
     });
 }
@@ -491,56 +531,66 @@ fn connect_selection_pointer_down_and_move(
         let Ok(page) = u32::try_from(page) else {
             return;
         };
-        if weak.upgrade().is_some_and(|w| w.get_drawing_mode_active()) {
+        let window = weak.upgrade();
+        if window
+            .as_ref()
+            .is_some_and(AppWindow::get_drawing_mode_active)
+        {
             return;
         }
-        let mut app = state_down.borrow_mut();
-        let Some(page_index) = DocumentController::page_index(&app.application, page) else {
-            return;
-        };
-        if let Some(document_id) = app.active_document() {
-            if !app.text_geometries.contains_key(document_id, page) {
-                let generation = app.generation;
-                send_render_command(
-                    &mut app,
-                    &scheduler_down,
-                    RenderCommand::FetchTextGeometry {
-                        document_id,
-                        generation,
-                        page_index,
-                    },
-                );
+        let has_selection = {
+            let mut app = state_down.borrow_mut();
+            let Some(page_index) = app.application.page_index(page) else {
+                return;
+            };
+            if let Some(document_id) = app.active_document() {
+                if !app.text_geometries.contains_key(document_id, page) {
+                    let generation = app.generation;
+                    send_render_command(
+                        &mut app,
+                        &scheduler_down,
+                        RenderCommand::FetchTextGeometry {
+                            document_id,
+                            generation,
+                            page_index,
+                        },
+                    );
+                }
             }
-        }
-        let (pdf_x, pdf_y) = pointer_to_pdf(&app, page, x, y);
-        let now = Instant::now();
-        app.click_count = if now.duration_since(app.last_click_time) < Duration::from_millis(400) {
-            app.click_count + 1
-        } else {
-            1
+            let (pdf_x, pdf_y) = pointer_to_pdf(&app, page, x, y);
+            let now = Instant::now();
+            app.click_count =
+                if now.duration_since(app.last_click_time) < Duration::from_millis(400) {
+                    app.click_count + 1
+                } else {
+                    1
+                };
+            app.last_click_time = now;
+            let click_count = app.click_count;
+            let geometry = app
+                .active_document()
+                .and_then(|document| app.text_geometries.get(document, page));
+            if let Some(geometry) = geometry.as_deref() {
+                let character = SelectionEngine::hit_test(geometry, pdf_x, pdf_y);
+                app.selection = Some(match click_count {
+                    2 => SelectionEngine::select_word(geometry, page_index, character),
+                    count if count >= 3 => {
+                        SelectionEngine::select_line(geometry, page_index, character)
+                    }
+                    _ => {
+                        app.is_selecting = true;
+                        let position = TextPosition::new(page_index, character);
+                        TextSelection::new(position, position)
+                    }
+                });
+            }
+            if let Some(ref window) = window {
+                refresh_page_model(&mut app, window);
+            }
+            app.selection.is_some_and(|selection| !selection.is_empty())
         };
-        app.last_click_time = now;
-        let click_count = app.click_count;
-        let geometry = app
-            .active_document()
-            .and_then(|document| app.text_geometries.get(document, page));
-        if let Some(geometry) = geometry.as_deref() {
-            let character = SelectionEngine::hit_test(geometry, pdf_x, pdf_y);
-            app.selection = Some(match click_count {
-                2 => SelectionEngine::select_word(geometry, page_index, character),
-                count if count >= 3 => {
-                    SelectionEngine::select_line(geometry, page_index, character)
-                }
-                _ => {
-                    app.is_selecting = true;
-                    let position = TextPosition::new(page_index, character);
-                    TextSelection::new(position, position)
-                }
-            });
-        }
-        if let Some(window) = weak.upgrade() {
-            window.set_has_selection(app.selection.is_some_and(|selection| !selection.is_empty()));
-            refresh_page_model(&mut app, &window);
+        if let Some(window) = window {
+            window.set_has_selection(has_selection);
         }
     });
 
@@ -550,32 +600,41 @@ fn connect_selection_pointer_down_and_move(
         let Ok(page) = u32::try_from(page) else {
             return;
         };
-        if weak.upgrade().is_some_and(|w| w.get_drawing_mode_active()) {
+        let window = weak.upgrade();
+        if window
+            .as_ref()
+            .is_some_and(AppWindow::get_drawing_mode_active)
+        {
             return;
         }
-        let mut app = state_move.borrow_mut();
-        if !app.is_selecting {
-            return;
-        }
-        let Some(page_index) = DocumentController::page_index(&app.application, page) else {
-            return;
+        let has_selection = {
+            let mut app = state_move.borrow_mut();
+            if !app.is_selecting {
+                return;
+            }
+            let Some(page_index) = app.application.page_index(page) else {
+                return;
+            };
+            let Some(document) = app.active_document() else {
+                return;
+            };
+            let (pdf_x, pdf_y) = pointer_to_pdf(&app, page, x, y);
+            let character = app
+                .text_geometries
+                .get(document, page)
+                .map_or(0, |geometry| {
+                    SelectionEngine::hit_test(&geometry, pdf_x, pdf_y)
+                });
+            if let Some(selection) = app.selection.as_mut() {
+                selection.focus = TextPosition::new(page_index, character);
+            }
+            if let Some(ref window) = window {
+                refresh_page_model(&mut app, window);
+            }
+            app.selection.is_some_and(|selection| !selection.is_empty())
         };
-        let Some(document) = app.active_document() else {
-            return;
-        };
-        let (pdf_x, pdf_y) = pointer_to_pdf(&app, page, x, y);
-        let character = app
-            .text_geometries
-            .get(document, page)
-            .map_or(0, |geometry| {
-                SelectionEngine::hit_test(&geometry, pdf_x, pdf_y)
-            });
-        if let Some(selection) = app.selection.as_mut() {
-            selection.focus = TextPosition::new(page_index, character);
-        }
-        if let Some(window) = weak.upgrade() {
-            window.set_has_selection(app.selection.is_some_and(|selection| !selection.is_empty()));
-            refresh_page_model(&mut app, &window);
+        if let Some(window) = window {
+            window.set_has_selection(has_selection);
         }
     });
 }
@@ -589,27 +648,29 @@ fn connect_selection_pointer_up(
     let state_up = state.clone();
     let scheduler_up = scheduler.clone();
     window.on_pointer_up(move |page, x, y| {
-        if weak.upgrade().is_some_and(|w| w.get_drawing_mode_active()) {
+        let window = weak.upgrade();
+        if window
+            .as_ref()
+            .is_some_and(AppWindow::get_drawing_mode_active)
+        {
             return;
         }
-        let mut app = state_up.borrow_mut();
-        app.is_selecting = false;
-        let has_non_empty_selection = app.selection.is_some_and(|selection| !selection.is_empty());
-        if let Some(window) = weak.upgrade() {
-            window.set_has_selection(has_non_empty_selection);
-        }
-
-        if !has_non_empty_selection && app.click_count <= 1 {
-            let Ok(page_u32) = u32::try_from(page) else {
-                return;
-            };
-            let (page_width, page_height) = app
-                .page_dimensions
-                .get(page_u32 as usize)
-                .copied()
-                .unwrap_or(app.first_page_dimensions);
-            let (display_width, display_height) =
-                app.layout
+        let (has_non_empty_selection, link_target) = {
+            let mut app = state_up.borrow_mut();
+            app.is_selecting = false;
+            let has_non_empty_selection =
+                app.selection.is_some_and(|selection| !selection.is_empty());
+            let link_target = if !has_non_empty_selection && app.click_count <= 1 {
+                let Ok(page_u32) = u32::try_from(page) else {
+                    return;
+                };
+                let (page_width, page_height) = app
+                    .page_dimensions()
+                    .get(page_u32 as usize)
+                    .copied()
+                    .unwrap_or_else(|| app.first_page_dimensions());
+                let (display_width, display_height) = app
+                    .layout
                     .pages
                     .get(page_u32 as usize)
                     .map_or((page_width, page_height), |p| {
@@ -623,29 +684,35 @@ fn connect_selection_pointer_up(
                             ),
                         )
                     });
-            let norm_x = (x / display_width.max(1.0)).clamp(0.0, 1.0);
-            let norm_y = (y / display_height.max(1.0)).clamp(0.0, 1.0);
-            let link_target = app
-                .active_document()
-                .and_then(|doc| app.text_geometries.get(doc, page_u32))
-                .and_then(|geom| {
-                    barepdf_core::hit_test_link(&geom, page_width, page_height, norm_x, norm_y)
-                        .cloned()
-                });
-            if let Some(target) = link_target {
-                match target {
-                    barepdf_core::LinkTarget::Page(dest) => {
-                        let dest_page = dest.get();
-                        drop(app);
-                        if let Some(window) = weak.upgrade() {
-                            navigate_to_page(dest_page, &state_up, &scheduler_up, &window);
-                        }
+                let norm_x = (x / display_width.max(1.0)).clamp(0.0, 1.0);
+                let norm_y = (y / display_height.max(1.0)).clamp(0.0, 1.0);
+                app.active_document()
+                    .and_then(|doc| app.text_geometries.get(doc, page_u32))
+                    .and_then(|geom| {
+                        barepdf_core::hit_test_link(&geom, page_width, page_height, norm_x, norm_y)
+                            .cloned()
+                    })
+            } else {
+                None
+            };
+            (has_non_empty_selection, link_target)
+        };
+        if let Some(ref window) = window {
+            window.set_has_selection(has_non_empty_selection);
+        }
+
+        if let Some(target) = link_target {
+            match target {
+                barepdf_core::LinkTarget::Page(dest) => {
+                    let dest_page = dest.get();
+                    if let Some(window) = window {
+                        navigate_to_page(dest_page, &state_up, &scheduler_up, &window);
                     }
-                    barepdf_core::LinkTarget::Url(url) => {
-                        if is_safe_external_link_url(&url) {
-                            if let Err(error) = open_url(&url) {
-                                tracing::warn!(error = %error, "Failed to open external link URL");
-                            }
+                }
+                barepdf_core::LinkTarget::Url(url) => {
+                    if is_safe_external_link_url(&url) {
+                        if let Err(error) = open_url(&url) {
+                            tracing::warn!(error = %error, "Failed to open external link URL");
                         }
                     }
                 }

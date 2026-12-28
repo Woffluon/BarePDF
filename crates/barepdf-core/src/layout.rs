@@ -15,7 +15,19 @@ pub fn calculate_page_pairings(
     page_count: PageCount,
 ) -> Vec<PagePairing> {
     let count = page_count.get();
-    let mut pairings = Vec::new();
+    let bounded_count = usize::try_from(count.min(crate::limits::MAX_DOCUMENT_PAGES)).unwrap_or(0);
+    let capacity = match viewing_mode {
+        ViewingMode::SinglePage | ViewingMode::ContinuousVertical => bounded_count,
+        ViewingMode::TwoPageSpread => bounded_count.div_ceil(2),
+        ViewingMode::BookMode => {
+            if bounded_count == 0 {
+                0
+            } else {
+                1 + (bounded_count - 1).div_ceil(2)
+            }
+        }
+    };
+    let mut pairings = Vec::with_capacity(capacity);
 
     match viewing_mode {
         ViewingMode::SinglePage | ViewingMode::ContinuousVertical => {
@@ -139,10 +151,7 @@ pub fn compute_target_dimensions(
     let target_w = (raw_w * clamp_scale).round().max(1.0) as u32;
     let target_h = (raw_h * clamp_scale).round().max(1.0) as u32;
 
-    RenderDimensions::new(target_w, target_h).unwrap_or(RenderDimensions {
-        width: 1,
-        height: 1,
-    })
+    RenderDimensions::new(target_w, target_h).unwrap_or(RenderDimensions::ONE)
 }
 
 pub const DEFAULT_PAGE_GAP: f32 = 12.0;
@@ -206,13 +215,13 @@ impl ContinuousLayout {
             pages.push(PageLayoutBox {
                 page_index,
                 y_offset: current_y as f32,
-                width: dims.width,
-                height: dims.height,
+                width: dims.width(),
+                height: dims.height(),
             });
 
-            current_y += f64::from(dims.height) + gap_f64;
-            if dims.width > max_w {
-                max_w = dims.width;
+            current_y += f64::from(dims.height()) + gap_f64;
+            if dims.width() > max_w {
+                max_w = dims.width();
             }
         }
 
@@ -514,7 +523,7 @@ mod tests {
                 ZoomMode::Custom(crate::types::ZoomFactor::new(zoom)),
                 1.0,
             );
-            let actual_ratio = dims.width as f32 / dims.height as f32;
+            let actual_ratio = dims.width() as f32 / dims.height() as f32;
             assert!(
                 (actual_ratio - expected_ratio).abs() < 1e-3,
                 "Aspect ratio distorted at zoom {zoom}x: got {actual_ratio}, expected {expected_ratio}"
@@ -617,5 +626,25 @@ mod tests {
             layout.pages.len(),
             crate::limits::MAX_DOCUMENT_PAGES as usize
         );
+    }
+
+    #[test]
+    fn calculate_page_pairings_preallocates_exact_capacity_for_all_modes() {
+        for n in [1u32, 2, 3, 4, 5, 10, 11] {
+            let count = PageCount::new(n).expect("non-zero page count");
+            for mode in [
+                ViewingMode::SinglePage,
+                ViewingMode::ContinuousVertical,
+                ViewingMode::TwoPageSpread,
+                ViewingMode::BookMode,
+            ] {
+                let pairings = calculate_page_pairings(mode, ReadingDirection::LeftToRight, count);
+                assert_eq!(
+                    pairings.len(),
+                    pairings.capacity(),
+                    "exact capacity expected for mode={mode:?}, n={n}"
+                );
+            }
+        }
     }
 }

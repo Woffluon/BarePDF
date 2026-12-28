@@ -1,249 +1,32 @@
 use super::format_error_with_source;
 use crate::infrastructure::platform::{PlatformImageDecoder, PlatformImageEncoder};
 use barepdf_core::{
-    CompressionMode, CompressionReport, PageCount, PageIndex, PageRangeSelection, PdfError,
-    Rotation, SecretPassword,
+    CompressionMode, PageCount, PageIndex, PageRangeSelection, PdfError, Rotation, SecretPassword,
 };
 use barepdf_pdf::conversion::{
     convert_pdf_with_progress, CancellationToken, ConversionDpi, ConversionFormat,
-    ConversionReport, ConversionRequest, JobPassword,
+    ConversionRequest, JobPassword,
 };
 use barepdf_pdf::{
     ImagePageSizing, OperationContext, PdfBackend, PdfOperationInput, PdfOperationProgress,
-    PdfOperationStage, PdfOperations, PdfiumEngine, ProgressCallback,
+    PdfOperations, PdfiumEngine, ProgressCallback,
 };
 use crossbeam_channel::{bounded, Receiver, RecvTimeoutError, Sender, TryRecvError, TrySendError};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::JoinHandle;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const COMMAND_CAPACITY: usize = 1;
 const EVENT_CAPACITY: usize = 16;
 const SHUTDOWN_TIMEOUT: Duration = Duration::from_millis(250);
 const SHUTDOWN_RETRY_TIMEOUT: Duration = Duration::from_secs(1);
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct ToolJobKey {
-    id: u64,
-    generation: u64,
-    source_token: u64,
-}
-
-impl ToolJobKey {
-    #[must_use]
-    pub(crate) const fn new(id: u64, generation: u64, source_token: u64) -> Self {
-        Self {
-            id,
-            generation,
-            source_token,
-        }
-    }
-
-    #[must_use]
-    pub(crate) const fn is_current(self, generation: u64, source_token: u64) -> bool {
-        self.generation == generation && self.source_token == source_token
-    }
-}
-
-#[derive(Debug)]
-pub(crate) enum ToolOperation {
-    Merge {
-        inputs: Vec<PathBuf>,
-        output: PathBuf,
-    },
-    Extract {
-        source: PathBuf,
-        range: String,
-        output: PathBuf,
-    },
-    SplitAll {
-        source: PathBuf,
-        output_parent: PathBuf,
-        base_name: String,
-    },
-    #[allow(dead_code)]
-    SplitByRanges {
-        source: PathBuf,
-        range_specs: Vec<String>,
-        output_parent: PathBuf,
-        base_name: String,
-    },
-    #[allow(dead_code)]
-    ImagesToPdf {
-        image_paths: Vec<PathBuf>,
-        output: PathBuf,
-        sizing: ImagePageSizing,
-    },
-    Delete {
-        source: PathBuf,
-        range: String,
-        output: PathBuf,
-    },
-    Rotate {
-        source: PathBuf,
-        range: String,
-        rotation: Rotation,
-        output: PathBuf,
-    },
-    Convert {
-        source: PathBuf,
-        output_parent: PathBuf,
-        range: String,
-        format: ConversionFormat,
-        dpi: ConversionDpi,
-    },
-    Crop {
-        source: PathBuf,
-        crops: Vec<barepdf_core::PageCropRect>,
-        output: PathBuf,
-    },
-    Reorder {
-        source: PathBuf,
-        new_order: Vec<barepdf_core::PageIndex>,
-        output: PathBuf,
-    },
-    Compress {
-        source: PathBuf,
-        mode: CompressionMode,
-        output: PathBuf,
-    },
-    #[cfg(test)]
-    Test,
-}
-
-#[allow(dead_code)]
-pub(crate) type ToolTask = ToolOperation;
-
-#[derive(Debug)]
-pub(crate) struct ToolRequest {
-    pub(crate) key: ToolJobKey,
-    operation: ToolOperation,
-    cancellation: CancellationToken,
-    passwords: Vec<(PathBuf, SecretPassword)>,
-}
-
-impl ToolRequest {
-    #[must_use]
-    pub(crate) fn new(key: ToolJobKey, operation: ToolOperation) -> Self {
-        Self {
-            key,
-            operation,
-            cancellation: CancellationToken::new(),
-            passwords: Vec::new(),
-        }
-    }
-
-    #[must_use]
-    pub(crate) fn cancellation(&self) -> CancellationToken {
-        self.cancellation.clone()
-    }
-
-    fn password_for(&self, source: &Path) -> Option<&str> {
-        self.passwords
-            .iter()
-            .find_map(|(path, password)| (path == source).then(|| password.expose()))
-    }
-
-    fn replace_password(&mut self, source: PathBuf, password: SecretPassword) {
-        if let Some((_, existing)) = self.passwords.iter_mut().find(|(path, _)| path == &source) {
-            existing.clear();
-            *existing = password;
-        } else {
-            self.passwords.push((source, password));
-        }
-    }
-
-    fn clear_password_for(&mut self, source: &Path) {
-        for (path, password) in &mut self.passwords {
-            if path == source {
-                password.clear();
-            }
-        }
-        self.passwords.retain(|(path, _)| path != source);
-    }
-
-    fn clear_passwords(&mut self) {
-        for (_, password) in &mut self.passwords {
-            password.clear();
-        }
-        self.passwords.clear();
-    }
-
-    fn is_cancelled(&self) -> bool {
-        self.cancellation.is_cancelled()
-    }
-}
-
-impl Drop for ToolRequest {
-    fn drop(&mut self) {
-        self.clear_passwords();
-    }
-}
-
-#[derive(Debug)]
-pub(crate) enum ToolOutcome {
-    Pdf {
-        output: PathBuf,
-    },
-    Split {
-        output_directory: PathBuf,
-        file_count: usize,
-    },
-    Conversion(ConversionReport),
-    Compress {
-        output: PathBuf,
-        report: CompressionReport,
-    },
-    #[cfg(test)]
-    Test,
-}
-
-#[derive(Debug)]
-pub(crate) enum ToolEvent {
-    Progress {
-        key: ToolJobKey,
-        stage: PdfOperationStage,
-        current: u32,
-        total: u32,
-        detail: String,
-    },
-    Completed {
-        key: ToolJobKey,
-        outcome: ToolOutcome,
-    },
-    PasswordRequired {
-        key: ToolJobKey,
-        source: PathBuf,
-        wrong_password: bool,
-    },
-    Cancelled {
-        key: ToolJobKey,
-    },
-    Failed {
-        key: ToolJobKey,
-        message: String,
-    },
-}
-
-impl ToolEvent {
-    #[must_use]
-    pub(crate) const fn key(&self) -> ToolJobKey {
-        match self {
-            Self::Progress { key, .. }
-            | Self::Completed { key, .. }
-            | Self::PasswordRequired { key, .. }
-            | Self::Cancelled { key }
-            | Self::Failed { key, .. } => *key,
-        }
-    }
-
-    #[must_use]
-    pub(crate) const fn is_terminal(&self) -> bool {
-        !matches!(self, Self::Progress { .. } | Self::PasswordRequired { .. })
-    }
-}
+pub(crate) use crate::application::ports::{
+    ToolEvent, ToolJobKey, ToolOperation, ToolOutcome, ToolRequest, ToolService,
+    ToolServiceError as ToolWorkerError,
+};
 
 enum ToolCommand {
     Start(ToolRequest),
@@ -266,20 +49,6 @@ enum ExecutionResult {
     Failed(String),
 }
 
-#[derive(Debug, thiserror::Error)]
-pub(crate) enum ToolWorkerError {
-    #[error("could not start PDF tool worker: {0}")]
-    Spawn(#[source] std::io::Error),
-    #[error("PDF tool worker is busy")]
-    Busy,
-    #[error("PDF tool worker is unavailable")]
-    Disconnected,
-    #[error("PDF tool worker did not stop within 250 ms")]
-    ShutdownTimeout,
-    #[error("PDF tool worker panicked")]
-    Panicked,
-}
-
 type ToolExecutor = Box<
     dyn FnMut(&mut ToolRequest, Option<ProgressCallback<'_>>) -> ExecutionResult + Send + 'static,
 >;
@@ -289,12 +58,23 @@ pub(crate) struct ToolWorker {
     progress_receiver: Receiver<ToolEvent>,
     terminal_receiver: Receiver<ToolEvent>,
     active: Arc<AtomicBool>,
+    panicked: Arc<AtomicBool>,
     current_cancellation: Arc<Mutex<Option<CancellationToken>>>,
     shutdown: Arc<AtomicBool>,
     shutdown_tx: Option<Sender<()>>,
     done_receiver: Receiver<()>,
     handle: Option<JoinHandle<()>>,
     shutdown_timed_out: bool,
+}
+
+/// Locks a single-field mutex (`Option<T>`) while recovering from poisoning.
+///
+/// Soundness: callers only replace or read a single `Option<...>` slot with no cross-field
+/// invariants and perform no fallible or panicking work while holding the guard.
+fn lock_single_slot<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 impl ToolWorker {
@@ -320,9 +100,11 @@ impl ToolWorker {
         let (done_sender, done_receiver) = bounded(1);
         let (shutdown_tx, shutdown_rx) = bounded(1);
         let active = Arc::new(AtomicBool::new(false));
+        let panicked = Arc::new(AtomicBool::new(false));
         let current_cancellation = Arc::new(Mutex::new(None));
         let shutdown = Arc::new(AtomicBool::new(false));
         let worker_active = active.clone();
+        let worker_panicked = panicked.clone();
         let worker_cancellation = current_cancellation.clone();
         let worker_shutdown = shutdown.clone();
         let handle = std::thread::Builder::new()
@@ -337,6 +119,7 @@ impl ToolWorker {
                     &channels,
                     Box::new(executor),
                     &worker_active,
+                    &worker_panicked,
                     &worker_cancellation,
                     &worker_shutdown,
                     &shutdown_rx,
@@ -349,6 +132,7 @@ impl ToolWorker {
             progress_receiver,
             terminal_receiver,
             active,
+            panicked,
             current_cancellation,
             shutdown,
             shutdown_tx: Some(shutdown_tx),
@@ -358,10 +142,18 @@ impl ToolWorker {
         })
     }
 
+    #[must_use]
+    pub(crate) fn is_panicked(&self) -> bool {
+        self.panicked.load(Ordering::Acquire)
+    }
+
     pub(crate) fn submit(
         &self,
         request: ToolRequest,
     ) -> Result<CancellationToken, ToolWorkerError> {
+        if self.panicked.load(Ordering::Acquire) {
+            return Err(ToolWorkerError::Panicked);
+        }
         if self
             .active
             .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
@@ -379,7 +171,13 @@ impl ToolWorker {
                 .try_send(ToolCommand::Start(request))
                 .map_err(|error| match error {
                     TrySendError::Full(_) => ToolWorkerError::Busy,
-                    TrySendError::Disconnected(_) => ToolWorkerError::Disconnected,
+                    TrySendError::Disconnected(_) => {
+                        if self.panicked.load(Ordering::Acquire) {
+                            ToolWorkerError::Panicked
+                        } else {
+                            ToolWorkerError::Disconnected
+                        }
+                    }
                 })
         });
         if result.is_err() {
@@ -394,6 +192,10 @@ impl ToolWorker {
         source: PathBuf,
         mut password: SecretPassword,
     ) -> Result<(), ToolWorkerError> {
+        if self.panicked.load(Ordering::Acquire) {
+            password.clear();
+            return Err(ToolWorkerError::Panicked);
+        }
         let Some(sender) = self.command_sender.as_ref() else {
             password.clear();
             return Err(ToolWorkerError::Disconnected);
@@ -411,7 +213,11 @@ impl ToolWorker {
                 }
                 TrySendError::Disconnected(ToolCommand::ProvidePassword { password, .. }) => {
                     clear_rejected_password(password);
-                    ToolWorkerError::Disconnected
+                    if self.panicked.load(Ordering::Acquire) {
+                        ToolWorkerError::Panicked
+                    } else {
+                        ToolWorkerError::Disconnected
+                    }
                 }
                 TrySendError::Full(_) => ToolWorkerError::Busy,
                 TrySendError::Disconnected(_) => ToolWorkerError::Disconnected,
@@ -433,18 +239,10 @@ impl ToolWorker {
         self.terminal_receiver.try_recv().ok()
     }
 
-    /// Signals the worker to stop and waits for a bounded duration (250 ms on the first call,
-    /// 1 s on retry). If the worker remains blocked inside a native `PDFium` or filesystem call,
-    /// [`ToolWorkerError::ShutdownTimeout`] is returned and dropping the worker detaches its thread.
-    fn shutdown(&mut self) -> Result<(), ToolWorkerError> {
-        let Some(_) = self.handle.as_ref() else {
-            return Ok(());
-        };
+    /// Signals the worker to stop without blocking so multiple workers can shut down in parallel.
+    pub(crate) fn request_shutdown(&mut self) {
         self.shutdown.store(true, Ordering::Release);
-        let guard = self
-            .current_cancellation
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let guard = lock_single_slot(&self.current_cancellation);
         if let Some(cancellation) = guard.as_ref() {
             cancellation.cancel();
         }
@@ -455,11 +253,15 @@ impl ToolWorker {
         }
         while self.terminal_receiver.try_recv().is_ok() {}
         while self.progress_receiver.try_recv().is_ok() {}
-        let wait_timeout = if self.shutdown_timed_out {
-            SHUTDOWN_RETRY_TIMEOUT
-        } else {
-            SHUTDOWN_TIMEOUT
-        };
+    }
+
+    /// Signals shutdown if needed and waits up to `deadline` for the worker thread to finish.
+    pub(crate) fn shutdown_until(&mut self, deadline: Instant) -> Result<(), ToolWorkerError> {
+        if self.handle.is_none() {
+            return Ok(());
+        }
+        self.request_shutdown();
+        let wait_timeout = deadline.saturating_duration_since(Instant::now());
         match self.done_receiver.recv_timeout(wait_timeout) {
             Ok(()) => self
                 .handle
@@ -471,6 +273,11 @@ impl ToolWorker {
                 while self.terminal_receiver.try_recv().is_ok() {}
                 while self.progress_receiver.try_recv().is_ok() {}
                 self.shutdown_timed_out = true;
+                tracing::warn!(
+                    worker = "barepdf-tools",
+                    timeout_ms = wait_timeout.as_millis(),
+                    "PDF tool worker did not stop before shutdown deadline"
+                );
                 Err(ToolWorkerError::ShutdownTimeout)
             }
             Err(RecvTimeoutError::Disconnected) => self
@@ -480,6 +287,19 @@ impl ToolWorker {
                 .join()
                 .map_err(|_| ToolWorkerError::Panicked),
         }
+    }
+
+    /// Signals the worker to stop and waits for a bounded duration (250 ms on the first call,
+    /// 1 s on retry). If the worker remains blocked inside a native `PDFium` or filesystem call,
+    /// [`ToolWorkerError::ShutdownTimeout`] is returned and dropping the worker detaches its thread.
+    #[cfg(test)]
+    pub(crate) fn shutdown(&mut self) -> Result<(), ToolWorkerError> {
+        let wait_timeout = if self.shutdown_timed_out {
+            SHUTDOWN_RETRY_TIMEOUT
+        } else {
+            SHUTDOWN_TIMEOUT
+        };
+        self.shutdown_until(Instant::now() + wait_timeout)
     }
 
     #[cfg(test)]
@@ -518,10 +338,179 @@ impl ToolWorker {
     }
 }
 
+impl ToolService for ToolWorker {
+    fn submit(&self, request: ToolRequest) -> Result<CancellationToken, ToolWorkerError> {
+        Self::submit(self, request)
+    }
+
+    fn provide_password(
+        &self,
+        key: ToolJobKey,
+        source: PathBuf,
+        password: SecretPassword,
+    ) -> Result<(), ToolWorkerError> {
+        Self::provide_password(self, key, source, password)
+    }
+
+    fn cancel(&self, key: ToolJobKey, cancellation: &CancellationToken) {
+        Self::cancel(self, key, cancellation);
+    }
+
+    fn try_recv_event(&self) -> Option<ToolEvent> {
+        Self::try_recv_event(self)
+    }
+
+    fn request_shutdown(&mut self) {
+        Self::request_shutdown(self);
+    }
+
+    fn shutdown_until(&mut self, deadline: Instant) -> Result<(), ToolWorkerError> {
+        Self::shutdown_until(self, deadline)
+    }
+
+    #[cfg(test)]
+    fn shutdown(&mut self) -> Result<(), ToolWorkerError> {
+        Self::shutdown(self)
+    }
+}
+
 impl Drop for ToolWorker {
     fn drop(&mut self) {
-        if let Err(error) = self.shutdown() {
-            tracing::warn!(%error, "Tool worker did not stop cleanly on drop; thread may remain detached");
+        let wait_timeout = if self.shutdown_timed_out {
+            SHUTDOWN_RETRY_TIMEOUT
+        } else {
+            SHUTDOWN_TIMEOUT
+        };
+        if let Err(error) = self.shutdown_until(Instant::now() + wait_timeout) {
+            tracing::warn!(
+                worker = "barepdf-tools",
+                timeout_ms = wait_timeout.as_millis(),
+                %error,
+                "Tool worker did not stop cleanly on drop; thread may remain detached"
+            );
+        }
+    }
+}
+
+type ToolWorkerFactory = Box<dyn FnMut() -> Result<ToolWorker, ToolWorkerError> + Send>;
+
+struct LazyToolState {
+    worker: Option<ToolWorker>,
+    factory: ToolWorkerFactory,
+}
+
+/// Lazily spawns [`ToolWorker`] on the first submitted job and automatically spawns a fresh
+/// worker on the next job if the previous worker panicked.
+pub(crate) struct LazyToolWorker {
+    state: Mutex<LazyToolState>,
+    shutting_down: AtomicBool,
+}
+
+impl Default for LazyToolWorker {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl LazyToolWorker {
+    #[must_use]
+    pub(crate) fn new() -> Self {
+        Self::with_factory(Box::new(ToolWorker::spawn))
+    }
+
+    fn with_factory(factory: ToolWorkerFactory) -> Self {
+        Self {
+            state: Mutex::new(LazyToolState {
+                worker: None,
+                factory,
+            }),
+            shutting_down: AtomicBool::new(false),
+        }
+    }
+
+    fn lock_state(&self) -> MutexGuard<'_, LazyToolState> {
+        // Soundness: callers check/replace a single `Option<ToolWorker>` slot without
+        // panicking under the lock; `ToolWorker` panics are isolated on the background thread.
+        lock_single_slot(&self.state)
+    }
+}
+
+impl ToolService for LazyToolWorker {
+    fn submit(&self, request: ToolRequest) -> Result<CancellationToken, ToolWorkerError> {
+        if self.shutting_down.load(Ordering::Acquire) {
+            return Err(ToolWorkerError::Disconnected);
+        }
+        let mut guard = self.lock_state();
+        if self.shutting_down.load(Ordering::Acquire) {
+            return Err(ToolWorkerError::Disconnected);
+        }
+        if guard.worker.as_ref().is_some_and(ToolWorker::is_panicked) {
+            guard.worker = None;
+        }
+        if guard.worker.is_none() {
+            let created = (guard.factory)()?;
+            guard.worker = Some(created);
+        }
+        guard
+            .worker
+            .as_ref()
+            .ok_or(ToolWorkerError::Disconnected)?
+            .submit(request)
+    }
+
+    fn provide_password(
+        &self,
+        key: ToolJobKey,
+        source: PathBuf,
+        mut password: SecretPassword,
+    ) -> Result<(), ToolWorkerError> {
+        let guard = self.lock_state();
+        let Some(worker) = guard.worker.as_ref() else {
+            password.clear();
+            return Err(ToolWorkerError::Disconnected);
+        };
+        worker.provide_password(key, source, password)
+    }
+
+    fn cancel(&self, key: ToolJobKey, cancellation: &CancellationToken) {
+        cancellation.cancel();
+        let guard = self.lock_state();
+        if let Some(worker) = guard.worker.as_ref() {
+            worker.cancel(key, cancellation);
+        }
+    }
+
+    fn try_recv_event(&self) -> Option<ToolEvent> {
+        let guard = self.lock_state();
+        guard.worker.as_ref().and_then(ToolWorker::try_recv_event)
+    }
+
+    fn request_shutdown(&mut self) {
+        self.shutting_down.store(true, Ordering::Release);
+        let mut guard = self.lock_state();
+        if let Some(worker) = guard.worker.as_mut() {
+            worker.request_shutdown();
+        }
+    }
+
+    fn shutdown_until(&mut self, deadline: Instant) -> Result<(), ToolWorkerError> {
+        self.shutting_down.store(true, Ordering::Release);
+        let mut guard = self.lock_state();
+        if let Some(worker) = guard.worker.as_mut() {
+            worker.shutdown_until(deadline)
+        } else {
+            Ok(())
+        }
+    }
+
+    #[cfg(test)]
+    fn shutdown(&mut self) -> Result<(), ToolWorkerError> {
+        self.shutting_down.store(true, Ordering::Release);
+        let mut guard = self.lock_state();
+        if let Some(worker) = guard.worker.as_mut() {
+            worker.shutdown()
+        } else {
+            Ok(())
         }
     }
 }
@@ -577,11 +566,13 @@ struct ToolChannels<'a> {
     terminal: &'a Sender<ToolEvent>,
 }
 
+#[allow(clippy::too_many_arguments)]
 fn worker_loop(
     commands: &Receiver<ToolCommand>,
     channels: &ToolChannels<'_>,
     mut executor: ToolExecutor,
     active: &AtomicBool,
+    panicked: &AtomicBool,
     current_cancellation: &Mutex<Option<CancellationToken>>,
     shutdown: &AtomicBool,
     shutdown_rx: &Receiver<()>,
@@ -599,16 +590,21 @@ fn worker_loop(
             break;
         }
         match command {
-            ToolCommand::Start(request) => run_and_emit(
-                request,
-                channels,
-                &mut executor,
-                active,
-                current_cancellation,
-                &mut pending,
-                shutdown,
-                shutdown_rx,
-            ),
+            ToolCommand::Start(request) => {
+                if !run_and_emit(
+                    request,
+                    channels,
+                    &mut executor,
+                    active,
+                    panicked,
+                    current_cancellation,
+                    &mut pending,
+                    shutdown,
+                    shutdown_rx,
+                ) {
+                    break;
+                }
+            }
             ToolCommand::ProvidePassword {
                 key,
                 source,
@@ -632,16 +628,19 @@ fn worker_loop(
                     continue;
                 }
                 request.replace_password(source, password);
-                run_and_emit(
+                if !run_and_emit(
                     request,
                     channels,
                     &mut executor,
                     active,
+                    panicked,
                     current_cancellation,
                     &mut pending,
                     shutdown,
                     shutdown_rx,
-                );
+                ) {
+                    break;
+                }
             }
             ToolCommand::Cancel(key) => {
                 if pending
@@ -677,14 +676,13 @@ fn run_and_emit(
     channels: &ToolChannels<'_>,
     executor: &mut ToolExecutor,
     active: &AtomicBool,
+    panicked: &AtomicBool,
     current_cancellation: &Mutex<Option<CancellationToken>>,
     pending: &mut Option<(ToolRequest, PathBuf, bool)>,
     shutdown: &AtomicBool,
     shutdown_rx: &Receiver<()>,
-) {
-    let mut guard = current_cancellation
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+) -> bool {
+    let mut guard = lock_single_slot(current_cancellation);
     *guard = Some(request.cancellation());
     drop(guard);
     let key = request.key;
@@ -695,8 +693,12 @@ fn run_and_emit(
         executor(&mut request, Some(&mut emit))
     }));
     let Ok(execution) = execution_result else {
+        // Fail-fast: mark panicked, notify the caller, and exit the loop so `LazyToolWorker`
+        // spawns a clean worker on the next job.
         request.clear_passwords();
         *pending = None;
+        panicked.store(true, Ordering::Release);
+        tracing::error!(key = ?key, "PDF tool worker panicked during execution");
         let _ = send_event(
             channels.terminal,
             ToolEvent::Failed {
@@ -708,7 +710,7 @@ fn run_and_emit(
         );
         active.store(false, Ordering::Release);
         clear_current_cancellation(current_cancellation);
-        return;
+        return false;
     };
     let event = match execution {
         ExecutionResult::Completed(outcome) => {
@@ -731,7 +733,7 @@ fn run_and_emit(
             if send_event(channels.terminal, event, shutdown, shutdown_rx).is_err() {
                 *pending = None;
             }
-            return;
+            return true;
         }
         ExecutionResult::Cancelled => {
             request.clear_passwords();
@@ -745,12 +747,11 @@ fn run_and_emit(
     let _ = send_event(channels.terminal, event, shutdown, shutdown_rx);
     active.store(false, Ordering::Release);
     clear_current_cancellation(current_cancellation);
+    true
 }
 
 fn clear_current_cancellation(current: &Mutex<Option<CancellationToken>>) {
-    let mut guard = current
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut guard = lock_single_slot(current);
     *guard = None;
 }
 
@@ -813,7 +814,7 @@ fn execute_request_inner(
     request: &ToolRequest,
     progress: Option<ProgressCallback<'_>>,
 ) -> Result<ToolOutcome, ToolFailure> {
-    match &request.operation {
+    match request.operation() {
         ToolOperation::Merge { inputs, output } => execute_merge(request, inputs, output, progress),
         ToolOperation::Extract {
             source,
@@ -906,7 +907,7 @@ fn execute_merge(
         .iter()
         .map(|source| PdfOperationInput::new(source, request.password_for(source)))
         .collect::<Vec<_>>();
-    run_with_ctx(&request.cancellation, progress, |ctx| {
+    run_with_ctx(&request.cancellation(), progress, |ctx| {
         PdfOperations::merge_files_with_context(&entries, staged.path(), ctx)
     })
     .map_err(|error| operation_error(inputs.first().map(PathBuf::as_path), error))?;
@@ -930,7 +931,7 @@ fn execute_extract(
         .map_err(|error| ToolFailure::Failed(format_error_with_source(&error)))?;
     let staged = tempfile::NamedTempFile::new_in(parent_directory(output))
         .map_err(|error| ToolFailure::Failed(format_error_with_source(&error)))?;
-    run_with_ctx(&request.cancellation, progress, |ctx| {
+    run_with_ctx(&request.cancellation(), progress, |ctx| {
         PdfOperations::extract_pages_with_context(
             source,
             &pages,
@@ -960,7 +961,7 @@ fn execute_split_all(
         .prefix(".barepdf-split-")
         .tempdir_in(output_parent)
         .map_err(|error| ToolFailure::Failed(format_error_with_source(&error)))?;
-    let paths = run_with_ctx(&request.cancellation, progress, |ctx| {
+    let paths = run_with_ctx(&request.cancellation(), progress, |ctx| {
         PdfOperations::split_into_single_pages_with_context(
             source,
             staging.path(),
@@ -993,7 +994,7 @@ fn execute_split_ranges(
         .tempdir_in(output_parent)
         .map_err(|error| ToolFailure::Failed(format_error_with_source(&error)))?;
     let spec_refs = range_specs.iter().map(String::as_str).collect::<Vec<_>>();
-    let paths = run_with_ctx(&request.cancellation, progress, |ctx| {
+    let paths = run_with_ctx(&request.cancellation(), progress, |ctx| {
         PdfOperations::split_by_ranges_with_context(
             source,
             &spec_refs,
@@ -1023,7 +1024,7 @@ fn execute_images_to_pdf(
     let staged = tempfile::NamedTempFile::new_in(parent_directory(output))
         .map_err(|error| ToolFailure::Failed(format_error_with_source(&error)))?;
     let decoder = PlatformImageDecoder;
-    run_with_ctx(&request.cancellation, progress, |ctx| {
+    run_with_ctx(&request.cancellation(), progress, |ctx| {
         PdfOperations::images_to_pdf_with_context(
             image_paths,
             staged.path(),
@@ -1053,7 +1054,7 @@ fn execute_delete(
         .map_err(|error| ToolFailure::Failed(format_error_with_source(&error)))?;
     let staged = tempfile::NamedTempFile::new_in(parent_directory(output))
         .map_err(|error| ToolFailure::Failed(format_error_with_source(&error)))?;
-    run_with_ctx(&request.cancellation, progress, |ctx| {
+    run_with_ctx(&request.cancellation(), progress, |ctx| {
         PdfOperations::delete_pages_with_context(
             source,
             &pages,
@@ -1087,7 +1088,7 @@ fn execute_rotate(
         .collect::<Vec<_>>();
     let staged = tempfile::NamedTempFile::new_in(parent_directory(output))
         .map_err(|error| ToolFailure::Failed(format_error_with_source(&error)))?;
-    run_with_ctx(&request.cancellation, progress, |ctx| {
+    run_with_ctx(&request.cancellation(), progress, |ctx| {
         PdfOperations::rotate_pages_with_context(
             source,
             &rotations,
@@ -1152,7 +1153,7 @@ fn execute_crop(
     preflight(&backend, source, request.password_for(source))?;
     let staged = tempfile::NamedTempFile::new_in(parent_directory(output))
         .map_err(|error| ToolFailure::Failed(format_error_with_source(&error)))?;
-    run_with_ctx(&request.cancellation, progress, |ctx| {
+    run_with_ctx(&request.cancellation(), progress, |ctx| {
         PdfOperations::crop_pages_with_context(
             source,
             crops,
@@ -1180,7 +1181,7 @@ fn execute_reorder(
     preflight(&backend, source, request.password_for(source))?;
     let staged = tempfile::NamedTempFile::new_in(parent_directory(output))
         .map_err(|error| ToolFailure::Failed(format_error_with_source(&error)))?;
-    run_with_ctx(&request.cancellation, progress, |ctx| {
+    run_with_ctx(&request.cancellation(), progress, |ctx| {
         PdfOperations::reorder_pages_with_context(
             source,
             new_order,
@@ -1209,7 +1210,7 @@ fn execute_compress(
     check_cancel(request)?;
     let staged = tempfile::NamedTempFile::new_in(parent_directory(output))
         .map_err(|error| ToolFailure::Failed(format_error_with_source(&error)))?;
-    let report = run_with_ctx(&request.cancellation, progress, |ctx| {
+    let report = run_with_ctx(&request.cancellation(), progress, |ctx| {
         PdfOperations::compress_pdf_with_context(
             source,
             mode,
@@ -1305,6 +1306,23 @@ fn persist_file(staged: tempfile::NamedTempFile, output: &Path) -> Result<(), To
         .map_err(|error| ToolFailure::Failed(format_error_with_source(&error.error)))
 }
 
+fn rollback_moved_entries(moved: Vec<(PathBuf, PathBuf)>, candidate: &Path) {
+    for (dst, src) in moved.into_iter().rev() {
+        if let Err(error) = std::fs::rename(&dst, &src) {
+            tracing::warn!(
+                error = %crate::diagnostics::redact_sensitive_info(&error.to_string()),
+                "Failed to roll back moved split file"
+            );
+        }
+    }
+    if let Err(error) = std::fs::remove_dir(candidate) {
+        tracing::warn!(
+            error = %crate::diagnostics::redact_sensitive_info(&error.to_string()),
+            "Failed to remove split output directory during rollback"
+        );
+    }
+}
+
 fn move_staging_to_unique_dir(
     staging: tempfile::TempDir,
     parent: &Path,
@@ -1318,62 +1336,48 @@ fn move_staging_to_unique_dir(
         };
         let candidate = parent.join(name);
         // Atomically claim the destination directory name so neither empty nor
-        // non-empty existing directories can be overwritten on Windows or Unix.
+        // non-empty existing directories can be overwritten.
         match std::fs::create_dir(&candidate) {
             Ok(()) => {}
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
             Err(error) => return Err(ToolFailure::Failed(format_error_with_source(&error))),
         }
-        #[cfg(not(windows))]
-        {
-            match std::fs::rename(staging.path(), &candidate) {
-                Ok(()) => {
-                    let _ = staging.keep();
-                    return Ok(candidate);
+        let entries = match std::fs::read_dir(staging.path()) {
+            Ok(entries) => entries,
+            Err(error) => {
+                if let Err(rm_err) = std::fs::remove_dir(&candidate) {
+                    tracing::warn!(
+                        error = %crate::diagnostics::redact_sensitive_info(&rm_err.to_string()),
+                        "Failed to remove empty split output directory after read_dir failure"
+                    );
                 }
-                Err(error) => {
-                    let _ = std::fs::remove_dir(&candidate);
-                    return Err(ToolFailure::Failed(format_error_with_source(&error)));
-                }
+                return Err(ToolFailure::Failed(format_error_with_source(&error)));
             }
-        }
-        #[cfg(windows)]
-        {
-            let entries = match std::fs::read_dir(staging.path()) {
-                Ok(entries) => entries,
+        };
+        let mut moved = Vec::new();
+        for entry in entries {
+            let entry = match entry {
+                Ok(entry) => entry,
                 Err(error) => {
-                    let _ = std::fs::remove_dir(&candidate);
+                    rollback_moved_entries(moved, &candidate);
                     return Err(ToolFailure::Failed(format_error_with_source(&error)));
                 }
             };
-            let mut moved = Vec::new();
-            for entry in entries {
-                let entry = match entry {
-                    Ok(entry) => entry,
-                    Err(error) => {
-                        for (dst, src) in moved.into_iter().rev() {
-                            let _ = std::fs::rename(dst, src);
-                        }
-                        let _ = std::fs::remove_dir(&candidate);
-                        return Err(ToolFailure::Failed(format_error_with_source(&error)));
-                    }
-                };
-                let src = entry.path();
-                let dst = candidate.join(entry.file_name());
-                if let Err(error) = std::fs::rename(&src, &dst) {
-                    for (prev_dst, prev_src) in moved.into_iter().rev() {
-                        let _ = std::fs::rename(prev_dst, prev_src);
-                    }
-                    let _ = std::fs::remove_dir(&candidate);
-                    return Err(ToolFailure::Failed(format_error_with_source(&error)));
-                }
-                moved.push((dst, src));
+            let src = entry.path();
+            let dst = candidate.join(entry.file_name());
+            if let Err(error) = std::fs::rename(&src, &dst) {
+                rollback_moved_entries(moved, &candidate);
+                return Err(ToolFailure::Failed(format_error_with_source(&error)));
             }
-            if let Err(error) = staging.close() {
-                tracing::debug!(%error, "Failed to remove split staging directory");
-            }
-            return Ok(candidate);
+            moved.push((dst, src));
         }
+        if let Err(error) = staging.close() {
+            tracing::warn!(
+                error = %crate::diagnostics::redact_sensitive_info(&error.to_string()),
+                "Failed to remove split staging directory"
+            );
+        }
+        return Ok(candidate);
     }
     Err(ToolFailure::Failed(
         "could not allocate a unique split output directory".into(),
@@ -1381,12 +1385,13 @@ fn move_staging_to_unique_dir(
 }
 
 #[cfg(test)]
-#[allow(deprecated)]
 mod tests {
     use super::{
-        operation_error, persist_file, ExecutionResult, PageIndex, PdfError, SecretPassword,
-        ToolEvent, ToolFailure, ToolJobKey, ToolOperation, ToolTask, ToolWorker, ToolWorkerError,
+        operation_error, persist_file, ExecutionResult, LazyToolWorker, PageIndex, PdfError,
+        SecretPassword, ToolEvent, ToolFailure, ToolJobKey, ToolOperation, ToolService, ToolWorker,
+        ToolWorkerError,
     };
+    use barepdf_pdf::PdfOperationStage;
     use std::fs;
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicBool, Ordering};
@@ -1517,8 +1522,9 @@ mod tests {
     }
 
     #[test]
-    fn panic_in_executor_does_not_leave_worker_zombie_and_worker_can_accept_subsequent_job() {
+    fn panic_in_executor_fails_fast_and_lazy_worker_spawns_fresh_worker_for_next_job() {
         use std::sync::atomic::AtomicUsize;
+
         let counter = Arc::new(AtomicUsize::new(0));
         let worker_counter = counter.clone();
         let worker = ToolWorker::spawn_with_executor(move |_request| {
@@ -1539,16 +1545,64 @@ mod tests {
                 if key == first && message.contains("panicked")
         ));
 
-        // Worker must not be in zombie/busy state; subsequent job succeeds
+        while !worker.is_panicked() {
+            std::thread::yield_now();
+        }
         let second = ToolJobKey::new(102, 1, 1);
-        let _ = worker.submit_test_job(second).expect("second job queues");
-        let event2 = worker
-            .recv_event_timeout(Duration::from_secs(1))
-            .expect("event received");
         assert!(matches!(
-            event2,
-            ToolEvent::Completed { key, .. } if key == second
+            worker.submit_test_job(second),
+            Err(ToolWorkerError::Panicked)
         ));
+
+        // LazyToolWorker spawns on first submit and replaces a panicked worker on the next job.
+        let lazy_counter = Arc::new(AtomicUsize::new(0));
+        let lazy_factory_counter = lazy_counter.clone();
+        let mut lazy = LazyToolWorker::with_factory(Box::new(move || {
+            let worker_counter = lazy_factory_counter.clone();
+            ToolWorker::spawn_with_executor(move |_request| {
+                let attempt = worker_counter.fetch_add(1, Ordering::SeqCst);
+                assert_ne!(attempt, 0, "intentional lazy tool worker panic");
+                ExecutionResult::Completed(super::ToolOutcome::Test)
+            })
+        }));
+
+        let k1 = ToolJobKey::new(103, 1, 1);
+        let _ = lazy
+            .submit(super::ToolRequest::new(k1, ToolOperation::Test))
+            .expect("first lazy job submits");
+        let mut ev1 = None;
+        for _ in 0..100 {
+            if let Some(ev) = lazy.try_recv_event() {
+                ev1 = Some(ev);
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(matches!(
+            ev1,
+            Some(ToolEvent::Failed { key, ref message })
+                if key == k1 && message.contains("panicked")
+        ));
+
+        let k2 = ToolJobKey::new(104, 1, 1);
+        let _ = lazy
+            .submit(super::ToolRequest::new(k2, ToolOperation::Test))
+            .expect("second lazy job respawns fresh worker");
+        let mut ev2 = None;
+        for _ in 0..100 {
+            if let Some(ev) = lazy.try_recv_event() {
+                ev2 = Some(ev);
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(matches!(
+            ev2,
+            Some(ToolEvent::Completed { key, .. }) if key == k2
+        ));
+        assert!(lazy
+            .shutdown_until(Instant::now() + Duration::from_millis(250))
+            .is_ok());
     }
 
     #[test]
@@ -1638,9 +1692,9 @@ mod tests {
     }
 
     #[test]
-    fn tool_task_supports_crop_and_reorder() {
+    fn tool_operation_supports_crop_and_reorder() {
         use barepdf_core::{CompressionMode, PageCropRect, PageIndex};
-        let crop_op = ToolTask::Crop {
+        let crop_op = ToolOperation::Crop {
             source: PathBuf::from("in.pdf"),
             crops: vec![PageCropRect {
                 page_index: PageIndex::zero(),
@@ -1653,14 +1707,17 @@ mod tests {
         };
         assert!(matches!(crop_op, ToolOperation::Crop { .. }));
 
-        let reorder_op = ToolTask::Reorder {
+        let reorder_op = ToolOperation::Reorder {
             source: PathBuf::from("in.pdf"),
-            new_order: vec![PageIndex::from_raw(1), PageIndex::from_raw(0)],
+            new_order: vec![
+                PageIndex::try_from_raw(1).expect("valid page index"),
+                PageIndex::zero(),
+            ],
             output: PathBuf::from("reorder.pdf"),
         };
         assert!(matches!(reorder_op, ToolOperation::Reorder { .. }));
 
-        let compress_op = ToolTask::Compress {
+        let compress_op = ToolOperation::Compress {
             source: PathBuf::from("in.pdf"),
             mode: CompressionMode::Balanced,
             output: PathBuf::from("compressed.pdf"),
@@ -1673,7 +1730,7 @@ mod tests {
         let key = ToolJobKey::new(9, 2, 5);
         let progress = ToolEvent::Progress {
             key,
-            stage: super::PdfOperationStage::ProcessingPage,
+            stage: PdfOperationStage::ProcessingPage,
             current: 2,
             total: 4,
             detail: "page 2/4".into(),
@@ -1706,25 +1763,25 @@ mod tests {
         let worker = ToolWorker::spawn_with_progress_executor(|_request, mut progress| {
             if let Some(cb) = progress.as_mut() {
                 cb(super::PdfOperationProgress {
-                    stage: super::PdfOperationStage::Preparing,
+                    stage: PdfOperationStage::Preparing,
                     current: 0,
                     total: 2,
                     detail: "preparing".into(),
                 });
                 cb(super::PdfOperationProgress {
-                    stage: super::PdfOperationStage::ProcessingPage,
+                    stage: PdfOperationStage::ProcessingPage,
                     current: 1,
                     total: 2,
                     detail: "page 1".into(),
                 });
                 cb(super::PdfOperationProgress {
-                    stage: super::PdfOperationStage::ProcessingPage,
+                    stage: PdfOperationStage::ProcessingPage,
                     current: 2,
                     total: 2,
                     detail: "page 2".into(),
                 });
                 cb(super::PdfOperationProgress {
-                    stage: super::PdfOperationStage::Finalizing,
+                    stage: PdfOperationStage::Finalizing,
                     current: 2,
                     total: 2,
                     detail: "done".into(),
@@ -1754,7 +1811,7 @@ mod tests {
             &received[0],
             ToolEvent::Progress {
                 key: k,
-                stage: super::PdfOperationStage::Preparing,
+                stage: PdfOperationStage::Preparing,
                 current: 0,
                 total: 2,
                 detail,
@@ -1763,7 +1820,7 @@ mod tests {
         assert!(matches!(
             &received[1],
             ToolEvent::Progress {
-                stage: super::PdfOperationStage::ProcessingPage,
+                stage: PdfOperationStage::ProcessingPage,
                 current: 1,
                 total: 2,
                 ..
@@ -1772,7 +1829,7 @@ mod tests {
         assert!(matches!(
             &received[2],
             ToolEvent::Progress {
-                stage: super::PdfOperationStage::ProcessingPage,
+                stage: PdfOperationStage::ProcessingPage,
                 current: 2,
                 total: 2,
                 ..
@@ -1781,7 +1838,7 @@ mod tests {
         assert!(matches!(
             &received[3],
             ToolEvent::Progress {
-                stage: super::PdfOperationStage::Finalizing,
+                stage: PdfOperationStage::Finalizing,
                 current: 2,
                 total: 2,
                 ..
@@ -1801,7 +1858,7 @@ mod tests {
                     u32::try_from(super::EVENT_CAPACITY * 4).expect("event capacity fits in u32");
                 for step in 1..=total_steps {
                     cb(super::PdfOperationProgress {
-                        stage: super::PdfOperationStage::ProcessingPage,
+                        stage: PdfOperationStage::ProcessingPage,
                         current: step,
                         total: total_steps,
                         detail: format!("step {step}"),
@@ -1900,7 +1957,7 @@ mod tests {
         let deadline = Instant::now() + Duration::from_secs(5);
         while Instant::now() < deadline {
             if let Some(ToolEvent::Progress {
-                stage: super::PdfOperationStage::ProcessingPage,
+                stage: PdfOperationStage::ProcessingPage,
                 ..
             }) = worker.recv_event_timeout(Duration::from_millis(20))
             {

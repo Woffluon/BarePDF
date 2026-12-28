@@ -6,7 +6,7 @@ use std::io::{BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{mpsc, Mutex, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const MAX_PREFERENCES_FILE_BYTES: u64 = 1024 * 1024; // 1 MiB limit
 const PREFS_QUEUE_CAPACITY: usize = 64;
@@ -47,58 +47,15 @@ pub enum PreferencesLoadError {
     Oversized { size: u64 },
 }
 
-#[cfg(any(not(windows), test))]
-fn is_absolute_xdg_path(path: &Path) -> bool {
-    #[cfg(windows)]
-    {
-        path.to_str().is_some_and(|text| text.starts_with('/')) || path.is_absolute()
-    }
-    #[cfg(not(windows))]
-    {
-        path.is_absolute()
-    }
-}
-
-#[cfg(any(not(windows), test))]
-fn resolve_xdg_config_path(
-    xdg_config_home: Option<&std::ffi::OsStr>,
-    home: Option<&std::ffi::OsStr>,
-) -> PathBuf {
-    if let Some(xdg) = xdg_config_home.filter(|value| !value.is_empty()) {
-        let path = PathBuf::from(xdg);
-        if is_absolute_xdg_path(&path) {
-            return path.join("barepdf").join("config.json");
-        }
-    }
-    if let Some(home_dir) = home.filter(|value| !value.is_empty()) {
-        return PathBuf::from(home_dir)
-            .join(".config")
-            .join("barepdf")
-            .join("config.json");
-    }
-    PathBuf::from("config.json")
-}
-
 #[must_use]
 pub(crate) fn default_config_path() -> PathBuf {
-    #[cfg(windows)]
-    {
-        std::env::var_os("APPDATA")
-            .filter(|value| !value.is_empty())
-            .or_else(|| std::env::var_os("LOCALAPPDATA").filter(|value| !value.is_empty()))
-            .map_or_else(
-                || PathBuf::from("config.json"),
-                |app_data| PathBuf::from(app_data).join("BarePDF").join("config.json"),
-            )
-    }
-
-    #[cfg(not(windows))]
-    {
-        resolve_xdg_config_path(
-            std::env::var_os("XDG_CONFIG_HOME").as_deref(),
-            std::env::var_os("HOME").as_deref(),
+    std::env::var_os("APPDATA")
+        .filter(|value| !value.is_empty())
+        .or_else(|| std::env::var_os("LOCALAPPDATA").filter(|value| !value.is_empty()))
+        .map_or_else(
+            || PathBuf::from("config.json"),
+            |app_data| PathBuf::from(app_data).join("BarePDF").join("config.json"),
         )
-    }
 }
 
 /// Reads preferences while enforcing size bounds and sanitizing values.
@@ -135,10 +92,7 @@ pub(crate) fn try_load_from_file(path: &Path) -> Result<UserPreferences, Prefere
         });
     }
 
-    let content = std::str::from_utf8(&bytes).map_err(|error| {
-        PreferencesLoadError::Read(std::io::Error::new(std::io::ErrorKind::InvalidData, error))
-    })?;
-    let mut prefs: UserPreferences = serde_json::from_str(content)?;
+    let mut prefs: UserPreferences = serde_json::from_slice(&bytes)?;
     prefs.sanitize_bounds();
     Ok(prefs)
 }
@@ -155,7 +109,14 @@ pub(crate) fn load(path: &Path) -> UserPreferences {
         }
         Err(error) => {
             let corrupt_path = path.with_extension("json.corrupt");
-            let _ = fs::rename(path, &corrupt_path);
+            if let Err(rename_error) = fs::rename(path, &corrupt_path) {
+                if rename_error.kind() != std::io::ErrorKind::NotFound {
+                    crate::diagnostics::warn_redacted(
+                        crate::diagnostics::DiagnosticEvent::PreferencesLoad,
+                        &rename_error,
+                    );
+                }
+            }
             crate::diagnostics::warn_redacted(
                 crate::diagnostics::DiagnosticEvent::PreferencesLoad,
                 &error,
@@ -205,9 +166,15 @@ struct PrefsSaveRequest {
     done: Option<mpsc::SyncSender<bool>>,
 }
 
-fn get_prefs_sender() -> Option<&'static mpsc::SyncSender<PrefsSaveRequest>> {
-    static SENDER: OnceLock<Option<mpsc::SyncSender<PrefsSaveRequest>>> = OnceLock::new();
-    SENDER
+enum PrefsWorkerMessage {
+    Save(Box<PrefsSaveRequest>),
+    Flush(mpsc::SyncSender<bool>),
+}
+
+static PREFS_SENDER: OnceLock<Option<mpsc::SyncSender<PrefsWorkerMessage>>> = OnceLock::new();
+
+fn get_prefs_sender() -> Option<&'static mpsc::SyncSender<PrefsWorkerMessage>> {
+    PREFS_SENDER
         .get_or_init(|| {
             let (sender, receiver) = mpsc::sync_channel(PREFS_QUEUE_CAPACITY);
             match std::thread::Builder::new()
@@ -224,37 +191,58 @@ fn get_prefs_sender() -> Option<&'static mpsc::SyncSender<PrefsSaveRequest>> {
         .as_ref()
 }
 
-fn run_prefs_worker(receiver: &mpsc::Receiver<PrefsSaveRequest>) {
-    while let Ok(mut request) = receiver.recv() {
+fn run_prefs_worker(receiver: &mpsc::Receiver<PrefsWorkerMessage>) {
+    while let Ok(message) = receiver.recv() {
+        let mut request = match message {
+            PrefsWorkerMessage::Save(request) => *request,
+            PrefsWorkerMessage::Flush(flush_tx) => {
+                if flush_tx.send(true).is_err() {
+                    tracing::debug!("preferences flush waiter dropped before completion");
+                }
+                continue;
+            }
+        };
         let mut done_senders = Vec::new();
         if let Some(done) = request.done.take() {
             done_senders.push(done);
         }
+        let mut flush_waiters = Vec::new();
 
-        while let Ok(next) = receiver.try_recv() {
-            if next.path == request.path {
-                if next.seq >= request.seq {
-                    request.preferences = next.preferences;
-                    request.seq = next.seq;
-                }
-                if let Some(done) = next.done {
-                    done_senders.push(done);
-                }
-            } else {
-                let res = save_to_file_with_seq(&request.preferences, &request.path, request.seq);
-                let ok = res.is_ok();
-                if let Err(ref error) = res {
-                    diagnostics::warn_redacted(DiagnosticEvent::PreferencesSave, error);
-                }
-                for tx in done_senders.drain(..) {
-                    if tx.send(ok).is_err() {
-                        tracing::debug!("preferences save waiter dropped before completion");
+        while let Ok(next_msg) = receiver.try_recv() {
+            match next_msg {
+                PrefsWorkerMessage::Save(next) => {
+                    if next.path == request.path {
+                        if next.seq >= request.seq {
+                            request.preferences = next.preferences;
+                            request.seq = next.seq;
+                        }
+                        if let Some(done) = next.done {
+                            done_senders.push(done);
+                        }
+                    } else {
+                        let res =
+                            save_to_file_with_seq(&request.preferences, &request.path, request.seq);
+                        let ok = res.is_ok();
+                        if let Err(ref error) = res {
+                            diagnostics::warn_redacted(DiagnosticEvent::PreferencesSave, error);
+                        }
+                        for tx in done_senders.drain(..) {
+                            if tx.send(ok).is_err() {
+                                tracing::debug!(
+                                    "preferences save waiter dropped before completion"
+                                );
+                            }
+                        }
+
+                        request = *next;
+                        if let Some(done) = request.done.take() {
+                            done_senders.push(done);
+                        }
                     }
                 }
-
-                request = next;
-                if let Some(done) = request.done.take() {
-                    done_senders.push(done);
+                PrefsWorkerMessage::Flush(flush_tx) => {
+                    flush_waiters.push(flush_tx);
+                    break;
                 }
             }
         }
@@ -267,6 +255,11 @@ fn run_prefs_worker(receiver: &mpsc::Receiver<PrefsSaveRequest>) {
         for tx in done_senders {
             if tx.send(ok).is_err() {
                 tracing::debug!("preferences save waiter dropped before completion");
+            }
+        }
+        for tx in flush_waiters {
+            if tx.send(ok).is_err() {
+                tracing::debug!("preferences flush waiter dropped before completion");
             }
         }
     }
@@ -284,7 +277,7 @@ pub(crate) fn persist_preferences_async(
             seq,
             done: None,
         };
-        match sender.try_send(req) {
+        match sender.try_send(PrefsWorkerMessage::Save(Box::new(req))) {
             Ok(()) => return true,
             Err(mpsc::TrySendError::Full(_)) => {
                 diagnostics::warn_redacted(
@@ -321,7 +314,7 @@ pub(crate) fn persist_preferences_sync(
             seq,
             done: Some(tx),
         };
-        match sender.try_send(req) {
+        match sender.try_send(PrefsWorkerMessage::Save(Box::new(req))) {
             Ok(()) => {
                 return match rx.recv_timeout(Duration::from_secs(5)) {
                     Ok(ok) => ok,
@@ -363,6 +356,58 @@ pub(crate) fn persist_preferences_sync(
         return false;
     }
     true
+}
+
+/// Flushes any previously queued asynchronous preference writes up to `timeout`.
+pub(crate) fn flush_preferences(timeout: Duration) -> bool {
+    let Some(Some(sender)) = PREFS_SENDER.get() else {
+        return true;
+    };
+    let deadline = Instant::now() + timeout;
+    let (tx, rx) = mpsc::sync_channel(1);
+    let mut message = PrefsWorkerMessage::Flush(tx);
+    loop {
+        match sender.try_send(message) {
+            Ok(()) => break,
+            Err(mpsc::TrySendError::Full(returned)) => {
+                let remaining = deadline.saturating_duration_since(Instant::now());
+                if remaining.is_zero() {
+                    diagnostics::warn_redacted(
+                        DiagnosticEvent::PreferencesSave,
+                        &"preferences flush timed out while queue was full",
+                    );
+                    return false;
+                }
+                message = returned;
+                std::thread::sleep(remaining.min(Duration::from_millis(1)));
+            }
+            Err(mpsc::TrySendError::Disconnected(_)) => {
+                diagnostics::warn_redacted(
+                    DiagnosticEvent::PreferencesSave,
+                    &"preferences worker disconnected during flush",
+                );
+                return false;
+            }
+        }
+    }
+    let remaining = deadline.saturating_duration_since(Instant::now());
+    match rx.recv_timeout(remaining) {
+        Ok(ok) => ok,
+        Err(mpsc::RecvTimeoutError::Timeout) => {
+            diagnostics::warn_redacted(
+                DiagnosticEvent::PreferencesSave,
+                &"preferences flush timed out waiting for worker",
+            );
+            false
+        }
+        Err(mpsc::RecvTimeoutError::Disconnected) => {
+            diagnostics::warn_redacted(
+                DiagnosticEvent::PreferencesSave,
+                &"preferences worker disconnected while waiting for flush",
+            );
+            false
+        }
+    }
 }
 
 #[cfg(test)]
@@ -570,44 +615,6 @@ mod tests {
     }
 
     #[test]
-    fn resolve_xdg_config_path_honors_absolute_xdg_then_home_then_fallback() {
-        use std::ffi::OsStr;
-
-        assert_eq!(
-            resolve_xdg_config_path(Some(OsStr::new("/xdg/config")), Some(OsStr::new("/home/u"))),
-            PathBuf::from("/xdg/config")
-                .join("barepdf")
-                .join("config.json")
-        );
-        // Relative or empty XDG_CONFIG_HOME falls back to HOME/.config
-        assert_eq!(
-            resolve_xdg_config_path(
-                Some(OsStr::new("relative/config")),
-                Some(OsStr::new("/home/u")),
-            ),
-            PathBuf::from("/home/u")
-                .join(".config")
-                .join("barepdf")
-                .join("config.json")
-        );
-        assert_eq!(
-            resolve_xdg_config_path(Some(OsStr::new("")), Some(OsStr::new("/home/u"))),
-            PathBuf::from("/home/u")
-                .join(".config")
-                .join("barepdf")
-                .join("config.json")
-        );
-        assert_eq!(
-            resolve_xdg_config_path(None, None),
-            PathBuf::from("config.json")
-        );
-        assert_eq!(
-            resolve_xdg_config_path(Some(OsStr::new("")), Some(OsStr::new(""))),
-            PathBuf::from("config.json")
-        );
-    }
-
-    #[test]
     fn try_load_from_file_enforces_exact_byte_bound_and_regular_file_check() {
         let directory = tempfile::tempdir().expect("create temp directory");
 
@@ -643,15 +650,14 @@ mod tests {
             PreferencesLoadError::Oversized { size } if size == MAX_PREFERENCES_FILE_BYTES + 1
         ));
 
-        // Invalid UTF-8 returns Read(InvalidData)
+        // Invalid UTF-8 fails single-pass JSON parsing and self-heals to .json.corrupt via load()
         let utf8_path = directory.path().join("bad_utf8.json");
         fs::write(&utf8_path, [0xFF_u8, 0xFE_u8]).expect("write invalid utf8");
         let utf8_err = try_load_from_file(&utf8_path).expect_err("invalid utf8 must fail");
-        assert!(matches!(
-            utf8_err,
-            PreferencesLoadError::Read(ref io_err)
-                if io_err.kind() == std::io::ErrorKind::InvalidData
-        ));
+        assert!(matches!(utf8_err, PreferencesLoadError::Parse(_)));
+        let healed = load(&utf8_path);
+        assert_eq!(healed.theme, ThemeMode::System);
+        assert!(utf8_path.with_extension("json.corrupt").exists());
     }
 
     #[test]
@@ -682,12 +688,12 @@ mod tests {
                     last_window_width: 1000 + i,
                     ..UserPreferences::default()
                 };
-                let _ = sender.try_send(PrefsSaveRequest {
+                let _ = sender.try_send(PrefsWorkerMessage::Save(Box::new(PrefsSaveRequest {
                     preferences: prefs,
                     path: path.clone(),
                     seq: next_prefs_seq(),
                     done: None,
-                });
+                })));
             }
         }
 
@@ -699,6 +705,22 @@ mod tests {
 
         let loaded = load(&path);
         assert_eq!(loaded.last_window_width, 9999);
+    }
+
+    #[test]
+    fn flush_preferences_drains_pending_async_writes() {
+        let temp_dir = tempfile::tempdir().expect("create temp dir");
+        let path = temp_dir.path().join("config_flush.json");
+        let prefs = UserPreferences {
+            last_window_width: 4321,
+            ..UserPreferences::default()
+        };
+
+        assert!(persist_preferences_async(&prefs, &path));
+        assert!(flush_preferences(Duration::from_secs(5)));
+
+        let loaded = try_load_from_file(&path).expect("flushed preferences readable");
+        assert_eq!(loaded.last_window_width, 4321);
     }
 
     #[test]

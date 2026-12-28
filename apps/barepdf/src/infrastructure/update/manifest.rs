@@ -1,11 +1,11 @@
 use super::transport::{get_with_redirects_with_tag, RequestTarget};
 use super::{UpdateFailure, CURRENT_VERSION};
+pub(crate) use crate::application::ports::VerifiedUpdate;
 use ed25519_dalek::{Signature, VerifyingKey};
 use semver::Version;
 use serde::Deserialize;
 use std::io::Read;
 use std::sync::atomic::AtomicBool;
-use std::sync::Arc;
 use std::time::Duration;
 use ureq::Agent;
 
@@ -28,65 +28,6 @@ const MAX_INSTALLER_BYTES: u64 = 256 * 1024 * 1024;
 const METADATA_TIMEOUT: Duration = Duration::from_secs(30);
 const UPDATE_PUBLIC_KEY_HEX: &str = include_str!("../../../../../assets/update-public-key.hex");
 
-#[derive(Debug, PartialEq, Eq)]
-struct VerifiedUpdateInner {
-    version: String,
-    release_url: String,
-    release_notes: String,
-    installer_url: String,
-    installer_sha256: String,
-    installer_size: u64,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct VerifiedUpdate(Arc<VerifiedUpdateInner>);
-
-impl VerifiedUpdate {
-    pub(crate) fn version(&self) -> &str {
-        &self.0.version
-    }
-
-    pub(crate) fn release_url(&self) -> &str {
-        &self.0.release_url
-    }
-
-    pub(crate) fn release_notes(&self) -> &str {
-        &self.0.release_notes
-    }
-
-    pub(super) fn installer_url(&self) -> &str {
-        &self.0.installer_url
-    }
-
-    pub(super) fn installer_sha256(&self) -> &str {
-        &self.0.installer_sha256
-    }
-
-    pub(super) fn installer_size(&self) -> u64 {
-        self.0.installer_size
-    }
-
-    #[cfg(test)]
-    pub(crate) fn for_test(version: &str, installer_sha256: String, installer_size: u64) -> Self {
-        #[cfg(target_os = "linux")]
-        let installer_url = format!(
-            "https://github.com/Woffluon/BarePDF/releases/download/v{version}/barepdf_{version}_amd64.deb"
-        );
-        #[cfg(not(target_os = "linux"))]
-        let installer_url = format!(
-            "https://github.com/Woffluon/BarePDF/releases/download/v{version}/BarePDF-Setup-x64-v{version}.exe"
-        );
-        Self(Arc::new(VerifiedUpdateInner {
-            version: version.to_owned(),
-            release_url: format!("https://github.com/Woffluon/BarePDF/releases/tag/v{version}"),
-            release_notes: String::new(),
-            installer_url,
-            installer_sha256,
-            installer_size,
-        }))
-    }
-}
-
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct UpdateManifest {
@@ -97,7 +38,6 @@ struct UpdateManifest {
     release_notes: String,
     #[serde(default)]
     expires_at: Option<u64>,
-    #[cfg_attr(not(windows), allow(dead_code))]
     installer: InstallerManifest,
     #[serde(default)]
     #[allow(dead_code)]
@@ -417,75 +357,30 @@ pub(super) fn parse_manifest(
         return Ok(None);
     }
     validate_release_url(&manifest.release_url, &manifest.version)?;
-    #[cfg(target_os = "linux")]
-    let (installer_url, installer_sha256, installer_size) =
-        linux_installer_from_manifest(&manifest)?;
-    #[cfg(not(target_os = "linux"))]
-    let (installer_url, installer_sha256, installer_size) = {
-        validate_installer_url(&manifest.installer.url, &manifest.version)?;
-        let hash = manifest.installer.sha256.to_ascii_lowercase();
-        if hash.len() != 64 || !hash.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-            return Err(UpdateFailure::Rejected("Invalid installer SHA-256"));
-        }
-        if manifest.installer.size == 0 || manifest.installer.size > MAX_INSTALLER_BYTES {
-            return Err(UpdateFailure::Rejected(
-                "Installer size is outside the allowed range",
-            ));
-        }
-        (manifest.installer.url, hash, manifest.installer.size)
-    };
-    Ok(Some(VerifiedUpdate(Arc::new(VerifiedUpdateInner {
-        version: manifest.version,
-        release_url: manifest.release_url,
-        release_notes: manifest.release_notes,
-        installer_url,
-        installer_sha256,
-        installer_size,
-    }))))
-}
-
-/// Selects the Linux installer identity from the manifest's `deb` entry. A manifest without a
-/// `deb` entry is rejected before any download: reusing the Windows `.exe` checksum and size
-/// for a fabricated deb URL would only surface after a ~100 MB wasted download.
-#[cfg(any(target_os = "linux", test))]
-fn linux_installer_from_manifest(
-    manifest: &UpdateManifest,
-) -> Result<(String, String, u64), UpdateFailure> {
-    let Some(deb) = manifest.deb.as_ref() else {
-        return Err(UpdateFailure::Rejected("manifest lacks deb entry"));
-    };
-    validate_deb_url(&deb.url, &manifest.version)?;
-    let hash = deb.sha256.to_ascii_lowercase();
+    validate_installer_url(&manifest.installer.url, &manifest.version)?;
+    let hash = manifest.installer.sha256.to_ascii_lowercase();
     if hash.len() != 64 || !hash.bytes().all(|byte| byte.is_ascii_hexdigit()) {
         return Err(UpdateFailure::Rejected("Invalid installer SHA-256"));
     }
-    if deb.size == 0 || deb.size > MAX_INSTALLER_BYTES {
+    if manifest.installer.size == 0 || manifest.installer.size > MAX_INSTALLER_BYTES {
         return Err(UpdateFailure::Rejected(
             "Installer size is outside the allowed range",
         ));
     }
-    Ok((deb.url.clone(), hash, deb.size))
-}
-
-#[cfg(any(target_os = "linux", test))]
-pub(super) fn validate_deb_url(url: &str, version: &str) -> Result<(), UpdateFailure> {
-    let expected =
-        format!("/Woffluon/BarePDF/releases/download/v{version}/barepdf_{version}_amd64.deb");
-    validate_github_url(url, &expected)
+    Ok(Some(VerifiedUpdate::new(
+        manifest.version,
+        manifest.release_url,
+        manifest.release_notes,
+        manifest.installer.url,
+        hash,
+        manifest.installer.size,
+    )))
 }
 
 pub(super) fn validate_installer_url(url: &str, version: &str) -> Result<(), UpdateFailure> {
-    #[cfg(target_os = "linux")]
-    {
-        validate_deb_url(url, version)
-    }
-    #[cfg(not(target_os = "linux"))]
-    {
-        let expected = format!(
-            "/Woffluon/BarePDF/releases/download/v{version}/BarePDF-Setup-x64-v{version}.exe"
-        );
-        validate_github_url(url, &expected)
-    }
+    let expected =
+        format!("/Woffluon/BarePDF/releases/download/v{version}/BarePDF-Setup-x64-v{version}.exe");
+    validate_github_url(url, &expected)
 }
 
 fn validate_release_url(url: &str, version: &str) -> Result<(), UpdateFailure> {
@@ -785,48 +680,6 @@ mod tests {
         );
         let result = parse_manifest(&future_json, "1.1.0");
         assert!(result.is_ok());
-    }
-
-    #[test]
-    fn linux_manifest_without_deb_entry_is_rejected_before_any_download() {
-        let hash = "a".repeat(64);
-        let manifest: UpdateManifest = serde_json::from_str(&format!(
-            r#"{{"schemaVersion":1,"version":"1.2.0","releaseUrl":"https://github.com/Woffluon/BarePDF/releases/tag/v1.2.0","installer":{{"url":"https://github.com/Woffluon/BarePDF/releases/download/v1.2.0/BarePDF-Setup-x64-v1.2.0.exe","sha256":"{hash}","size":1024}}}}"#
-        ))
-        .expect("test manifest parses");
-        assert!(matches!(
-            linux_installer_from_manifest(&manifest),
-            Err(UpdateFailure::Rejected("manifest lacks deb entry"))
-        ));
-    }
-
-    #[test]
-    fn linux_manifest_with_deb_entry_carries_the_deb_installer_identity() {
-        let hash = "a".repeat(64);
-        let manifest: UpdateManifest = serde_json::from_str(&format!(
-            r#"{{"schemaVersion":1,"version":"1.2.0","releaseUrl":"https://github.com/Woffluon/BarePDF/releases/tag/v1.2.0","installer":{{"url":"https://github.com/Woffluon/BarePDF/releases/download/v1.2.0/BarePDF-Setup-x64-v1.2.0.exe","sha256":"{hash}","size":1024}},"deb":{{"url":"https://github.com/Woffluon/BarePDF/releases/download/v1.2.0/barepdf_1.2.0_amd64.deb","sha256":"{hash}","size":2048}}}}"#
-        ))
-        .expect("test manifest parses");
-        assert!(matches!(
-            linux_installer_from_manifest(&manifest),
-            Ok((url, hash, size))
-                if url == "https://github.com/Woffluon/BarePDF/releases/download/v1.2.0/barepdf_1.2.0_amd64.deb"
-                    && hash.len() == 64
-                    && size == 2048
-        ));
-    }
-
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn linux_parse_rejects_a_manifest_without_deb_entry_end_to_end() {
-        let hash = "a".repeat(64);
-        let json = format!(
-            r#"{{"schemaVersion":1,"version":"1.2.0","releaseUrl":"https://github.com/Woffluon/BarePDF/releases/tag/v1.2.0","expiresAt":9999999999,"installer":{{"url":"https://github.com/Woffluon/BarePDF/releases/download/v1.2.0/BarePDF-Setup-x64-v1.2.0.exe","sha256":"{hash}","size":1024}}}}"#
-        );
-        assert!(matches!(
-            parse_manifest(&json, "1.1.0"),
-            Err(UpdateFailure::Rejected("manifest lacks deb entry"))
-        ));
     }
 
     #[test]

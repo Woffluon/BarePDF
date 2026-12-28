@@ -99,8 +99,9 @@ impl PdfDocument for MockSearchDocument {
 
 #[test]
 fn search_document_flow_across_entire_document() {
-    let scheduler = RenderScheduler::spawn(MockSearchBackend, MemoryBudget::new(1024 * 1024));
-    let doc_id = DocumentId::new(42);
+    let scheduler = RenderScheduler::spawn(MockSearchBackend, MemoryBudget::new(1024 * 1024))
+        .expect("test scheduler spawns");
+    let doc_id = DocumentId::new(42).expect("non-zero test document id");
 
     assert!(
         scheduler.send_command(RenderCommand::OpenDocument(Box::new(OpenDocumentCommand {
@@ -158,8 +159,9 @@ fn search_document_flow_across_entire_document() {
 
 #[test]
 fn search_document_flow_with_page_range() {
-    let scheduler = RenderScheduler::spawn(MockSearchBackend, MemoryBudget::new(1024 * 1024));
-    let doc_id = DocumentId::new(43);
+    let scheduler = RenderScheduler::spawn(MockSearchBackend, MemoryBudget::new(1024 * 1024))
+        .expect("test scheduler spawns");
+    let doc_id = DocumentId::new(43).expect("non-zero test document id");
 
     assert!(
         scheduler.send_command(RenderCommand::OpenDocument(Box::new(OpenDocumentCommand {
@@ -186,7 +188,7 @@ fn search_document_flow_with_page_range() {
             SearchDocumentCommand {
                 document_id: doc_id,
                 query: "World".to_string(),
-                range: Some(PageRange::new(0, 1)),
+                range: Some(PageRange::try_new(0, 1).expect("ordered range")),
             }
         )))
     );
@@ -209,8 +211,9 @@ fn search_document_flow_with_page_range() {
 
 #[test]
 fn search_document_flow_empty_query_returns_empty_results() {
-    let scheduler = RenderScheduler::spawn(MockSearchBackend, MemoryBudget::new(1024 * 1024));
-    let doc_id = DocumentId::new(44);
+    let scheduler = RenderScheduler::spawn(MockSearchBackend, MemoryBudget::new(1024 * 1024))
+        .expect("test scheduler spawns");
+    let doc_id = DocumentId::new(44).expect("non-zero test document id");
 
     assert!(
         scheduler.send_command(RenderCommand::OpenDocument(Box::new(OpenDocumentCommand {
@@ -258,8 +261,9 @@ fn search_document_flow_empty_query_returns_empty_results() {
 
 #[test]
 fn search_document_flow_no_matches_found() {
-    let scheduler = RenderScheduler::spawn(MockSearchBackend, MemoryBudget::new(1024 * 1024));
-    let doc_id = DocumentId::new(45);
+    let scheduler = RenderScheduler::spawn(MockSearchBackend, MemoryBudget::new(1024 * 1024))
+        .expect("test scheduler spawns");
+    let doc_id = DocumentId::new(45).expect("non-zero test document id");
 
     assert!(
         scheduler.send_command(RenderCommand::OpenDocument(Box::new(OpenDocumentCommand {
@@ -307,14 +311,14 @@ fn search_document_flow_no_matches_found() {
 
 #[test]
 fn page_range_conversion_and_api() {
-    let range = PageRange::new(5, 15);
-    assert_eq!(range.start, 5);
-    assert_eq!(range.end, 15);
+    let range = PageRange::try_new(5, 15).expect("ordered range");
+    assert_eq!(range.start(), 5);
+    assert_eq!(range.end(), 15);
 
     let std_range: std::ops::Range<u32> = range.into();
     assert_eq!(std_range, 5..15);
 
-    let from_std: PageRange = (10..20).into();
-    assert_eq!(from_std.start, 10);
-    assert_eq!(from_std.end, 20);
+    let from_std = PageRange::try_from(10..20).expect("ordered range");
+    assert_eq!(from_std.start(), 10);
+    assert_eq!(from_std.end(), 20);
 }

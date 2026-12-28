@@ -12,23 +12,24 @@ use super::{
     PAGE_IMAGE_BUDGET, PRESENTATION_MAX_RENDER_EDGE, SCROLL_IDLE_DELAY, THUMBNAIL_PREFETCH_ROWS,
     THUMB_ROW_HEIGHT,
 };
-use crate::application::{DocumentController, OpenTransition, RenderController};
+use crate::application::{accepts_render_event, OpenTransition};
 use crate::presentation::callbacks::requeue_print_preview_for_generation;
 use crate::presentation::models::{
     apply_rotation_to_dimensions, refresh_page_model, refresh_tab_model, refresh_thumbnail_model,
     refresh_thumbnail_row, refresh_tool_thumbnail_row, refresh_tool_thumbnails,
 };
 use crate::presentation::state::{
-    fit_bitmap_to_budget, AppState, ThumbnailAttempt, MAX_THUMBNAIL_RETRY_ATTEMPTS,
-    THUMBNAIL_RETRY_COOLDOWN,
+    fit_bitmap_to_budget, AppState, CacheTrimKey, ThumbnailAttempt, ThumbnailRequestMeta,
+    MAX_THUMBNAIL_RETRY_ATTEMPTS, THUMBNAIL_RETRY_COOLDOWN,
 };
 use barepdf_core::{
-    DocumentId, PageIndex, PdfError, RequestId, ViewingMode, WindowMode, MAX_DOCUMENT_PAGES,
+    DocumentId, PageIndex, PdfError, RenderDimensions, RequestId, ViewingMode, WindowMode,
+    MAX_DOCUMENT_PAGES,
 };
 use barepdf_i18n::LanguageExt as _;
 use barepdf_render::{
     Priority, RenderCommand, RenderError, RenderErrorEvent, RenderEvent, RenderJob, RenderKind,
-    RenderScheduler, TextGeometryFetchedEvent,
+    RenderScheduler, RenderTarget, TextGeometryFetchedEvent,
 };
 use barepdf_ui::{AppWindow, ToolsState};
 use slint::{ComponentHandle, Image, Rgba8Pixel, SharedPixelBuffer, SharedString};
@@ -79,12 +80,10 @@ pub(crate) fn handle_render_event(
             first_page_dimensions,
         } => {
             let mut app = state.borrow_mut();
-            let ready = match DocumentController::opened(
-                &mut app.application,
-                document_id,
-                page_count,
-                MAX_DOCUMENT_PAGES,
-            ) {
+            let ready = match app
+                .application
+                .opened(document_id, page_count, MAX_DOCUMENT_PAGES)
+            {
                 OpenTransition::Ready(ready) => {
                     app.finalize_opened_document_password(document_id);
                     ready
@@ -115,29 +114,21 @@ pub(crate) fn handle_render_event(
                 .tabs
                 .active()
                 .map_or_else(Default::default, |tab| tab.view.clone());
-            app.current_page = restored_view
-                .current_page
-                .get()
-                .min(page_count.saturating_sub(1));
+            let clamped_page = PageIndex::clamped_from_raw(
+                restored_view
+                    .current_page
+                    .get()
+                    .min(page_count.saturating_sub(1)),
+            );
+            app.set_current_page(clamped_page);
             app.previous_page = None;
-            app.first_page_dimensions = first_page_dimensions;
-            app.page_dimensions = Arc::new(vec![first_page_dimensions; page_count as usize]);
-            app.dimensions_revision += 1;
-            app.next_dimensions_start = 1;
+            app.set_first_page_dimensions(first_page_dimensions);
+            app.set_page_dimensions(Arc::new(vec![first_page_dimensions; page_count as usize]));
+            app.bump_dimensions_revision();
+            app.set_next_dimensions_start(1);
             app.in_flight.set_dimensions_request(false);
             app.layout_key = None;
-            let page_dims = Arc::clone(&app.page_dimensions);
-            let dims_rev = app.dimensions_revision;
-            let next_dims = app.next_dimensions_start;
-            if let Some(tab) = app.application.tabs.active_mut() {
-                tab.layout = crate::application::TabDocumentLayout {
-                    page_dimensions: page_dims,
-                    first_page_dimensions,
-                    dimensions_revision: dims_rev,
-                    next_dimensions_start: next_dims,
-                    outline: Arc::new(Vec::new()),
-                };
-            }
+            app.set_outline(Arc::new(Vec::new()));
             app.visible_page_indices.clear();
             app.failed_thumbnails.clear();
             app.thumbnail_attempts.clear();
@@ -147,7 +138,6 @@ pub(crate) fn handle_render_event(
             app.status.first_page_ready = false;
             app.status.profile_recorded = false;
             app.open_started_at = Some(ready.started_at());
-            app.outline = Arc::new(Vec::new());
             app.in_flight.set_outline_requested(false);
             app.expanded_outline.clear();
             app.flat_outline.clear();
@@ -201,7 +191,8 @@ pub(crate) fn handle_render_event(
                     request_crop_preview_render(&mut app, scheduler, window, preview_idx);
                 }
             }
-            navigate_to_page_inner(app.current_page, &mut app, scheduler, window);
+            let target_page = app.current_page().get();
+            navigate_to_page_inner(target_page, &mut app, scheduler, window);
             set_scroll_position(&mut app, window, restored_view.scroll_y);
         }
         RenderEvent::PageRendered {
@@ -242,7 +233,7 @@ pub(crate) fn handle_render_event(
                 window.set_crop_preview_has_image(true);
                 return;
             }
-            if !RenderController::accepts(
+            if !accepts_render_event(
                 &app.application,
                 document_id,
                 Some(generation),
@@ -277,9 +268,8 @@ pub(crate) fn handle_render_event(
             };
             match kind {
                 RenderKind::Page => {
-                    app.failed_pages.remove(&(document_id, page_index.get()));
-                    app.budget_evicted_pages
-                        .remove(&(document_id, page_index.get()));
+                    app.failed_pages.remove(&(document_id, page_index));
+                    app.budget_evicted_pages.remove(&(document_id, page_index));
                     let evicted = app.page_images.insert(
                         document_id,
                         page_index.get(),
@@ -288,14 +278,17 @@ pub(crate) fn handle_render_event(
                         bitmap.pixels().len(),
                     );
                     for (evicted_doc, evicted_page) in evicted {
-                        if evicted_doc == document_id
-                            && app.visible_page_indices.contains(&evicted_page)
-                            && evicted_page != page_index.get()
-                        {
-                            app.budget_evicted_pages.insert((evicted_doc, evicted_page));
+                        if let Some(evicted_page_index) = PageIndex::checked_new(evicted_page) {
+                            if evicted_doc == document_id
+                                && app.visible_page_indices.contains(&evicted_page_index)
+                                && evicted_page_index != page_index
+                            {
+                                app.budget_evicted_pages
+                                    .insert((evicted_doc, evicted_page_index));
+                            }
                         }
                     }
-                    if page_index.get() == app.current_page {
+                    if page_index == app.current_page() {
                         window.set_page_bitmap(image);
                     }
                     if !app.status.first_page_ready {
@@ -317,10 +310,8 @@ pub(crate) fn handle_render_event(
                 }
                 RenderKind::Thumbnail => {
                     app.thumbnail_request_pages.remove(&request_id);
-                    app.failed_thumbnails
-                        .remove(&(document_id, page_index.get()));
-                    app.thumbnail_attempts
-                        .remove(&(document_id, page_index.get()));
+                    app.failed_thumbnails.remove(&(document_id, page_index));
+                    app.thumbnail_attempts.remove(&(document_id, page_index));
                     app.thumbnail_images.insert(
                         document_id,
                         page_index.get(),
@@ -341,7 +332,7 @@ pub(crate) fn handle_render_event(
                 geometry,
             } = *event;
             let mut app = state.borrow_mut();
-            if RenderController::accepts(
+            if accepts_render_event(
                 &app.application,
                 document_id,
                 Some(generation),
@@ -357,10 +348,16 @@ pub(crate) fn handle_render_event(
             outline,
         } => {
             let mut app = state.borrow_mut();
-            if RenderController::accepts(&app.application, document_id, None, app.generation) {
-                app.outline = Arc::new(outline);
-                for index in 0..app.outline.len() {
-                    if !app.outline[index].children.is_empty() {
+            if accepts_render_event(&app.application, document_id, None, app.generation) {
+                let outline_len = outline.len();
+                let expanded_roots: Vec<usize> = outline
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(index, node)| (!node.children.is_empty()).then_some(index))
+                    .collect();
+                app.set_outline(Arc::new(outline));
+                if outline_len > 0 {
+                    for index in expanded_roots {
                         app.expanded_outline.insert(vec![index]);
                     }
                 }
@@ -373,7 +370,7 @@ pub(crate) fn handle_render_event(
             dimensions,
         } => {
             let mut app = state.borrow_mut();
-            if !RenderController::accepts(&app.application, document_id, None, app.generation) {
+            if !accepts_render_event(&app.application, document_id, None, app.generation) {
                 return;
             }
             app.in_flight.set_dimensions_request(false);
@@ -390,8 +387,8 @@ pub(crate) fn handle_render_event(
                 }
             }
             let dims_len = u32::try_from(dimensions.len()).unwrap_or(0);
-            app.next_dimensions_start = start.saturating_add(dims_len);
-            if app.current_page.saturating_add(16) >= app.next_dimensions_start {
+            app.set_next_dimensions_start(start.saturating_add(dims_len));
+            if app.current_page().get().saturating_add(16) >= app.next_dimensions_start() {
                 request_next_dimensions_batch(&mut app, scheduler);
             }
             app.generation = scheduler.bump_generation();
@@ -405,7 +402,13 @@ pub(crate) fn handle_render_event(
                 error,
             } = *event;
             let mut app = state.borrow_mut();
-            if DocumentController::is_pending(&app.application, document_id) {
+            let Some(document_id) = document_id else {
+                let _ = app.tools.crop_preview.mark_failed(request_id);
+                show_banner(window, format!("PDF rendering failed: {error}"), true);
+                refresh_tab_model(&app, window);
+                return;
+            };
+            if app.application.is_pending(document_id) {
                 match error {
                     RenderError::Pdf(PdfError::PasswordRequired) => {
                         if app.has_ready_document(document_id) {
@@ -413,9 +416,10 @@ pub(crate) fn handle_render_event(
                         } else {
                             app.clear_document_passwords(document_id);
                         }
-                        let _ =
-                            DocumentController::require_password(&mut app.application, document_id);
-                        let name = DocumentController::pending_path(&app.application)
+                        let _ = app.application.require_password(document_id);
+                        let name = app
+                            .application
+                            .pending_path()
                             .and_then(Path::file_name)
                             .and_then(|name| name.to_str())
                             .unwrap_or("document.pdf");
@@ -433,7 +437,7 @@ pub(crate) fn handle_render_event(
                         window.set_password_required(true);
                     }
                     other => {
-                        let _ = DocumentController::fail(&mut app.application, document_id);
+                        let _ = app.application.fail(document_id);
                         if app.has_ready_document(document_id) {
                             app.clear_pending_document_password(document_id);
                         } else {
@@ -442,7 +446,7 @@ pub(crate) fn handle_render_event(
                         show_banner(window, format!("Could not open PDF: {other}"), true);
                     }
                 }
-            } else if RenderController::accepts(
+            } else if accepts_render_event(
                 &app.application,
                 document_id,
                 generation,
@@ -453,11 +457,10 @@ pub(crate) fn handle_render_event(
                 }
                 let _ = app.tools.crop_preview.mark_failed(request_id);
                 if let Some(req_id) = request_id {
-                    if let Some((req_gen, req_doc, thumb_page)) =
-                        app.thumbnail_request_pages.remove(&req_id)
-                    {
-                        if req_gen == app.generation && req_doc == document_id {
-                            app.failed_thumbnails.insert((req_doc, thumb_page));
+                    if let Some(meta) = app.thumbnail_request_pages.remove(&req_id) {
+                        if meta.generation == app.generation && meta.document_id == document_id {
+                            app.failed_thumbnails
+                                .insert((meta.document_id, meta.page_index));
                         }
                     }
                 }
@@ -465,7 +468,7 @@ pub(crate) fn handle_render_event(
                 for page in visible {
                     if !app
                         .page_images
-                        .contains_key(document_id, page, RenderKind::Page)
+                        .contains_key(document_id, page.get(), RenderKind::Page)
                     {
                         app.failed_pages.insert((document_id, page));
                     }
@@ -561,15 +564,21 @@ pub(super) fn user_is_scrolling(last_scroll: Option<Instant>, now: Instant) -> b
 pub(crate) fn trim_caches_to_window(
     app: &mut AppState,
     scheduler: &RenderScheduler,
-    pages: &[u32],
+    pages: &[PageIndex],
     evict_inactive_documents: bool,
 ) {
     let Some(document_id) = app.active_document() else {
         return;
     };
-    let (keep_start, keep_end) = match (pages.iter().copied().min(), pages.iter().copied().max()) {
+    let (keep_start, keep_end) = match (
+        pages.iter().map(|page| page.get()).min(),
+        pages.iter().map(|page| page.get()).max(),
+    ) {
         (Some(min), Some(max)) => (min, max),
-        _ => (app.current_page, app.current_page),
+        _ => {
+            let current = app.current_page().get();
+            (current, current)
+        }
     };
     app.page_images
         .evict_outside_window(document_id, keep_start, keep_end);
@@ -577,7 +586,12 @@ pub(crate) fn trim_caches_to_window(
         app.page_images.evict_other_documents(document_id);
         app.thumbnail_images.evict_other_documents(document_id);
     }
-    let trim_key = (document_id, keep_start, keep_end, evict_inactive_documents);
+    let trim_key = CacheTrimKey {
+        document_id,
+        keep_start,
+        keep_end,
+        evict_inactive_documents,
+    };
     if app.last_trimmed_cache != Some(trim_key)
         && send_render_command(
             app,
@@ -617,7 +631,11 @@ pub(crate) fn render_visible_pages(
     let pages = visible_page_indices(app, window);
     trim_caches_to_window(app, scheduler, &pages, false);
 
-    for page in pages.iter().copied() {
+    let rotation = app.rotation();
+    let current_page = app.current_page();
+    let first_page_dimensions = app.first_page_dimensions();
+    for page_index in pages.iter().copied() {
+        let page = page_index.get();
         let Some(layout_page) = app.layout.pages.get(page as usize) else {
             continue;
         };
@@ -631,11 +649,11 @@ pub(crate) fn render_visible_pages(
         let (render_width, render_height) = if app.window_mode == WindowMode::Presentation {
             presentation_render_size(
                 apply_rotation_to_dimensions(
-                    app.page_dimensions
+                    app.page_dimensions()
                         .get(page as usize)
                         .copied()
-                        .unwrap_or(app.first_page_dimensions),
-                    app.rotation,
+                        .unwrap_or(first_page_dimensions),
+                    rotation,
                 ),
                 (app.viewport_width, app.viewport_height),
                 render_scale,
@@ -648,55 +666,61 @@ pub(crate) fn render_visible_pages(
         };
         let (render_width, render_height) =
             fit_bitmap_to_budget(render_width.max(1), render_height.max(1), PAGE_IMAGE_BUDGET);
-        if let Some(page_index) = PageIndex::checked_new(page) {
-            if !send_render_command(
-                app,
-                scheduler,
-                RenderCommand::RenderPage(Box::new(RenderJob {
-                    request_id: RequestId::new(unique_id()),
-                    generation: app.generation,
-                    document_id,
-                    page_index,
-                    target_width: render_width,
-                    target_height: render_height,
-                    rotation: app.rotation,
-                    priority: if page == app.current_page {
-                        Priority::Visible
-                    } else {
-                        Priority::Prefetch
-                    },
-                    kind: RenderKind::Page,
-                })),
-            ) {
-                tracing::debug!(
-                    document_id = document_id.get(),
-                    page,
-                    "Skipped visible page render command because queue is full or closed"
-                );
-            }
+        let Some(dimensions) = RenderDimensions::new(render_width, render_height) else {
+            continue;
+        };
+        let Some(request_id) = RequestId::new(unique_id()) else {
+            continue;
+        };
+        let target = RenderTarget::new(
+            app.generation,
+            document_id,
+            page_index,
+            dimensions,
+            rotation,
+            RenderKind::Page,
+        );
+        if !send_render_command(
+            app,
+            scheduler,
+            RenderCommand::RenderPage(Box::new(RenderJob::new(
+                request_id,
+                target,
+                if page_index == current_page {
+                    Priority::Visible
+                } else {
+                    Priority::Prefetch
+                },
+            ))),
+        ) {
+            tracing::debug!(
+                document_id = document_id.get(),
+                page,
+                "Skipped visible page render command because queue is full or closed"
+            );
         }
     }
 
     if app.status.first_page_ready {
-        for page in pages.iter().copied() {
-            if !app.text_geometries.contains_key(document_id, page) {
-                if let Some(page_index) = PageIndex::checked_new(page) {
-                    if !send_render_command(
-                        app,
-                        scheduler,
-                        RenderCommand::FetchTextGeometry {
-                            document_id,
-                            generation: app.generation,
-                            page_index,
-                        },
-                    ) {
-                        tracing::debug!(
-                            document_id = document_id.get(),
-                            page,
-                            "Skipped text geometry fetch because queue is full or closed"
-                        );
-                    }
-                }
+        for page_index in pages.iter().copied() {
+            if !app
+                .text_geometries
+                .contains_key(document_id, page_index.get())
+                && !send_render_command(
+                    app,
+                    scheduler,
+                    RenderCommand::FetchTextGeometry {
+                        document_id,
+                        generation: app.generation,
+                        page_index,
+                    },
+                )
+            {
+                tracing::debug!(
+                    document_id = document_id.get(),
+                    page = page_index.get(),
+                    "Skipped text geometry fetch because queue is full or closed"
+                );
             }
         }
     }
@@ -738,7 +762,7 @@ pub(crate) fn apply_fetched_page_dimensions(
     );
     let scale_factor = app.scale_factor;
     let mut changed_thumbnail_pages = Vec::new();
-    let dims = Arc::make_mut(&mut app.page_dimensions);
+    let dims = Arc::make_mut(app.page_dimensions_mut());
     for (offset, new_dimensions) in dimensions.iter().copied().enumerate() {
         let Some(offset_u32) = u32::try_from(offset).ok() else {
             continue;
@@ -755,7 +779,7 @@ pub(crate) fn apply_fetched_page_dimensions(
             }
         }
     }
-    app.dimensions_revision += 1;
+    app.bump_dimensions_revision();
     app.layout_key = None;
     ensure_layout(app);
     if restore_scroll && app.viewing_mode == ViewingMode::ContinuousVertical {
@@ -819,14 +843,17 @@ pub(super) fn ensure_missing_thumbnails_queued(
             if !seen.insert(index) {
                 continue;
             }
+            let Some(page_index) = PageIndex::checked_new(index) else {
+                continue;
+            };
             if app
                 .thumbnail_images
                 .contains_key(document_id, index, RenderKind::Thumbnail)
-                || app.failed_thumbnails.contains(&(document_id, index))
+                || app.failed_thumbnails.contains(&(document_id, page_index))
             {
                 continue;
             }
-            if let Some(attempt) = app.thumbnail_attempts.get(&(document_id, index)) {
+            if let Some(attempt) = app.thumbnail_attempts.get(&(document_id, page_index)) {
                 if attempt.attempts >= MAX_THUMBNAIL_RETRY_ATTEMPTS
                     || now.saturating_duration_since(attempt.last_attempt)
                         < THUMBNAIL_RETRY_COOLDOWN
@@ -862,9 +889,10 @@ pub(super) fn evict_thumbnails_outside_active_windows(app: &mut AppState, docume
     if keep_ranges.is_empty() {
         return;
     }
-    keep_ranges.push((app.current_page, app.current_page));
+    let current = app.current_page().get();
+    keep_ranges.push((current, current));
     if let Some(prev) = app.previous_page {
-        keep_ranges.push((prev, prev));
+        keep_ranges.push((prev.get(), prev.get()));
     }
     if app.tools.crop_preview.active && app.tools.crop_preview.document_id == Some(document_id) {
         let crop_page = app.tools.crop_preview.page_index.get();
@@ -890,42 +918,49 @@ fn queue_thumbnail_render_at(
     index: u32,
     now: Instant,
 ) {
+    let Some(page_index) = PageIndex::checked_new(index) else {
+        return;
+    };
     if app
         .thumbnail_images
         .contains_key(document_id, index, RenderKind::Thumbnail)
-        || app.failed_thumbnails.contains(&(document_id, index))
+        || app.failed_thumbnails.contains(&(document_id, page_index))
     {
         return;
     }
     let (target_width, target_height) = thumbnail_target_pixel_size(
-        app.page_dimensions
+        app.page_dimensions()
             .get(index as usize)
             .copied()
-            .unwrap_or(app.first_page_dimensions),
+            .unwrap_or_else(|| app.first_page_dimensions()),
         app.scale_factor,
     );
-    let Some(page_index) = PageIndex::checked_new(index) else {
+    let Some(dimensions) = RenderDimensions::new(target_width, target_height) else {
         return;
     };
-    let request_id = RequestId::new(unique_id());
+    let Some(request_id) = RequestId::new(unique_id()) else {
+        return;
+    };
+    let target = RenderTarget::new(
+        app.generation,
+        document_id,
+        page_index,
+        dimensions,
+        app.rotation(),
+        RenderKind::Thumbnail,
+    );
     let sent = send_render_command(
         app,
         scheduler,
-        RenderCommand::RenderPage(Box::new(RenderJob {
+        RenderCommand::RenderPage(Box::new(RenderJob::new(
             request_id,
-            generation: app.generation,
-            document_id,
-            page_index,
-            target_width,
-            target_height,
-            rotation: app.rotation,
-            priority: Priority::Thumbnail,
-            kind: RenderKind::Thumbnail,
-        })),
+            target,
+            Priority::Thumbnail,
+        ))),
     );
     let entry = app
         .thumbnail_attempts
-        .entry((document_id, index))
+        .entry((document_id, page_index))
         .or_insert(ThumbnailAttempt {
             last_attempt: now,
             attempts: 0,
@@ -933,8 +968,14 @@ fn queue_thumbnail_render_at(
     entry.last_attempt = now;
     entry.attempts = entry.attempts.saturating_add(1);
     if sent {
-        app.thumbnail_request_pages
-            .insert(request_id, (app.generation, document_id, index));
+        app.thumbnail_request_pages.insert(
+            request_id,
+            ThumbnailRequestMeta {
+                generation: app.generation,
+                document_id,
+                page_index,
+            },
+        );
     }
 }
 
@@ -1047,28 +1088,28 @@ fn start_deferred_document_work(
         }
     }
     if let Some(document_id) = app.active_document() {
-        if let Some(page_index) = PageIndex::checked_new(app.current_page) {
-            if !send_render_command(
-                app,
-                scheduler,
-                RenderCommand::FetchTextGeometry {
-                    document_id,
-                    generation: app.generation,
-                    page_index,
-                },
-            ) {
-                tracing::debug!(
-                    document_id = document_id.get(),
-                    page = app.current_page,
-                    "Skipped initial text geometry fetch because queue is full or closed"
-                );
-            }
+        let page_index = app.current_page();
+        if !send_render_command(
+            app,
+            scheduler,
+            RenderCommand::FetchTextGeometry {
+                document_id,
+                generation: app.generation,
+                page_index,
+            },
+        ) {
+            tracing::debug!(
+                document_id = document_id.get(),
+                page = page_index.get(),
+                "Skipped initial text geometry fetch because queue is full or closed"
+            );
         }
     }
 }
 
 pub(crate) fn request_next_dimensions_batch(app: &mut AppState, scheduler: &RenderScheduler) {
-    if app.in_flight.dimensions_request() || app.next_dimensions_start >= app.page_count() {
+    let next_start = app.next_dimensions_start();
+    if app.in_flight.dimensions_request() || next_start >= app.page_count() {
         return;
     }
     if let Some(document_id) = app.active_document() {
@@ -1077,7 +1118,7 @@ pub(crate) fn request_next_dimensions_batch(app: &mut AppState, scheduler: &Rend
             scheduler,
             RenderCommand::FetchPageDimensions {
                 document_id,
-                start: app.next_dimensions_start,
+                start: next_start,
                 count: 32,
             },
         );

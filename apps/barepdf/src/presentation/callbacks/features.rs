@@ -54,7 +54,7 @@ fn ensure_active_session_mut<'a>(
     path: &Path,
     page_index: barepdf_core::types::PageIndex,
 ) -> &'a mut barepdf_core::DocumentSession {
-    let zoom_mode = app.zoom_mode;
+    let zoom_mode = app.zoom_mode();
     let pos = if let Some(pos) = app
         .preferences
         .open_tabs
@@ -143,7 +143,7 @@ fn connect_sidebar_and_outline_callbacks(
             }
         }
         if let (Some(page), Some(window)) = (target, weak.upgrade()) {
-            navigate_to_page(page, &state_outline, &scheduler_outline, &window);
+            navigate_to_page(page.get(), &state_outline, &scheduler_outline, &window);
         }
     });
 }
@@ -199,33 +199,32 @@ fn connect_bookmark_selection_and_toggle(
         let Some(window) = weak.upgrade() else {
             return;
         };
-        let mut app = state_toggle_bm.borrow_mut();
-        let current_page = app.current_page;
-        let active_path = app.application.tabs.active().and_then(|t| t.path.clone());
-        let Some(path) = active_path else {
-            return;
-        };
-        let Some(bookmark_page) = barepdf_core::types::PageIndex::checked_new(current_page) else {
-            return;
-        };
-        let language = app.preferences.language.resolve();
-        let default_title = format!(
-            "{} {}",
-            barepdf_i18n::t(language, "page.thumbnail"),
-            bookmark_page.get() + 1
-        );
-        let session = ensure_active_session_mut(&mut app, &path, bookmark_page);
-        let added = crate::application::bookmark_controller::toggle_bookmark(
-            &mut session.bookmarks,
-            bookmark_page,
-            Some(default_title),
-        );
-        refresh_bookmark_model(&app, &window);
-        persist_preferences(&app.preferences, &preferences_path_bm, Some(&window));
-        let msg = if added {
-            barepdf_i18n::t(app.preferences.language.resolve(), "bookmark.added")
-        } else {
-            barepdf_i18n::t(app.preferences.language.resolve(), "bookmark.removed")
+        let msg = {
+            let mut app = state_toggle_bm.borrow_mut();
+            let bookmark_page = app.current_page();
+            let active_path = app.application.tabs.active().and_then(|t| t.path.clone());
+            let Some(path) = active_path else {
+                return;
+            };
+            let language = app.preferences.language.resolve();
+            let default_title = format!(
+                "{} {}",
+                barepdf_i18n::t(language, "page.thumbnail"),
+                bookmark_page.get() + 1
+            );
+            let session = ensure_active_session_mut(&mut app, &path, bookmark_page);
+            let added = crate::application::bookmark_controller::toggle_bookmark(
+                &mut session.bookmarks,
+                bookmark_page,
+                Some(default_title),
+            );
+            refresh_bookmark_model(&app, &window);
+            persist_preferences(&app.preferences, &preferences_path_bm, Some(&window));
+            if added {
+                barepdf_i18n::t(app.preferences.language.resolve(), "bookmark.added")
+            } else {
+                barepdf_i18n::t(app.preferences.language.resolve(), "bookmark.removed")
+            }
         };
         show_banner(&window, msg, false);
     });
@@ -243,44 +242,56 @@ fn connect_bookmark_add_and_remove(
         let Some(window) = weak.upgrade() else {
             return;
         };
-        let mut app = state_add_bm.borrow_mut();
-        let current_page = app.current_page;
-        let Some(path) = app.application.tabs.active().and_then(|t| t.path.clone()) else {
-            return;
-        };
-        let Some(bookmark_page) = barepdf_core::types::PageIndex::checked_new(current_page) else {
-            return;
-        };
+        let msg = {
+            let mut app = state_add_bm.borrow_mut();
+            let bookmark_page = app.current_page();
+            let Some(path) = app.application.tabs.active().and_then(|t| t.path.clone()) else {
+                return;
+            };
 
-        let trimmed = title_raw.as_str().trim();
-        let title = (!trimmed.is_empty()).then(|| trimmed.to_string());
+            let trimmed = title_raw.as_str().trim();
+            let title = (!trimmed.is_empty()).then(|| trimmed.to_string());
 
-        let session = ensure_active_session_mut(&mut app, &path, bookmark_page);
-        let already_bookmarked = crate::application::bookmark_controller::is_bookmarked(
-            &session.bookmarks,
-            bookmark_page,
-        );
-        if already_bookmarked {
-            if let Some(new_title) = title {
-                let _ = crate::application::bookmark_controller::rename_bookmark(
-                    &mut session.bookmarks,
-                    bookmark_page.get(),
-                    new_title,
-                );
-            }
-        } else {
-            let _ = crate::application::bookmark_controller::toggle_bookmark(
+            let session = ensure_active_session_mut(&mut app, &path, bookmark_page);
+            let already_bookmarked = crate::application::bookmark_controller::is_bookmarked(
+                &session.bookmarks,
+                bookmark_page,
+            );
+            let mut changed = true;
+            if already_bookmarked {
+                if let Some(new_title) = title {
+                    if !crate::application::bookmark_controller::rename_bookmark(
+                        &mut session.bookmarks,
+                        bookmark_page.get(),
+                        new_title,
+                    ) {
+                        tracing::warn!(
+                            page = bookmark_page.get(),
+                            "failed to rename bookmark: page not found"
+                        );
+                        changed = false;
+                    }
+                }
+            } else if !crate::application::bookmark_controller::toggle_bookmark(
                 &mut session.bookmarks,
                 bookmark_page,
                 title,
-            );
+            ) {
+                tracing::warn!(
+                    page = bookmark_page.get(),
+                    "toggle_bookmark unexpectedly removed bookmark while adding"
+                );
+                changed = false;
+            }
+
+            refresh_bookmark_model(&app, &window);
+            persist_preferences(&app.preferences, &preferences_path_add_bm, Some(&window));
+
+            changed.then(|| barepdf_i18n::t(app.preferences.language.resolve(), "bookmark.added"))
+        };
+        if let Some(msg) = msg {
+            show_banner(&window, msg, false);
         }
-
-        refresh_bookmark_model(&app, &window);
-        persist_preferences(&app.preferences, &preferences_path_add_bm, Some(&window));
-
-        let msg = barepdf_i18n::t(app.preferences.language.resolve(), "bookmark.added");
-        show_banner(&window, msg, false);
     });
 
     let weak = window.as_weak();
@@ -293,26 +304,35 @@ fn connect_bookmark_add_and_remove(
         let Ok(page_raw) = u32::try_from(page_index) else {
             return;
         };
-        let mut app = state_remove_bm.borrow_mut();
-        let Some(path) = app.application.tabs.active().and_then(|t| t.path.clone()) else {
-            return;
-        };
-        let Some(session) = app
-            .preferences
-            .open_tabs
-            .iter_mut()
-            .find(|s| s.path == path)
-        else {
-            return;
-        };
+        let msg = {
+            let mut app = state_remove_bm.borrow_mut();
+            let Some(path) = app.application.tabs.active().and_then(|t| t.path.clone()) else {
+                return;
+            };
+            let Some(session) = app
+                .preferences
+                .open_tabs
+                .iter_mut()
+                .find(|s| s.path == path)
+            else {
+                return;
+            };
 
-        if crate::application::bookmark_controller::remove_bookmark(
-            &mut session.bookmarks,
-            page_raw,
-        ) {
-            refresh_bookmark_model(&app, &window);
-            persist_preferences(&app.preferences, &preferences_path_remove_bm, Some(&window));
-            let msg = barepdf_i18n::t(app.preferences.language.resolve(), "bookmark.removed");
+            if crate::application::bookmark_controller::remove_bookmark(
+                &mut session.bookmarks,
+                page_raw,
+            ) {
+                refresh_bookmark_model(&app, &window);
+                persist_preferences(&app.preferences, &preferences_path_remove_bm, Some(&window));
+                Some(barepdf_i18n::t(
+                    app.preferences.language.resolve(),
+                    "bookmark.removed",
+                ))
+            } else {
+                None
+            }
+        };
+        if let Some(msg) = msg {
             show_banner(&window, msg, false);
         }
     });
@@ -336,15 +356,16 @@ fn step_search_match(
             crate::application::search_controller::prev_match(app.search.active_search_match, total)
         };
         let current = app.search.active_search_match;
-        window.set_search_match_counter(SharedString::from(
+        (
             crate::application::search_controller::match_summary(current, total),
-        ));
-        app.search
-            .search_matches
-            .get(current)
-            .map(|m| m.page_index.get())
+            app.search
+                .search_matches
+                .get(current)
+                .map(|m| m.page_index.get()),
+        )
     };
-    if let Some(target_page) = target_page {
+    window.set_search_match_counter(SharedString::from(target_page.0));
+    if let Some(target_page) = target_page.1 {
         navigate_to_page(target_page, state, scheduler, window);
     }
 }
@@ -361,7 +382,6 @@ fn connect_search_callbacks(
         let Some(window) = weak.upgrade() else {
             return;
         };
-        let mut app = state_search.borrow_mut();
         let query_text = query_str.as_str().trim();
         let query = (!query_text.is_empty())
             .then(|| {
@@ -372,37 +392,43 @@ fn connect_search_callbacks(
                 )
             })
             .flatten();
-        let Some(query) = query else {
-            app.search.clear();
-            window.set_search_has_matches(false);
-            window.set_search_match_counter(SharedString::from("0 / 0"));
+        let (has_matches, summary, target_page) = {
+            let mut app = state_search.borrow_mut();
+            let Some(query) = query else {
+                app.search.clear();
+                refresh_page_model(&mut app, &window);
+                drop(app);
+                window.set_search_has_matches(false);
+                window.set_search_match_counter(SharedString::from("0 / 0"));
+                return;
+            };
+
+            let matches = app.active_document().map_or_else(Vec::new, |doc| {
+                let geoms = app.text_geometries.in_page_order(doc);
+                crate::application::search_controller::execute_search_in_geometries(&query, &geoms)
+            });
+            let total = matches.len();
+            let has_matches = total > 0;
+            app.search.search_query = Some(query);
+            app.search.search_matches = matches;
+            app.search.active_search_match = 0;
+            let target_page = app
+                .search
+                .search_matches
+                .first()
+                .map(|m| m.page_index.get());
             refresh_page_model(&mut app, &window);
-            return;
+            (
+                has_matches,
+                crate::application::search_controller::match_summary(0, total),
+                target_page,
+            )
         };
 
-        let matches = app.active_document().map_or_else(Vec::new, |doc| {
-            let geoms = app.text_geometries.in_page_order(doc);
-            crate::application::search_controller::execute_search_in_geometries(&query, &geoms)
-        });
-        let total = matches.len();
-        let has_matches = total > 0;
-        app.search.search_query = Some(query);
-        app.search.search_matches = matches;
-        app.search.active_search_match = 0;
-
         window.set_search_has_matches(has_matches);
-        window.set_search_match_counter(SharedString::from(
-            crate::application::search_controller::match_summary(0, total),
-        ));
-        refresh_page_model(&mut app, &window);
+        window.set_search_match_counter(SharedString::from(summary));
 
-        if let Some(target_page) = app
-            .search
-            .search_matches
-            .first()
-            .map(|m| m.page_index.get())
-        {
-            drop(app);
+        if let Some(target_page) = target_page {
             navigate_to_page(target_page, &state_search, &scheduler_search, &window);
         }
     });
@@ -507,9 +533,9 @@ fn connect_hud_and_display_callbacks(
             return;
         };
         let clamped_tint = tint.clamp(0, 3);
+        window.set_paper_tint(clamped_tint);
         let mut app = state_tint.borrow_mut();
         app.preferences.paper_tint = u8::try_from(clamped_tint).unwrap_or(0);
-        window.set_paper_tint(clamped_tint);
         persist_preferences(&app.preferences, &preferences_path_tint, Some(&window));
         invalidate_layout_and_render(&mut app, &scheduler_tint, &window, false);
     });
@@ -521,11 +547,15 @@ fn connect_hud_and_display_callbacks(
         let Some(window) = weak.upgrade() else {
             return;
         };
-        let mut app = state_invert.borrow_mut();
-        app.preferences.invert_colors = !app.preferences.invert_colors;
-        scheduler_invert.set_invert_colors(app.preferences.invert_colors);
-        window.set_invert_page_colors(app.preferences.invert_colors);
-        invalidate_layout_and_render(&mut app, &scheduler_invert, &window, true);
+        let invert_colors = {
+            let mut app = state_invert.borrow_mut();
+            app.preferences.invert_colors = !app.preferences.invert_colors;
+            let invert_colors = app.preferences.invert_colors;
+            scheduler_invert.set_invert_colors(invert_colors);
+            invalidate_layout_and_render(&mut app, &scheduler_invert, &window, true);
+            invert_colors
+        };
+        window.set_invert_page_colors(invert_colors);
     });
 }
 
@@ -534,18 +564,20 @@ fn connect_onboarding_callbacks(
     state: &Rc<RefCell<AppState>>,
     preferences_path: &Path,
 ) {
-    {
+    let (lang, show_onboarding) = {
         let app = state.borrow();
-        let lang = app.preferences.language.resolve();
-        sync_onboarding_i18n(window, lang);
-        if !app.preferences.onboarding_tour_seen
-            && !crate::smoke_test::has_smoke_test_flag(std::env::args_os().skip(1))
-        {
-            apply_onboarding_step(window, lang, 0);
-            window.set_onboarding_open(true);
-        } else {
-            window.set_onboarding_open(false);
-        }
+        (
+            app.preferences.language.resolve(),
+            !app.preferences.onboarding_tour_seen
+                && !crate::smoke_test::has_smoke_test_flag(std::env::args_os().skip(1)),
+        )
+    };
+    sync_onboarding_i18n(window, lang);
+    if show_onboarding {
+        apply_onboarding_step(window, lang, 0);
+        window.set_onboarding_open(true);
+    } else {
+        window.set_onboarding_open(false);
     }
 
     let weak = window.as_weak();
@@ -670,10 +702,10 @@ mod tests {
             let prefs_path = dir.path().join("prefs.json");
             let state = Rc::new(RefCell::new(AppState::new(UserPreferences::default())));
             let window = AppWindow::new().expect("headless AppWindow constructs");
-            let scheduler = Rc::new(RenderScheduler::spawn(
-                MockBackend,
-                barepdf_core::MemoryBudget::new(1024 * 1024),
-            ));
+            let scheduler = Rc::new(
+                RenderScheduler::spawn(MockBackend, barepdf_core::MemoryBudget::new(1024 * 1024))
+                    .expect("scheduler spawns"),
+            );
 
             connect_niche_feature_callbacks(&window, &state, &scheduler, &prefs_path);
 
@@ -726,14 +758,14 @@ mod tests {
             app.application
                 .tabs
                 .open(doc_path.clone(), "sample.pdf".to_string());
-            app.current_page = 2;
+            app.set_current_page(PageIndex::checked_new(2).expect("valid page"));
 
             let state = Rc::new(RefCell::new(app));
             let window = AppWindow::new().expect("headless AppWindow constructs");
-            let scheduler = Rc::new(RenderScheduler::spawn(
-                MockBackend,
-                barepdf_core::MemoryBudget::new(1024 * 1024),
-            ));
+            let scheduler = Rc::new(
+                RenderScheduler::spawn(MockBackend, barepdf_core::MemoryBudget::new(1024 * 1024))
+                    .expect("scheduler spawns"),
+            );
 
             connect_niche_feature_callbacks(&window, &state, &scheduler, &prefs_path);
 
@@ -784,10 +816,10 @@ mod tests {
             let prefs_path = dir.path().join("prefs.json");
             let state = Rc::new(RefCell::new(AppState::new(UserPreferences::default())));
             let window = AppWindow::new().expect("headless AppWindow constructs");
-            let scheduler = Rc::new(RenderScheduler::spawn(
-                MockBackend,
-                barepdf_core::MemoryBudget::new(1024 * 1024),
-            ));
+            let scheduler = Rc::new(
+                RenderScheduler::spawn(MockBackend, barepdf_core::MemoryBudget::new(1024 * 1024))
+                    .expect("scheduler spawns"),
+            );
 
             connect_niche_feature_callbacks(&window, &state, &scheduler, &prefs_path);
 

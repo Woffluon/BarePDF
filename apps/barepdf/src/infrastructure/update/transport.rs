@@ -10,6 +10,7 @@ const MAX_REDIRECTS: usize = 5;
 const NETWORK_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const NETWORK_RESPONSE_TIMEOUT: Duration = Duration::from_secs(10);
 const NETWORK_BODY_TIMEOUT: Duration = Duration::from_mins(2);
+pub(super) const MAX_RETRY_AFTER: Duration = Duration::from_secs(30);
 const USER_AGENT: &str = concat!("BarePDF/", env!("CARGO_PKG_VERSION"));
 
 #[derive(Clone, Copy)]
@@ -75,6 +76,7 @@ pub(super) fn get_with_redirects_with_tag(
             .get(uri)
             .header("User-Agent", USER_AGENT)
             .config()
+            .http_status_as_error(false)
             .timeout_global(Some(remaining))
             .build()
             .call()
@@ -84,6 +86,16 @@ pub(super) fn get_with_redirects_with_tag(
             })?;
         check_cancelled(cancelled)?;
         if !response.status().is_redirection() {
+            let status = response.status().as_u16();
+            if status >= 400 {
+                let retry_after = parse_retry_after_header(
+                    response.headers().get(ureq::http::header::RETRY_AFTER),
+                );
+                return Err(UpdateFailure::HttpStatus {
+                    status,
+                    retry_after,
+                });
+            }
             return Ok((response, url, release_tag));
         }
         let location = response
@@ -109,6 +121,14 @@ pub(super) fn get_with_redirects_with_tag(
     Err(UpdateFailure::Rejected(
         "Update request exceeded the redirect limit",
     ))
+}
+
+pub(super) fn parse_retry_after_header(
+    header: Option<&ureq::http::HeaderValue>,
+) -> Option<Duration> {
+    let raw = header?.to_str().ok()?.trim();
+    let seconds = raw.parse::<u64>().ok()?;
+    Some(Duration::from_secs(seconds).min(MAX_RETRY_AFTER))
 }
 
 fn validate_redirect_target<'a>(
@@ -329,5 +349,34 @@ mod tests {
             Some("github.com"),
         )
         .is_err());
+    }
+
+    #[test]
+    fn retry_after_header_parses_seconds_with_upper_bound() {
+        use ureq::http::HeaderValue;
+
+        assert_eq!(parse_retry_after_header(None), None);
+        assert_eq!(
+            parse_retry_after_header(Some(&HeaderValue::from_static("0"))),
+            Some(Duration::ZERO)
+        );
+        assert_eq!(
+            parse_retry_after_header(Some(&HeaderValue::from_static(" 7 "))),
+            Some(Duration::from_secs(7))
+        );
+        assert_eq!(
+            parse_retry_after_header(Some(&HeaderValue::from_static("3600"))),
+            Some(MAX_RETRY_AFTER)
+        );
+        assert_eq!(
+            parse_retry_after_header(Some(&HeaderValue::from_static(
+                "Wed, 21 Oct 2015 07:28:00 GMT"
+            ))),
+            None
+        );
+        assert_eq!(
+            parse_retry_after_header(Some(&HeaderValue::from_static("-5"))),
+            None
+        );
     }
 }

@@ -193,6 +193,8 @@ fn scale_quant_table(base: &[u8; 64], quality: u8) -> ([u8; 64], [f32; 64]) {
 
 struct BitWriter<'a> {
     out: &'a mut Vec<u8>,
+    buf: [u8; 64],
+    buf_len: usize,
     acc: u32,
     bits: u8,
 }
@@ -201,9 +203,28 @@ impl<'a> BitWriter<'a> {
     fn new(out: &'a mut Vec<u8>) -> Self {
         Self {
             out,
+            buf: [0_u8; 64],
+            buf_len: 0,
             acc: 0,
             bits: 0,
         }
+    }
+
+    #[inline]
+    fn flush_buf(&mut self) {
+        if self.buf_len > 0 {
+            self.out.extend_from_slice(&self.buf[..self.buf_len]);
+            self.buf_len = 0;
+        }
+    }
+
+    #[inline]
+    fn push_byte(&mut self, byte: u8) {
+        if self.buf_len == self.buf.len() {
+            self.flush_buf();
+        }
+        self.buf[self.buf_len] = byte;
+        self.buf_len += 1;
     }
 
     #[inline]
@@ -217,9 +238,9 @@ impl<'a> BitWriter<'a> {
         while self.bits >= 8 {
             self.bits -= 8;
             let byte = ((self.acc >> self.bits) & 0xFF) as u8;
-            self.out.push(byte);
+            self.push_byte(byte);
             if byte == 0xFF {
-                self.out.push(0x00);
+                self.push_byte(0x00);
             }
         }
         if self.bits == 0 {
@@ -234,6 +255,7 @@ impl<'a> BitWriter<'a> {
             let pad = 8 - self.bits;
             self.write_bits((1_u16 << pad) - 1, pad);
         }
+        self.flush_buf();
     }
 }
 
@@ -750,6 +772,23 @@ mod tests {
         assert_eq!(&q85[..2], &[0xFF, 0xD8]);
         assert_eq!(&q85[q85.len() - 2..], &[0xFF, 0xD9]);
         assert!(q50.len() < q85.len());
+    }
+
+    #[test]
+    fn bit_writer_flushes_stack_buffer_and_stuffs_ff_across_64_byte_boundary() {
+        let mut out = Vec::new();
+        let mut writer = BitWriter::new(&mut out);
+        // Write 63 normal bytes, then 0xFF so stuffing spans the 64-byte stack buffer boundary.
+        for i in 0..63_u16 {
+            writer.write_bits(i, 8);
+        }
+        writer.write_bits(0xFF, 8);
+        writer.write_bits(0xA, 4);
+        writer.finish();
+
+        let mut expected: Vec<u8> = (0..63_u8).collect();
+        expected.extend_from_slice(&[0xFF, 0x00, 0xAF]);
+        assert_eq!(out, expected);
     }
 
     #[test]

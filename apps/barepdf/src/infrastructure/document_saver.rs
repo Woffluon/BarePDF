@@ -1,4 +1,4 @@
-use barepdf_core::{AnnotationSaveMode, DocumentAnnotations, SecretPassword};
+use barepdf_core::{AnnotationSaveMode, DocumentAnnotations, PdfError, SecretPassword};
 use barepdf_pdf::PdfOperations;
 use std::path::Path;
 
@@ -8,7 +8,7 @@ pub(crate) fn save_annotations_with_mode_and_secret_password(
     output_path: &Path,
     mode: AnnotationSaveMode,
     password: Option<&SecretPassword>,
-) -> Result<(), String> {
+) -> Result<(), PdfError> {
     PdfOperations::save_annotations_with_mode(
         source_path,
         annotations,
@@ -16,7 +16,6 @@ pub(crate) fn save_annotations_with_mode_and_secret_password(
         password.map(SecretPassword::expose),
         mode,
     )
-    .map_err(|err| super::format_error_with_source(&err))
 }
 
 pub(crate) fn save_annotations_with_secret_password(
@@ -24,7 +23,7 @@ pub(crate) fn save_annotations_with_secret_password(
     annotations: &DocumentAnnotations,
     output_path: &Path,
     password: Option<&SecretPassword>,
-) -> Result<(), String> {
+) -> Result<(), PdfError> {
     save_annotations_with_mode_and_secret_password(
         source_path,
         annotations,

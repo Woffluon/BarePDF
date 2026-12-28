@@ -1,8 +1,10 @@
 use barepdf_core::PdfError;
 use barepdf_pdf::PdfiumEngine;
-use barepdf_render::{RenderScheduler, SystemHardwareProfile};
+use barepdf_render::{RenderError, RenderScheduler, SystemHardwareProfile};
 
-pub(crate) use barepdf_pdf::conversion::{CancellationToken, ConversionDpi, ConversionFormat};
+#[cfg(test)]
+pub(crate) use barepdf_pdf::conversion::CancellationToken;
+pub(crate) use barepdf_pdf::conversion::{ConversionDpi, ConversionFormat};
 pub(crate) use barepdf_pdf::{OutlineNode, PdfOperationStage};
 
 #[cfg(test)]
@@ -15,7 +17,10 @@ impl PdfEngineHandle {
         PdfiumEngine::new().map(Self)
     }
 
-    pub(crate) fn into_scheduler(self, profile: &SystemHardwareProfile) -> RenderScheduler {
+    pub(crate) fn into_scheduler(
+        self,
+        profile: &SystemHardwareProfile,
+    ) -> Result<RenderScheduler, RenderError> {
         RenderScheduler::spawn_adaptive(self.0, profile)
     }
 }

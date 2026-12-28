@@ -1,8 +1,10 @@
 use super::render_dispatch::send_render_command;
 use crate::presentation::callbacks::selected_tool_pages;
 use crate::presentation::state::{next_crop_preview_request_id, AppState, CROP_PREVIEW_MAX_EDGE};
-use barepdf_core::PageIndex;
-use barepdf_render::{Priority, RenderCommand, RenderJob, RenderKind, RenderScheduler};
+use barepdf_core::{PageIndex, RenderDimensions, Rotation};
+use barepdf_render::{
+    Priority, RenderCommand, RenderJob, RenderKind, RenderScheduler, RenderTarget,
+};
 use barepdf_ui::{AppWindow, ToolsState};
 use slint::{ComponentHandle, Image};
 
@@ -50,10 +52,10 @@ pub(crate) fn update_crop_preview_page_dimensions(
     preview_idx: u32,
 ) {
     let (raw_w, raw_h) = app
-        .page_dimensions
+        .page_dimensions()
         .get(preview_idx as usize)
         .copied()
-        .unwrap_or(app.first_page_dimensions);
+        .unwrap_or_else(|| app.first_page_dimensions());
     let pw = if raw_w.is_finite() && raw_w > 1.0 {
         raw_w
     } else {
@@ -77,7 +79,7 @@ pub(crate) fn update_crop_preview_metrics(window: &AppWindow, app: &AppState, ra
         .map_or_else(
             || {
                 if total > 0 {
-                    app.current_page.min(total - 1)
+                    app.current_page().get().min(total - 1)
                 } else {
                     0
                 }
@@ -130,12 +132,12 @@ pub(crate) fn request_crop_preview_render(
         return;
     }
     let dimensions = app
-        .page_dimensions
+        .page_dimensions()
         .get(target_page as usize)
         .copied()
-        .unwrap_or(app.first_page_dimensions);
+        .unwrap_or_else(|| app.first_page_dimensions());
     let (target_width, target_height) = crop_preview_dimensions(dimensions);
-    if app.status.first_page_ready && app.rotation == barepdf_core::Rotation::Degrees0 {
+    if app.status.first_page_ready && app.rotation() == Rotation::Degrees0 {
         if let Some(cached) = app
             .page_images
             .get(document_id, target_page, RenderKind::Page)
@@ -151,6 +153,10 @@ pub(crate) fn request_crop_preview_render(
             }
         }
     }
+    let Some(render_dims) = RenderDimensions::new(target_width, target_height) else {
+        reset_crop_preview(app, window);
+        return;
+    };
     let request_id = next_crop_preview_request_id();
     app.tools
         .crop_preview
@@ -158,17 +164,19 @@ pub(crate) fn request_crop_preview_render(
     app.tools.crop_preview.expect_render(request_id, page);
     window.set_crop_preview_has_image(false);
     window.set_crop_preview_image(Image::default());
-    let command = RenderCommand::RenderPage(Box::new(RenderJob {
-        request_id,
-        generation: app.generation,
+    let target = RenderTarget::new(
+        app.generation,
         document_id,
-        page_index: page,
-        target_width,
-        target_height,
-        rotation: barepdf_core::Rotation::Degrees0,
-        priority: Priority::Visible,
-        kind: RenderKind::Page,
-    }));
+        page,
+        render_dims,
+        Rotation::Degrees0,
+        RenderKind::Page,
+    );
+    let command = RenderCommand::RenderPage(Box::new(RenderJob::new(
+        request_id,
+        target,
+        Priority::Visible,
+    )));
     if !send_render_command(app, scheduler, command)
         && app
             .tools

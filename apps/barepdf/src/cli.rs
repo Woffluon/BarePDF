@@ -552,9 +552,14 @@ fn execute_convert(
         None => (0..page_count.get())
             .map(PageIndex::try_from_raw)
             .collect::<Result<Vec<_>, _>>()
-            .map_err(|err| PdfError::InvalidPdfReason(err.to_string()))?,
-        Some(spec) => PageRangeSelection::parse(spec, page_count)
-            .map_err(|err| PdfError::InvalidPdfReason(err.to_string()))?,
+            .map_err(|err| PdfError::InvalidPdf {
+                source: std::sync::Arc::new(err),
+            })?,
+        Some(spec) => {
+            PageRangeSelection::parse(spec, page_count).map_err(|err| PdfError::InvalidPdf {
+                source: std::sync::Arc::new(err),
+            })?
+        }
     };
     let mut request = ConversionRequest::new(input, out_dir, pages, format).with_dpi(dpi);
     if let Some(secret) = password.as_mut() {
@@ -707,6 +712,9 @@ fn parse_conversion_dpi(value: &str) -> Result<ConversionDpi, AppError> {
 }
 
 fn validate_password_value(name: &str, value: String) -> Result<SecretPassword, AppError> {
+    // Wrap immediately in `SecretPassword` (`ZeroizeOnDrop`) so rejected values are zeroized before returning.
+    // Note: `apps/barepdf/Cargo.toml` does not depend on `zeroize` directly (outside this scope),
+    // so `SecretPassword` provides the crate's zeroizing buffer guarantee.
     let mut secret = SecretPassword::new(value);
     if secret.expose().len() > barepdf_core::MAX_PASSWORD_BYTES
         || secret.expose().as_bytes().contains(&0)
@@ -719,19 +727,30 @@ fn validate_password_value(name: &str, value: String) -> Result<SecretPassword, 
     Ok(secret)
 }
 
+fn parse_password_os_value(name: &str, raw: OsString) -> Result<SecretPassword, AppError> {
+    match raw.into_string() {
+        Ok(value) => validate_password_value(name, value),
+        Err(non_utf8) => {
+            let mut bytes = non_utf8.into_encoded_bytes();
+            bytes.fill(0);
+            std::hint::black_box(&bytes);
+            Err(AppError::InvalidArguments(format!(
+                "Password environment variable '{name}' is not valid UTF-8"
+            )))
+        }
+    }
+}
+
 fn read_password_env(var_name: Option<&str>) -> Result<Option<SecretPassword>, AppError> {
     let Some(name) = var_name else {
         return Ok(None);
     };
-    match std::env::var(name) {
-        Ok(value) => validate_password_value(name, value).map(Some),
-        Err(std::env::VarError::NotPresent) => Err(AppError::InvalidArguments(format!(
+    let Some(raw) = std::env::var_os(name) else {
+        return Err(AppError::InvalidArguments(format!(
             "Password environment variable '{name}' is not set"
-        ))),
-        Err(std::env::VarError::NotUnicode(_)) => Err(AppError::InvalidArguments(format!(
-            "Password environment variable '{name}' is not valid UTF-8"
-        ))),
-    }
+        )));
+    };
+    parse_password_os_value(name, raw).map(Some)
 }
 
 const fn help_text(topic: HelpTopic) -> &'static str {

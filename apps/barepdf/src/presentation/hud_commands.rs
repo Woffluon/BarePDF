@@ -333,9 +333,9 @@ pub fn execute_hud_action(
             invalidate_layout_and_render(app, scheduler, window, false);
         }
         HudAction::SetZoomMode(mode) => {
-            app.zoom_mode = mode;
+            app.set_zoom_mode(mode);
             app.preferences.zoom_mode = mode;
-            window.set_zoom_mode(zoom_mode_index(app.zoom_mode));
+            window.set_zoom_mode(zoom_mode_index(mode));
             invalidate_layout_and_render(app, scheduler, window, false);
         }
         HudAction::SetViewingMode(mode) => {
@@ -349,12 +349,8 @@ pub fn execute_hud_action(
                     app.preferences.language.resolve(),
                 ),
             ));
-            crate::presentation::ui::navigate_to_page_inner(
-                app.current_page,
-                app,
-                scheduler,
-                window,
-            );
+            let current_page = app.current_page().get();
+            crate::presentation::ui::navigate_to_page_inner(current_page, app, scheduler, window);
         }
     }
 }
@@ -499,7 +495,8 @@ mod tests {
             let engine =
                 crate::infrastructure::pdf_runtime::TestPdfiumEngine::new().expect("pdf engine");
             let scheduler =
-                RenderScheduler::spawn(engine, barepdf_core::MemoryBudget::new(1024 * 1024));
+                RenderScheduler::spawn(engine, barepdf_core::MemoryBudget::new(1024 * 1024))
+                    .expect("render scheduler");
             let window = AppWindow::new().expect("slint app window");
 
             for item in HUD_COMMAND_DEFS {
@@ -576,7 +573,8 @@ mod tests {
             let engine =
                 crate::infrastructure::pdf_runtime::TestPdfiumEngine::new().expect("pdf engine");
             let scheduler =
-                RenderScheduler::spawn(engine, barepdf_core::MemoryBudget::new(1024 * 1024));
+                RenderScheduler::spawn(engine, barepdf_core::MemoryBudget::new(1024 * 1024))
+                    .expect("render scheduler");
             let window = AppWindow::new().expect("slint app window");
             window.set_paper_tint(2);
 

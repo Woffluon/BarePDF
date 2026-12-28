@@ -169,8 +169,9 @@ impl PdfOperations {
         let total_pages =
             validate_operation_page_count(src_doc.pages().len(), "Source PDF contains no pages")?;
 
-        validate_page_selection(pages, total_pages)
-            .map_err(|e| PdfError::InvalidPdfReason(e.to_string()))?;
+        validate_page_selection(pages, total_pages).map_err(|e| PdfError::InvalidPdf {
+            source: Arc::new(e),
+        })?;
 
         let extracted_raw = u32::try_from(pages.len()).map_err(|err| {
             PdfError::InvalidPdfReason(format!(
@@ -180,8 +181,11 @@ impl PdfOperations {
         let extracted_count = PageCount::new(extracted_raw).ok_or_else(|| {
             PdfError::InvalidPdfReason("No pages specified for extraction".into())
         })?;
-        barepdf_core::validate_document_page_count(extracted_count)
-            .map_err(|error| PdfError::InvalidPdfReason(error.to_string()))?;
+        barepdf_core::validate_document_page_count(extracted_count).map_err(|error| {
+            PdfError::InvalidPdf {
+                source: Arc::new(error),
+            }
+        })?;
 
         let mut new_doc = pdfium.create_new_pdf().map_err(map_pdfium_error)?;
         for (idx, page_idx) in pages.iter().enumerate() {
@@ -376,8 +380,11 @@ impl PdfOperations {
         let mut selections = Vec::with_capacity(range_specs.len());
         let mut total_pages_work: u32 = 0;
         for spec in range_specs {
-            let selection = PageRangeSelection::parse(spec, validated_total)
-                .map_err(|err| PdfError::InvalidPdfReason(err.to_string()))?;
+            let selection = PageRangeSelection::parse(spec, validated_total).map_err(|err| {
+                PdfError::InvalidPdf {
+                    source: Arc::new(err),
+                }
+            })?;
             let count_u32 = u32::try_from(selection.len()).unwrap_or(u32::MAX);
             total_pages_work = total_pages_work.saturating_add(count_u32);
             selections.push(selection);
@@ -459,7 +466,9 @@ impl PdfOperations {
             validate_operation_page_count(src_doc.pages().len(), "Source PDF contains no pages")?;
 
         let retained_pages = pages_to_remove_to_retained_pages(total_pages, pages_to_remove)
-            .map_err(|e| PdfError::InvalidPdfReason(e.to_string()))?;
+            .map_err(|e| PdfError::InvalidPdf {
+                source: Arc::new(e),
+            })?;
         let total = u32::try_from(retained_pages.len()).unwrap_or(u32::MAX);
 
         let mut new_doc = pdfium.create_new_pdf().map_err(map_pdfium_error)?;
@@ -971,8 +980,11 @@ impl PdfOperations {
         let page_count = PageCount::new(image_count_u32).ok_or_else(|| {
             PdfError::InvalidPdfReason("No input images provided for PDF creation".into())
         })?;
-        barepdf_core::validate_document_page_count(page_count)
-            .map_err(|error| PdfError::InvalidPdfReason(error.to_string()))?;
+        barepdf_core::validate_document_page_count(page_count).map_err(|error| {
+            PdfError::InvalidPdf {
+                source: Arc::new(error),
+            }
+        })?;
 
         if let ImagePageSizing::FitImagePixelsAtDpi { dpi } = sizing {
             if !dpi.is_finite() || dpi <= 0.0 {
@@ -1492,8 +1504,11 @@ fn validate_operation_page_count(
     })?;
     let page_count =
         PageCount::new(count).ok_or_else(|| PdfError::InvalidPdfReason(empty_reason.into()))?;
-    barepdf_core::validate_document_page_count(page_count)
-        .map_err(|error| PdfError::InvalidPdfReason(error.to_string()))?;
+    barepdf_core::validate_document_page_count(page_count).map_err(|error| {
+        PdfError::InvalidPdf {
+            source: Arc::new(error),
+        }
+    })?;
     Ok(page_count)
 }
 
@@ -2292,6 +2307,9 @@ fn is_jpeg_file(path: &Path) -> Result<bool, PdfError> {
         .extension()
         .and_then(|ext| ext.to_str())
         .is_some_and(|ext| ext.eq_ignore_ascii_case("jpg") || ext.eq_ignore_ascii_case("jpeg"));
+    if !by_ext {
+        return Ok(false);
+    }
     let mut file = std::fs::File::open(path).map_err(|err| PdfError::FileAccess {
         source: Arc::new(err),
     })?;
@@ -2299,13 +2317,14 @@ fn is_jpeg_file(path: &Path) -> Result<bool, PdfError> {
     let n = file.read(&mut magic).map_err(|err| PdfError::FileAccess {
         source: Arc::new(err),
     })?;
-    Ok(by_ext && n == 3 && magic == [0xFF, 0xD8, 0xFF])
+    Ok(n == 3 && magic == [0xFF, 0xD8, 0xFF])
 }
 
 fn read_jpeg_dimensions(path: &Path) -> Result<Option<(u32, u32)>, PdfError> {
-    let mut file = std::fs::File::open(path).map_err(|err| PdfError::FileAccess {
+    let raw_file = std::fs::File::open(path).map_err(|err| PdfError::FileAccess {
         source: Arc::new(err),
     })?;
+    let mut file = BufReader::with_capacity(8192, raw_file);
     let mut soi = [0_u8; 2];
     if file.read_exact(&mut soi).is_err() || soi != [0xFF, 0xD8] {
         return Ok(None);
@@ -2459,8 +2478,11 @@ impl MergeProgressState<'_, '_, '_> {
             })?;
         let merged_count = PageCount::new(self.total_merged_pages)
             .ok_or_else(|| PdfError::InvalidPdfReason("Merged PDF contains no pages".into()))?;
-        barepdf_core::validate_document_page_count(merged_count)
-            .map_err(|error| PdfError::InvalidPdfReason(error.to_string()))?;
+        barepdf_core::validate_document_page_count(merged_count).map_err(|error| {
+            PdfError::InvalidPdf {
+                source: Arc::new(error),
+            }
+        })?;
 
         let page_total = src_pages.get();
         for src_idx in 0..page_count {
@@ -2744,7 +2766,9 @@ fn append_image_page(
     };
     let bitmap = decoder
         .decode_rgba(path)
-        .map_err(|err| PdfError::InvalidPdfReason(err.to_string()))?;
+        .map_err(|err| PdfError::InvalidPdf {
+            source: Arc::new(err),
+        })?;
     let img_w = bitmap.width();
     let img_h = bitmap.height();
     let (w_i32, h_i32) = validate_signature_image(img_w, img_h, bitmap.pixels())?;

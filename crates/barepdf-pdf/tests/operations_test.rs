@@ -1029,9 +1029,9 @@ fn test_save_with_annotations_embeds_highlights_strokes_and_signatures() {
                 payload: SignaturePayload::Image {
                     width: 2,
                     height: 2,
-                    rgba: vec![
+                    rgba: std::sync::Arc::from([
                         255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 255, 255,
-                    ],
+                    ]),
                 },
                 stroke_width: 2.0,
             },
@@ -1197,22 +1197,22 @@ fn test_save_with_annotations_rejects_malformed_signature_images() {
         SignaturePayload::Image {
             width: 0,
             height: 2,
-            rgba: Vec::new(),
+            rgba: std::sync::Arc::from([]),
         },
         SignaturePayload::Image {
             width: 2,
             height: 0,
-            rgba: Vec::new(),
+            rgba: std::sync::Arc::from([]),
         },
         SignaturePayload::Image {
             width: MAX_SAFE_RENDER_DIMENSION + 1,
             height: 1,
-            rgba: vec![0; 4],
+            rgba: std::sync::Arc::from([0; 4]),
         },
         SignaturePayload::Image {
             width: 2,
             height: 2,
-            rgba: vec![255; 15], // expected 16 bytes
+            rgba: std::sync::Arc::from([255; 15]), // expected 16 bytes
         },
     ];
 
@@ -2274,4 +2274,39 @@ fn test_images_to_pdf_with_decoder_and_direct_jpeg() {
         .page_dimensions(PageIndex::zero())
         .expect("jpeg page dims");
     assert!((jw - 64.0).abs() < 0.5 && (jh - 48.0).abs() < 0.5);
+}
+
+#[test]
+fn test_invalid_pdf_errors_preserve_source_chain() {
+    use std::error::Error as _;
+
+    let dir = tempdir().expect("tempdir");
+    let src = dir.path().join("src.pdf");
+    create_test_pdf(&src, 2);
+
+    let extract_out = dir.path().join("extract_out.pdf");
+    let extract_err = PdfOperations::extract_pages_with_context(
+        &src,
+        &[idx(99)],
+        &extract_out,
+        None,
+        OperationContext::default(),
+    )
+    .expect_err("out-of-range extract page must fail");
+    assert!(matches!(extract_err, PdfError::InvalidPdf { .. }));
+    assert!(extract_err.source().is_some());
+
+    let split_dir = dir.path().join("split_err");
+    std::fs::create_dir_all(&split_dir).expect("create split dir");
+    let split_err = PdfOperations::split_by_ranges_with_context(
+        &src,
+        &["invalid-range"],
+        &split_dir,
+        "doc",
+        None,
+        OperationContext::default(),
+    )
+    .expect_err("invalid range spec must fail");
+    assert!(matches!(split_err, PdfError::InvalidPdf { .. }));
+    assert!(split_err.source().is_some());
 }

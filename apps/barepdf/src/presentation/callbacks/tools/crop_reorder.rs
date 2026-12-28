@@ -1,3 +1,4 @@
+use barepdf_i18n::LanguageExt as _;
 use barepdf_render::RenderScheduler;
 use barepdf_ui::{AppWindow, ThumbnailItem, ToolsState};
 use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
@@ -213,12 +214,20 @@ pub(super) fn refresh_compress_source_size(window: &AppWindow, app: &mut AppStat
     };
     let token = app.tools.tool_source_token;
     window.set_compress_source_size(SharedString::default());
-    let _ = app.spawn_background_io(move || {
+    if !app.spawn_background_io(move || {
         let size_text = std::fs::metadata(&path)
             .ok()
             .map_or_else(String::new, |meta| format_byte_size(meta.len()));
         crate::presentation::state::BackgroundUiEvent::CompressSourceSizeReady { token, size_text }
-    });
+    }) {
+        tracing::warn!("background I/O queue unavailable; compress source size skipped");
+        let lang = app.preferences.language.resolve();
+        crate::presentation::ui::show_banner(
+            window,
+            barepdf_i18n::t(lang, "tools.error.busy"),
+            false,
+        );
+    }
 }
 
 pub(super) fn initialize_tool_panel(
@@ -248,7 +257,7 @@ pub(super) fn initialize_tool_panel(
         }
         1..=3 => {
             let range = if app.application.ready_document().is_some() {
-                (app.current_page + 1).to_string()
+                (app.current_page().get() + 1).to_string()
             } else {
                 String::new()
             };

@@ -31,7 +31,7 @@ pub(crate) fn sync_drawing_tool_ui(app: &AppState, window: &AppWindow) {
 fn handle_annotations_saved_event(
     doc_id: barepdf_core::DocumentId,
     output_path: PathBuf,
-    result: Result<(), String>,
+    result: Result<(), barepdf_core::PdfError>,
     window: &AppWindow,
     state: &Rc<RefCell<AppState>>,
     scheduler: &Rc<RenderScheduler>,
@@ -64,7 +64,13 @@ fn handle_annotations_saved_event(
             begin_open(output_path, saved_password, state, scheduler, window);
         }
         Err(err) => {
-            show_banner(window, format!("Failed to save annotations: {err}"), false);
+            let detail = crate::infrastructure::format_error_with_source(&err);
+            tracing::warn!(error = %detail, "Failed to save annotations");
+            show_banner(
+                window,
+                format!("Failed to save annotations: {detail}"),
+                false,
+            );
         }
     }
 }
@@ -77,12 +83,12 @@ pub(crate) fn handle_background_ui_event(
 ) {
     match event {
         BackgroundUiEvent::PrintersEnumerated(printers) => {
+            if window.get_print_preview_open() {
+                populate_print_preview_printers(window, &printers);
+            }
             let mut app = state.borrow_mut();
             app.in_flight.set_printer_enum(false);
             app.print.cached_printers = printers;
-            if window.get_print_preview_open() {
-                populate_print_preview_printers(window, &app.print.cached_printers);
-            }
         }
         BackgroundUiEvent::AnnotationsSaved {
             doc_id,
@@ -91,14 +97,16 @@ pub(crate) fn handle_background_ui_event(
         } => handle_annotations_saved_event(doc_id, output_path, result, window, state, scheduler),
         BackgroundUiEvent::SignatureImageDecoded { result } => match result {
             Ok((w, h, pixels)) => {
-                let mut app = state.borrow_mut();
-                app.drawing.sign_uploaded_image = Some((w, h, pixels));
-                let preview = render_signature_pad_preview(
-                    &[],
-                    None,
-                    app.drawing.sign_uploaded_image.as_ref(),
-                    app.drawing.sign_pen_thickness,
-                );
+                let preview = {
+                    let mut app = state.borrow_mut();
+                    app.drawing.sign_uploaded_image = Some((w, h, pixels));
+                    render_signature_pad_preview(
+                        &[],
+                        None,
+                        app.drawing.sign_uploaded_image.as_ref(),
+                        app.drawing.sign_pen_thickness,
+                    )
+                };
                 window.set_sign_pad_preview(preview);
                 window.set_sign_has_preview(true);
             }
@@ -170,16 +178,42 @@ pub(crate) fn handle_background_ui_event(
     }
 }
 
-fn update_drawing_undo_redo_ui(app: &AppState, window: &AppWindow) {
+fn drawing_undo_redo_flags(app: &AppState) -> (bool, bool) {
     if let Some(doc_id) = app.active_document() {
         if let Some(history) = app.drawing.annotation_history.get(&doc_id) {
-            window.set_drawing_can_undo(history.can_undo());
-            window.set_drawing_can_redo(history.can_redo());
-            return;
+            return (history.can_undo(), history.can_redo());
         }
     }
-    window.set_drawing_can_undo(false);
-    window.set_drawing_can_redo(false);
+    (false, false)
+}
+
+fn apply_drawing_undo_redo_ui(window: &AppWindow, can_undo: bool, can_redo: bool) {
+    window.set_drawing_can_undo(can_undo);
+    window.set_drawing_can_redo(can_redo);
+}
+
+fn apply_drawing_tool_flags(
+    window: &AppWindow,
+    is_pan: bool,
+    is_eraser: bool,
+    is_typewriter: bool,
+) {
+    window.set_pan_mode_active(is_pan);
+    window.set_drawing_eraser_active(is_eraser);
+    window.set_drawing_typewriter_active(is_typewriter);
+}
+
+fn drawing_tool_flags(app: &AppState) -> (bool, bool, bool) {
+    (
+        app.drawing.is_pan(),
+        app.drawing.is_eraser(),
+        app.drawing.is_typewriter(),
+    )
+}
+
+fn update_drawing_undo_redo_ui(app: &AppState, window: &AppWindow) {
+    let (can_undo, can_redo) = drawing_undo_redo_flags(app);
+    apply_drawing_undo_redo_ui(window, can_undo, can_redo);
 }
 
 const PROFILE_QUEUE_CAPACITY: usize = 256;
@@ -244,16 +278,33 @@ pub(crate) fn connect_annotation_and_signature_callbacks(
     scheduler: &Rc<RenderScheduler>,
     dialogs: Arc<PlatformFileDialogs>,
 ) {
-    {
+    let init_snapshot = {
         let app = state.borrow();
-        sync_drawing_tool_ui(&app, window);
         let idx = app.drawing.drawing_eraser_size_index;
-        window.set_drawing_eraser_size_index(i32::try_from(idx).unwrap_or(1));
-        window.set_drawing_eraser_diameter_norm(eraser_radius(idx) * 2.0);
-        window.set_drawing_toolbar_at_bottom(app.drawing.drawing_toolbar_at_bottom);
-        window.set_sign_pen_thickness(app.drawing.sign_pen_thickness);
-        update_drawing_undo_redo_ui(&app, window);
-    }
+        let (can_undo, can_redo) = drawing_undo_redo_flags(&app);
+        (
+            drawing_tool_flags(&app),
+            idx,
+            app.drawing.drawing_toolbar_at_bottom,
+            app.drawing.sign_pen_thickness,
+            can_undo,
+            can_redo,
+        )
+    };
+    let (
+        (is_pan, is_eraser, is_typewriter),
+        idx,
+        toolbar_at_bottom,
+        sign_thickness,
+        can_undo,
+        can_redo,
+    ) = init_snapshot;
+    apply_drawing_tool_flags(window, is_pan, is_eraser, is_typewriter);
+    window.set_drawing_eraser_size_index(i32::try_from(idx).unwrap_or(1));
+    window.set_drawing_eraser_diameter_norm(eraser_radius(idx) * 2.0);
+    window.set_drawing_toolbar_at_bottom(toolbar_at_bottom);
+    window.set_sign_pen_thickness(sign_thickness);
+    apply_drawing_undo_redo_ui(window, can_undo, can_redo);
     connect_context_menu_callbacks(window, state);
     connect_drawing_tool_callbacks(window, state);
     connect_drawing_pointer_callbacks(window, state);
@@ -282,10 +333,10 @@ fn highlight_current_selection(app: &mut AppState, window: &AppWindow) {
             continue;
         };
         let (pw, ph) = app
-            .page_dimensions
+            .page_dimensions()
             .get(p as usize)
             .copied()
-            .unwrap_or(app.first_page_dimensions);
+            .unwrap_or_else(|| app.first_page_dimensions());
         if let Some(geom) = app.text_geometries.get(doc_id, p) {
             new_quads.extend(selection_to_highlight_quads(
                 &geom, page_index, start, end, pw, ph,
@@ -311,11 +362,11 @@ fn highlight_current_selection(app: &mut AppState, window: &AppWindow) {
             .or_default()
             .push_snapshot(before);
         app.selection = None;
-        window.set_has_selection(false);
         app.drawing.committed_overlay_cache = None;
         app.drawing.page_overlay_cache.clear_document(doc_id);
-        update_drawing_undo_redo_ui(app, window);
         refresh_page_model(app, window);
+        window.set_has_selection(false);
+        update_drawing_undo_redo_ui(app, window);
     }
 }
 
@@ -326,13 +377,16 @@ fn connect_context_menu_callbacks(window: &AppWindow, state: &Rc<RefCell<AppStat
         let Some(window) = weak.upgrade() else {
             return;
         };
-        let mut app = state_ctx.borrow_mut();
-        if let Ok(page_u32) = u32::try_from(page_idx) {
-            if app.page_count() > 0 {
-                app.current_page = page_u32.min(app.page_count().saturating_sub(1));
+        let has_sel = {
+            let mut app = state_ctx.borrow_mut();
+            if let Ok(page_u32) = u32::try_from(page_idx) {
+                if app.page_count() > 0 {
+                    let clamped = page_u32.min(app.page_count().saturating_sub(1));
+                    app.set_current_page(PageIndex::clamped_from_raw(clamped));
+                }
             }
-        }
-        let has_sel = app.selection.is_some_and(|s| !s.is_empty());
+            app.selection.is_some_and(|s| !s.is_empty())
+        };
         window.set_context_menu_has_selection(has_sel);
         window.set_context_menu_x(win_x);
         window.set_context_menu_y(win_y);
@@ -385,31 +439,42 @@ fn connect_drawing_mode_and_kinetic_callbacks(window: &AppWindow, state: &Rc<Ref
         if let Some(window) = weak.upgrade() {
             let next = !window.get_drawing_mode_active();
             window.set_drawing_mode_active(next);
-            let mut app = state_draw_mode.borrow_mut();
-            if next && app.drawing.is_pan() {
-                app.activate_drawing_tool(DrawingTool::Pen);
-            }
-            sync_drawing_tool_ui(&app, &window);
-            let idx = app.drawing.drawing_eraser_size_index;
+            let ((is_pan, is_eraser, is_typewriter), idx, toolbar_at_bottom, (can_undo, can_redo)) = {
+                let mut app = state_draw_mode.borrow_mut();
+                if next && app.drawing.is_pan() {
+                    app.activate_drawing_tool(DrawingTool::Pen);
+                }
+                let (can_undo, can_redo) = drawing_undo_redo_flags(&app);
+                (
+                    drawing_tool_flags(&app),
+                    app.drawing.drawing_eraser_size_index,
+                    app.drawing.drawing_toolbar_at_bottom,
+                    (can_undo, can_redo),
+                )
+            };
+            apply_drawing_tool_flags(&window, is_pan, is_eraser, is_typewriter);
             window.set_drawing_eraser_size_index(i32::try_from(idx).unwrap_or(1));
             window.set_drawing_eraser_diameter_norm(eraser_radius(idx) * 2.0);
-            window.set_drawing_toolbar_at_bottom(app.drawing.drawing_toolbar_at_bottom);
-            update_drawing_undo_redo_ui(&app, &window);
+            window.set_drawing_toolbar_at_bottom(toolbar_at_bottom);
+            apply_drawing_undo_redo_ui(&window, can_undo, can_redo);
         }
     });
 
     let weak = window.as_weak();
     let state_select_tool = state.clone();
     window.on_select_drawing_tool(move |tool_id| {
-        let mut app = state_select_tool.borrow_mut();
-        match tool_id {
-            0 => app.activate_drawing_tool(DrawingTool::Pan),
-            2 => app.activate_drawing_tool(DrawingTool::Eraser),
-            3 => app.activate_drawing_tool(DrawingTool::Typewriter),
-            _ => app.activate_drawing_tool(DrawingTool::Pen),
-        }
+        let (is_pan, is_eraser, is_typewriter) = {
+            let mut app = state_select_tool.borrow_mut();
+            match tool_id {
+                0 => app.activate_drawing_tool(DrawingTool::Pan),
+                2 => app.activate_drawing_tool(DrawingTool::Eraser),
+                3 => app.activate_drawing_tool(DrawingTool::Typewriter),
+                _ => app.activate_drawing_tool(DrawingTool::Pen),
+            }
+            drawing_tool_flags(&app)
+        };
         if let Some(window) = weak.upgrade() {
-            sync_drawing_tool_ui(&app, &window);
+            apply_drawing_tool_flags(&window, is_pan, is_eraser, is_typewriter);
         }
     });
 
@@ -417,13 +482,16 @@ fn connect_drawing_mode_and_kinetic_callbacks(window: &AppWindow, state: &Rc<Ref
     let state_pan = state.clone();
     window.on_toggle_pan_mode(move || {
         if let Some(window) = weak.upgrade() {
-            let mut app = state_pan.borrow_mut();
-            if app.drawing.is_pan() {
-                app.activate_drawing_tool(DrawingTool::Pen);
-            } else {
-                app.activate_drawing_tool(DrawingTool::Pan);
-            }
-            sync_drawing_tool_ui(&app, &window);
+            let (is_pan, is_eraser, is_typewriter) = {
+                let mut app = state_pan.borrow_mut();
+                if app.drawing.is_pan() {
+                    app.activate_drawing_tool(DrawingTool::Pen);
+                } else {
+                    app.activate_drawing_tool(DrawingTool::Pan);
+                }
+                drawing_tool_flags(&app)
+            };
+            apply_drawing_tool_flags(&window, is_pan, is_eraser, is_typewriter);
         }
     });
 
@@ -444,15 +512,20 @@ fn connect_drawing_style_callbacks(window: &AppWindow, state: &Rc<RefCell<AppSta
     let weak = window.as_weak();
     let state_eraser = state.clone();
     window.on_set_drawing_eraser(move |active| {
-        let mut app = state_eraser.borrow_mut();
-        if active {
-            app.activate_drawing_tool(DrawingTool::Eraser);
-        } else {
-            app.activate_drawing_tool(DrawingTool::Pen);
-        }
+        let ((is_pan, is_eraser, is_typewriter), idx) = {
+            let mut app = state_eraser.borrow_mut();
+            if active {
+                app.activate_drawing_tool(DrawingTool::Eraser);
+            } else {
+                app.activate_drawing_tool(DrawingTool::Pen);
+            }
+            (
+                drawing_tool_flags(&app),
+                app.drawing.drawing_eraser_size_index,
+            )
+        };
         if let Some(window) = weak.upgrade() {
-            sync_drawing_tool_ui(&app, &window);
-            let idx = app.drawing.drawing_eraser_size_index;
+            apply_drawing_tool_flags(&window, is_pan, is_eraser, is_typewriter);
             let radius = eraser_radius(idx);
             window.set_drawing_eraser_size_index(i32::try_from(idx).unwrap_or(1));
             window.set_drawing_eraser_diameter_norm(radius * 2.0);
@@ -462,11 +535,14 @@ fn connect_drawing_style_callbacks(window: &AppWindow, state: &Rc<RefCell<AppSta
     let weak = window.as_weak();
     let state_eraser_size = state.clone();
     window.on_set_drawing_eraser_size(move |idx| {
-        let mut app = state_eraser_size.borrow_mut();
-        let clamped_idx = usize::try_from(idx.max(0))
-            .unwrap_or(0)
-            .min(ERASER_RADII.len().saturating_sub(1));
-        app.drawing.drawing_eraser_size_index = clamped_idx;
+        let clamped_idx = {
+            let mut app = state_eraser_size.borrow_mut();
+            let clamped_idx = usize::try_from(idx.max(0))
+                .unwrap_or(0)
+                .min(ERASER_RADII.len().saturating_sub(1));
+            app.drawing.drawing_eraser_size_index = clamped_idx;
+            clamped_idx
+        };
         let radius = eraser_radius(clamped_idx);
         if let Some(window) = weak.upgrade() {
             window.set_drawing_eraser_size_index(i32::try_from(clamped_idx).unwrap_or(1));
@@ -478,42 +554,51 @@ fn connect_drawing_style_callbacks(window: &AppWindow, state: &Rc<RefCell<AppSta
     let state_toolbar_pos = state.clone();
     window.on_toggle_drawing_toolbar_position(move || {
         if let Some(window) = weak.upgrade() {
-            let mut app = state_toolbar_pos.borrow_mut();
-            app.drawing.drawing_toolbar_at_bottom = !app.drawing.drawing_toolbar_at_bottom;
-            window.set_drawing_toolbar_at_bottom(app.drawing.drawing_toolbar_at_bottom);
+            let at_bottom = {
+                let mut app = state_toolbar_pos.borrow_mut();
+                app.drawing.drawing_toolbar_at_bottom = !app.drawing.drawing_toolbar_at_bottom;
+                app.drawing.drawing_toolbar_at_bottom
+            };
+            window.set_drawing_toolbar_at_bottom(at_bottom);
         }
     });
 
     let weak = window.as_weak();
     let state_color = state.clone();
     window.on_set_drawing_color(move |idx| {
-        let mut app = state_color.borrow_mut();
-        app.drawing.drawing_color = match idx {
-            1 => barepdf_core::InkColor::Red,
-            2 => barepdf_core::InkColor::Blue,
-            3 => barepdf_core::InkColor::Yellow,
-            _ => barepdf_core::InkColor::Black,
+        let (is_pan, is_eraser, is_typewriter) = {
+            let mut app = state_color.borrow_mut();
+            app.drawing.drawing_color = match idx {
+                1 => barepdf_core::InkColor::Red,
+                2 => barepdf_core::InkColor::Blue,
+                3 => barepdf_core::InkColor::Yellow,
+                _ => barepdf_core::InkColor::Black,
+            };
+            app.activate_drawing_tool(DrawingTool::Pen);
+            drawing_tool_flags(&app)
         };
-        app.activate_drawing_tool(DrawingTool::Pen);
         if let Some(window) = weak.upgrade() {
             window.set_drawing_color_index(idx.clamp(0, 3));
-            sync_drawing_tool_ui(&app, &window);
+            apply_drawing_tool_flags(&window, is_pan, is_eraser, is_typewriter);
         }
     });
 
     let weak = window.as_weak();
     let state_width = state.clone();
     window.on_set_drawing_width(move |idx| {
-        let mut app = state_width.borrow_mut();
-        app.drawing.drawing_width_pts = match idx {
-            0 => 2.0,
-            1 => 4.0,
-            _ => 8.0,
+        let (is_pan, is_eraser, is_typewriter) = {
+            let mut app = state_width.borrow_mut();
+            app.drawing.drawing_width_pts = match idx {
+                0 => 2.0,
+                1 => 4.0,
+                _ => 8.0,
+            };
+            app.activate_drawing_tool(DrawingTool::Pen);
+            drawing_tool_flags(&app)
         };
-        app.activate_drawing_tool(DrawingTool::Pen);
         if let Some(window) = weak.upgrade() {
             window.set_drawing_width_index(idx.clamp(0, 2));
-            sync_drawing_tool_ui(&app, &window);
+            apply_drawing_tool_flags(&window, is_pan, is_eraser, is_typewriter);
         }
     });
 }
@@ -586,10 +671,17 @@ fn erase_at_pointer_down(
     let mut modified = false;
     let mut before = None;
     if let Some(ann) = app.drawing.annotations.get_mut(&doc_id) {
-        if ann.strokes.iter().any(|stroke| stroke.page == page_idx) {
-            let mut updated_strokes = ann.strokes.clone();
+        if barepdf_core::would_erase_ink_stroke(
+            &ann.strokes,
+            page_idx,
+            pt.as_tuple(),
+            pt.as_tuple(),
+            radius,
+            radius,
+        ) {
+            let snapshot = ann.clone();
             modified = barepdf_core::erase_ink_strokes_along_segment(
-                &mut updated_strokes,
+                &mut ann.strokes,
                 page_idx,
                 pt.as_tuple(),
                 pt.as_tuple(),
@@ -597,13 +689,7 @@ fn erase_at_pointer_down(
                 radius,
             );
             if modified {
-                let old_strokes = std::mem::replace(&mut ann.strokes, updated_strokes);
-                before = Some(barepdf_core::DocumentAnnotations {
-                    strokes: old_strokes,
-                    highlights: ann.highlights.clone(),
-                    signatures: ann.signatures.clone(),
-                    free_texts: ann.free_texts.clone(),
-                });
+                before = Some(snapshot);
             }
         }
     }
@@ -650,15 +736,21 @@ fn handle_drawing_pointer_move(
         app.drawing.last_eraser_point = Some((page_idx, pt));
         let radius = eraser_radius(app.drawing.drawing_eraser_size_index);
         if let Some(ann) = app.drawing.annotations.get_mut(&doc_id) {
-            let modified = barepdf_core::erase_ink_strokes_along_segment(
+            if barepdf_core::would_erase_ink_stroke(
+                &ann.strokes,
+                page_idx,
+                prev_pt.as_tuple(),
+                pt.as_tuple(),
+                radius,
+                radius,
+            ) && barepdf_core::erase_ink_strokes_along_segment(
                 &mut ann.strokes,
                 page_idx,
                 prev_pt.as_tuple(),
                 pt.as_tuple(),
                 radius,
                 radius,
-            );
-            if modified {
+            ) {
                 app.drawing.committed_overlay_cache = None;
                 app.drawing
                     .page_overlay_cache
@@ -858,18 +950,27 @@ fn connect_drawing_history_callbacks(window: &AppWindow, state: &Rc<RefCell<AppS
             return;
         };
         let mut app = state_clear_page.borrow_mut();
-        let current_page = app.current_page;
+        let current_page = app.current_page().get();
         let Some(doc_id) = app.active_document() else {
             return;
         };
-        if let Some(ann) = app.drawing.annotations.get_mut(&doc_id) {
-            let before = ann.clone();
-            ann.strokes.retain(|s| s.page.get() != current_page);
-            ann.highlights.retain(|h| h.page.get() != current_page);
-            ann.signatures.retain(|s| s.page.get() != current_page);
-            ann.free_texts
-                .retain(|ft| ft.page_index.get() != current_page);
-            if *ann != before {
+        let has_page_annotations = app.drawing.annotations.get(&doc_id).is_some_and(|ann| {
+            ann.strokes.iter().any(|s| s.page.get() == current_page)
+                || ann.highlights.iter().any(|h| h.page.get() == current_page)
+                || ann.signatures.iter().any(|s| s.page.get() == current_page)
+                || ann
+                    .free_texts
+                    .iter()
+                    .any(|ft| ft.page_index.get() == current_page)
+        });
+        if has_page_annotations {
+            if let Some(ann) = app.drawing.annotations.get_mut(&doc_id) {
+                let before = ann.clone();
+                ann.strokes.retain(|s| s.page.get() != current_page);
+                ann.highlights.retain(|h| h.page.get() != current_page);
+                ann.signatures.retain(|s| s.page.get() != current_page);
+                ann.free_texts
+                    .retain(|ft| ft.page_index.get() != current_page);
                 app.drawing
                     .annotation_history
                     .entry(doc_id)
@@ -893,6 +994,7 @@ fn connect_drawing_discard_callback(window: &AppWindow, state: &Rc<RefCell<AppSt
         let Some(window) = weak.upgrade() else {
             return;
         };
+        window.set_drawing_mode_active(false);
         let mut app = state_discard.borrow_mut();
         if let Some(doc_id) = app.active_document() {
             app.drawing.annotations.remove(&doc_id);
@@ -903,7 +1005,6 @@ fn connect_drawing_discard_callback(window: &AppWindow, state: &Rc<RefCell<AppSt
         if let Some(doc_id) = app.active_document() {
             app.drawing.page_overlay_cache.clear_document(doc_id);
         }
-        window.set_drawing_mode_active(false);
         update_drawing_undo_redo_ui(&app, &window);
         refresh_annotation_overlays(&mut app, &window);
     });
@@ -1011,11 +1112,14 @@ fn connect_signature_pad_callbacks(window: &AppWindow, state: &Rc<RefCell<AppSta
         let Some(window) = weak.upgrade() else {
             return;
         };
-        let mut app = state_open_sign.borrow_mut();
-        app.drawing.sign_pad_strokes.clear();
-        app.drawing.sign_pad_active_stroke = None;
-        app.drawing.sign_uploaded_image = None;
-        window.set_sign_pen_thickness(app.drawing.sign_pen_thickness);
+        let thickness = {
+            let mut app = state_open_sign.borrow_mut();
+            app.drawing.sign_pad_strokes.clear();
+            app.drawing.sign_pad_active_stroke = None;
+            app.drawing.sign_uploaded_image = None;
+            app.drawing.sign_pen_thickness
+        };
+        window.set_sign_pen_thickness(thickness);
         window.set_sign_pad_preview(Image::default());
         window.set_sign_has_preview(false);
         window.set_sign_tab_index(0);
@@ -1028,14 +1132,16 @@ fn connect_signature_pad_callbacks(window: &AppWindow, state: &Rc<RefCell<AppSta
         let Some(window) = weak.upgrade() else {
             return;
         };
-        let mut app = state_sign_thick.borrow_mut();
-        app.drawing.sign_pen_thickness = thickness.clamp(0.5, 6.0);
-        let preview = render_signature_pad_preview(
-            &app.drawing.sign_pad_strokes,
-            app.drawing.sign_pad_active_stroke.as_ref(),
-            app.drawing.sign_uploaded_image.as_ref(),
-            app.drawing.sign_pen_thickness,
-        );
+        let preview = {
+            let mut app = state_sign_thick.borrow_mut();
+            app.drawing.sign_pen_thickness = thickness.clamp(0.5, 6.0);
+            render_signature_pad_preview(
+                &app.drawing.sign_pad_strokes,
+                app.drawing.sign_pad_active_stroke.as_ref(),
+                app.drawing.sign_uploaded_image.as_ref(),
+                app.drawing.sign_pen_thickness,
+            )
+        };
         window.set_sign_pad_preview(preview);
     });
 
@@ -1049,16 +1155,18 @@ fn connect_signature_pad_pointer_callbacks(window: &AppWindow, state: &Rc<RefCel
         let Some(window) = weak.upgrade() else {
             return;
         };
-        let mut app = state_sign_down.borrow_mut();
-        app.drawing.sign_uploaded_image = None;
-        app.drawing.sign_pad_active_stroke =
-            Some(vec![barepdf_core::NormalizedPoint::clamped(nx, ny)]);
-        let preview = render_signature_pad_preview(
-            &app.drawing.sign_pad_strokes,
-            app.drawing.sign_pad_active_stroke.as_ref(),
-            None,
-            app.drawing.sign_pen_thickness,
-        );
+        let preview = {
+            let mut app = state_sign_down.borrow_mut();
+            app.drawing.sign_uploaded_image = None;
+            app.drawing.sign_pad_active_stroke =
+                Some(vec![barepdf_core::NormalizedPoint::clamped(nx, ny)]);
+            render_signature_pad_preview(
+                &app.drawing.sign_pad_strokes,
+                app.drawing.sign_pad_active_stroke.as_ref(),
+                None,
+                app.drawing.sign_pen_thickness,
+            )
+        };
         window.set_sign_pad_preview(preview);
         window.set_sign_has_preview(true);
     });
@@ -1069,18 +1177,25 @@ fn connect_signature_pad_pointer_callbacks(window: &AppWindow, state: &Rc<RefCel
         let Some(window) = weak.upgrade() else {
             return;
         };
-        let mut app = state_sign_move.borrow_mut();
-        if let Some(stroke) = app.drawing.sign_pad_active_stroke.as_mut() {
-            if stroke.len() < 2048 {
-                stroke.push(barepdf_core::NormalizedPoint::clamped(nx, ny));
-                let preview = render_signature_pad_preview(
-                    &app.drawing.sign_pad_strokes,
-                    app.drawing.sign_pad_active_stroke.as_ref(),
-                    None,
-                    app.drawing.sign_pen_thickness,
-                );
-                window.set_sign_pad_preview(preview);
+        let preview = {
+            let mut app = state_sign_move.borrow_mut();
+            let thickness = app.drawing.sign_pen_thickness;
+            let mut rendered = None;
+            if let Some(stroke) = app.drawing.sign_pad_active_stroke.as_mut() {
+                if stroke.len() < 2048 {
+                    stroke.push(barepdf_core::NormalizedPoint::clamped(nx, ny));
+                    rendered = Some(render_signature_pad_preview(
+                        &app.drawing.sign_pad_strokes,
+                        app.drawing.sign_pad_active_stroke.as_ref(),
+                        None,
+                        thickness,
+                    ));
+                }
             }
+            rendered
+        };
+        if let Some(preview) = preview {
+            window.set_sign_pad_preview(preview);
         }
     });
 
@@ -1090,19 +1205,24 @@ fn connect_signature_pad_pointer_callbacks(window: &AppWindow, state: &Rc<RefCel
         let Some(window) = weak.upgrade() else {
             return;
         };
-        let mut app = state_sign_up.borrow_mut();
-        if let Some(stroke) = app.drawing.sign_pad_active_stroke.take() {
-            if !stroke.is_empty() {
-                app.drawing.sign_pad_strokes.push(stroke);
-            }
-            let preview = render_signature_pad_preview(
-                &app.drawing.sign_pad_strokes,
-                None,
-                None,
-                app.drawing.sign_pen_thickness,
-            );
+        let outcome = {
+            let mut app = state_sign_up.borrow_mut();
+            app.drawing.sign_pad_active_stroke.take().map(|stroke| {
+                if !stroke.is_empty() {
+                    app.drawing.sign_pad_strokes.push(stroke);
+                }
+                let preview = render_signature_pad_preview(
+                    &app.drawing.sign_pad_strokes,
+                    None,
+                    None,
+                    app.drawing.sign_pen_thickness,
+                );
+                (preview, !app.drawing.sign_pad_strokes.is_empty())
+            })
+        };
+        if let Some((preview, has_preview)) = outcome {
             window.set_sign_pad_preview(preview);
-            window.set_sign_has_preview(!app.drawing.sign_pad_strokes.is_empty());
+            window.set_sign_has_preview(has_preview);
         }
     });
 
@@ -1112,10 +1232,12 @@ fn connect_signature_pad_pointer_callbacks(window: &AppWindow, state: &Rc<RefCel
         let Some(window) = weak.upgrade() else {
             return;
         };
-        let mut app = state_sign_clear.borrow_mut();
-        app.drawing.sign_pad_strokes.clear();
-        app.drawing.sign_pad_active_stroke = None;
-        app.drawing.sign_uploaded_image = None;
+        {
+            let mut app = state_sign_clear.borrow_mut();
+            app.drawing.sign_pad_strokes.clear();
+            app.drawing.sign_pad_active_stroke = None;
+            app.drawing.sign_uploaded_image = None;
+        }
         window.set_sign_pad_preview(Image::default());
         window.set_sign_has_preview(false);
     });
@@ -1130,18 +1252,23 @@ fn connect_signature_placement_callbacks(
     let state_sign_img = state.clone();
     let dialogs_sign_img = dialogs;
     window.on_sign_pick_image(move || {
-        if weak.upgrade().is_none() {
+        let Some(window) = weak.upgrade() else {
             return;
-        }
+        };
         let Some(path) = dialogs_sign_img.pick_image_file() else {
             return;
         };
-        let _ = state_sign_img.borrow_mut().spawn_background_io(move || {
+        let queued = state_sign_img.borrow_mut().spawn_background_io(move || {
             let result = decode_image_rgba(&path)
                 .map(barepdf_core::RawBitmap::into_parts)
-                .map_err(|err| err.to_string());
+                .map_err(|err| crate::infrastructure::format_error_with_source(&err));
             BackgroundUiEvent::SignatureImageDecoded { result }
         });
+        if !queued {
+            tracing::warn!("background I/O queue unavailable; signature image decode skipped");
+            let lang = state_sign_img.borrow().preferences.language.resolve();
+            show_banner(&window, barepdf_i18n::t(lang, "tools.error.busy"), true);
+        }
     });
 
     let weak = window.as_weak();
@@ -1150,7 +1277,7 @@ fn connect_signature_placement_callbacks(
         let Some(window) = weak.upgrade() else {
             return;
         };
-        let current_page = state_sign_place.borrow().current_page;
+        let current_page = state_sign_place.borrow().current_page().get();
         window.set_sign_modal_open(false);
         window.set_signature_placement_page(i32::try_from(current_page).unwrap_or(0));
         window.set_signature_box_x(0.35);
@@ -1166,49 +1293,67 @@ fn connect_signature_placement_callbacks(
         let Some(window) = weak.upgrade() else {
             return;
         };
-        let mut app = state_sign_apply.borrow_mut();
-        let Some(doc_id) = app.active_document() else {
-            return;
+        let page_raw = window.get_signature_placement_page().max(0);
+        let box_x = window.get_signature_box_x().clamp(0.0, 0.95);
+        let box_y = window.get_signature_box_y().clamp(0.0, 0.95);
+        let box_w = window.get_signature_box_w().clamp(0.05, 1.0);
+        let box_h = window.get_signature_box_h().clamp(0.03, 1.0);
+        let applied = {
+            let mut app = state_sign_apply.borrow_mut();
+            let Some(doc_id) = app.active_document() else {
+                return;
+            };
+            let Ok(page) = u32::try_from(page_raw) else {
+                drop(app);
+                window.set_signature_placement_active(false);
+                return;
+            };
+            let Some(stamp_page) = PageIndex::checked_new(page) else {
+                drop(app);
+                window.set_signature_placement_active(false);
+                return;
+            };
+            let payload =
+                if let Some((width, height, rgba)) = app.drawing.sign_uploaded_image.take() {
+                    barepdf_core::SignaturePayload::Image {
+                        width,
+                        height,
+                        rgba: Arc::from(rgba),
+                    }
+                } else if !app.drawing.sign_pad_strokes.is_empty() {
+                    barepdf_core::SignaturePayload::Drawn(std::mem::take(
+                        &mut app.drawing.sign_pad_strokes,
+                    ))
+                } else {
+                    drop(app);
+                    window.set_signature_placement_active(false);
+                    return;
+                };
+            app.drawing.sign_pad_active_stroke = None;
+            let stamp = barepdf_core::SignatureStamp {
+                page: stamp_page,
+                x_norm: box_x,
+                y_norm: box_y,
+                w_norm: box_w,
+                h_norm: box_h,
+                payload,
+                stroke_width: app.drawing.sign_pen_thickness,
+            };
+            let ann = app.drawing.annotations.entry(doc_id).or_default();
+            let before = ann.clone();
+            ann.signatures.push(stamp);
+            let history = app.drawing.annotation_history.entry(doc_id).or_default();
+            history.push_snapshot(before);
+            app.drawing.committed_overlay_cache = None;
+            app.drawing.page_overlay_cache.remove_page(doc_id, page);
+            let (can_undo, can_redo) = drawing_undo_redo_flags(&app);
+            (can_undo, can_redo)
         };
-        let payload = if let Some((width, height, rgba)) = app.drawing.sign_uploaded_image.clone() {
-            barepdf_core::SignaturePayload::Image {
-                width,
-                height,
-                rgba,
-            }
-        } else if !app.drawing.sign_pad_strokes.is_empty() {
-            barepdf_core::SignaturePayload::Drawn(app.drawing.sign_pad_strokes.clone())
-        } else {
-            window.set_signature_placement_active(false);
-            return;
-        };
-        let Ok(page) = u32::try_from(window.get_signature_placement_page().max(0)) else {
-            window.set_signature_placement_active(false);
-            return;
-        };
-        let Some(stamp_page) = PageIndex::checked_new(page) else {
-            window.set_signature_placement_active(false);
-            return;
-        };
-        let stamp = barepdf_core::SignatureStamp {
-            page: stamp_page,
-            x_norm: window.get_signature_box_x().clamp(0.0, 0.95),
-            y_norm: window.get_signature_box_y().clamp(0.0, 0.95),
-            w_norm: window.get_signature_box_w().clamp(0.05, 1.0),
-            h_norm: window.get_signature_box_h().clamp(0.03, 1.0),
-            payload,
-            stroke_width: app.drawing.sign_pen_thickness,
-        };
-        let ann = app.drawing.annotations.entry(doc_id).or_default();
-        let before = ann.clone();
-        ann.signatures.push(stamp);
-        let history = app.drawing.annotation_history.entry(doc_id).or_default();
-        history.push_snapshot(before);
-        app.drawing.committed_overlay_cache = None;
-        app.drawing.page_overlay_cache.remove_page(doc_id, page);
         window.set_signature_placement_active(false);
-        update_drawing_undo_redo_ui(&app, &window);
-        refresh_annotation_overlays(&mut app, &window);
+        window.set_sign_pad_preview(Image::default());
+        window.set_sign_has_preview(false);
+        apply_drawing_undo_redo_ui(&window, applied.0, applied.1);
+        refresh_annotation_overlays(&mut state_sign_apply.borrow_mut(), &window);
     });
 
     let weak = window.as_weak();
@@ -1343,10 +1488,10 @@ pub(crate) fn add_free_text_annotation(
         return;
     };
     let (pw, ph) = app
-        .page_dimensions
+        .page_dimensions()
         .get(page_index)
         .copied()
-        .unwrap_or(app.first_page_dimensions);
+        .unwrap_or_else(|| app.first_page_dimensions());
 
     let x = norm_x * pw;
     let y = (1.0 - norm_y) * ph;
@@ -1383,7 +1528,7 @@ pub(crate) fn add_free_text_annotation(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::application::{DocumentState, OpenTab, ReadyDocument};
+    use crate::application::{OpenTab, ReadyDocument};
     use crate::infrastructure::pdf_runtime::{
         OutlineNode, PdfBackend, PdfDocument, TestPdfiumEngine as PdfiumEngine, TextSpan,
     };
@@ -1492,10 +1637,10 @@ mod tests {
 
             let window = AppWindow::new().expect("window");
             let state = Rc::new(RefCell::new(AppState::new(UserPreferences::default())));
-            let scheduler = Rc::new(RenderScheduler::spawn(
-                MockBackend,
-                barepdf_core::MemoryBudget::default(),
-            ));
+            let scheduler = Rc::new(
+                RenderScheduler::spawn(MockBackend, barepdf_core::MemoryBudget::default())
+                    .expect("scheduler spawns"),
+            );
 
             let OpenTab::Created(tab_id) = state
                 .borrow_mut()
@@ -1505,16 +1650,16 @@ mod tests {
             else {
                 panic!("expected created tab");
             };
-            let doc_id = DocumentId::new(tab_id.get());
+            let doc_id = DocumentId::new(tab_id.get()).expect("non-zero doc id");
             {
                 let mut app = state.borrow_mut();
                 if let Some(tab) = app.application.tabs.active_mut() {
-                    tab.document = Some(DocumentState::Ready(ReadyDocument::new(
+                    tab.document.active = Some(ReadyDocument::new(
                         doc_id,
                         source.clone(),
                         PageCount::ONE,
                         Instant::now(),
-                    )));
+                    ));
                 }
                 app.set_pending_document_password(
                     doc_id,
@@ -1558,7 +1703,7 @@ mod tests {
             };
             assert_eq!(saved_doc_id, doc_id);
             assert_eq!(output_path, output);
-            assert_eq!(result, Ok(()));
+            assert!(result.is_ok(), "unexpected error: {result:?}");
 
             handle_background_ui_event(
                 BackgroundUiEvent::AnnotationsSaved {
@@ -1598,7 +1743,8 @@ mod tests {
                 .active_id()
                 .expect("new tab")
                 .get(),
-        );
+        )
+        .expect("non-zero doc id");
         assert_ne!(new_doc_id, doc_id);
         assert_eq!(
             state

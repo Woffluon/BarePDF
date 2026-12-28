@@ -8,12 +8,8 @@ use crate::infrastructure::platform::executable_file_version;
 #[cfg(windows)]
 use semver::Version;
 use sha2::{Digest, Sha256};
-#[cfg(any(not(windows), test))]
-use std::ffi::OsStr;
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};
-#[cfg(unix)]
-use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 #[cfg(windows)]
 use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
@@ -54,40 +50,12 @@ fn release_verified_installer_lock(path: &Path) {
     }
 }
 
-#[cfg(windows)]
 fn update_directory() -> Result<PathBuf, UpdateFailure> {
     let local_app_data = std::env::var_os("LOCALAPPDATA")
         .ok_or(UpdateFailure::Rejected("LOCALAPPDATA is unavailable"))?;
     Ok(PathBuf::from(local_app_data)
         .join("BarePDF")
         .join("Updates"))
-}
-
-#[cfg(any(not(windows), test))]
-fn resolve_unix_update_directory(
-    xdg_cache_home: Option<&OsStr>,
-    home: Option<&OsStr>,
-) -> Result<PathBuf, UpdateFailure> {
-    if let Some(cache_home) = xdg_cache_home.filter(|value| !value.is_empty()) {
-        return Ok(PathBuf::from(cache_home).join("barepdf").join("updates"));
-    }
-    if let Some(home) = home.filter(|value| !value.is_empty()) {
-        return Ok(PathBuf::from(home)
-            .join(".cache")
-            .join("barepdf")
-            .join("updates"));
-    }
-    Err(UpdateFailure::Rejected(
-        "Update cache directory is unavailable",
-    ))
-}
-
-#[cfg(not(windows))]
-fn update_directory() -> Result<PathBuf, UpdateFailure> {
-    resolve_unix_update_directory(
-        std::env::var_os("XDG_CACHE_HOME").as_deref(),
-        std::env::var_os("HOME").as_deref(),
-    )
 }
 
 #[cfg(windows)]
@@ -115,33 +83,6 @@ fn check_windows_update_dir_component(
 }
 
 fn create_update_directory(directory: &Path) -> Result<(), UpdateFailure> {
-    #[cfg(unix)]
-    {
-        let mut builder = fs::DirBuilder::new();
-        builder.recursive(true).mode(0o700);
-        builder
-            .create(directory)
-            .map_err(|source| UpdateFailure::Io {
-                operation: "Could not create update directory",
-                source,
-            })?;
-        let metadata = fs::symlink_metadata(directory).map_err(|source| UpdateFailure::Io {
-            operation: "Could not inspect update directory",
-            source,
-        })?;
-        if !metadata.is_dir() {
-            return Err(UpdateFailure::Rejected(
-                "Update directory must not be a symlink",
-            ));
-        }
-        fs::set_permissions(directory, fs::Permissions::from_mode(0o700)).map_err(|source| {
-            UpdateFailure::Io {
-                operation: "Could not secure update directory permissions",
-                source,
-            }
-        })?;
-        Ok(())
-    }
     #[cfg(windows)]
     {
         for candidate in [directory.parent(), Some(directory)]
@@ -162,15 +103,8 @@ fn create_update_directory(directory: &Path) -> Result<(), UpdateFailure> {
         {
             check_windows_update_dir_component(candidate, false)?;
         }
-        Ok(())
     }
-    #[cfg(all(not(unix), not(windows)))]
-    {
-        fs::create_dir_all(directory).map_err(|source| UpdateFailure::Io {
-            operation: "Could not create update directory",
-            source,
-        })
-    }
+    Ok(())
 }
 
 fn bytes_to_mb(bytes: u64) -> f64 {
@@ -319,15 +253,12 @@ where
     validate_installer_url(update.installer_url(), update.version())?;
     let directory = update_directory()?;
     create_update_directory(&directory)?;
-    #[cfg(target_os = "linux")]
-    let final_path = directory.join(format!("barepdf_{}_amd64.deb", update.version()));
-    #[cfg(not(target_os = "linux"))]
     let final_path = directory.join(format!("BarePDF-Setup-x64-v{}.exe", update.version()));
     let mut partial = create_unique_partial(&directory, update.version())?;
     download_to_partial(agent, update, partial.as_file_mut(), cancelled, on_progress)?;
     check_cancelled(cancelled)?;
     on_progress(update.installer_size(), update.installer_size(), true);
-    // `create_unique_partial` holds `FILE_SHARE_READ` on Windows and `0o600` on Unix from creation,
+    // `create_unique_partial` holds `FILE_SHARE_READ` on Windows from creation,
     // and `download_to_partial` already verified size + SHA-256 on the streamed bytes. Avoid a
     // redundant full-file rehash of `temp_path` before rename; verify Windows PE version before
     // replacing `final_path`, then perform the single authoritative locked verification after rename.
@@ -486,35 +417,10 @@ fn verify_file_integrity(
     expected_size: u64,
     expected_sha256: &str,
 ) -> Result<File, UpdateFailure> {
-    #[cfg(unix)]
-    {
-        let link_meta = fs::symlink_metadata(path).map_err(|source| UpdateFailure::Io {
-            operation: "Could not inspect downloaded update",
-            source,
-        })?;
-        if link_meta.file_type().is_symlink() || !link_meta.file_type().is_file() {
-            return Err(UpdateFailure::Rejected(
-                "Downloaded installer must be a regular non-symlink file",
-            ));
-        }
-    }
     let mut options = OpenOptions::new();
     options.read(true);
     #[cfg(windows)]
     options.share_mode(FILE_SHARE_READ);
-    #[cfg(all(
-        target_os = "linux",
-        any(
-            target_arch = "x86_64",
-            target_arch = "x86",
-            target_arch = "riscv64",
-            target_arch = "aarch64"
-        )
-    ))]
-    {
-        use std::os::unix::fs::OpenOptionsExt as _;
-        options.custom_flags(crate::diagnostics::LINUX_O_NOFOLLOW);
-    }
     let mut file = options.open(path).map_err(|source| UpdateFailure::Io {
         operation: "Could not reopen downloaded update",
         source,
@@ -527,12 +433,6 @@ fn verify_file_integrity(
     if !metadata.is_file() || (metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0 {
         return Err(UpdateFailure::Rejected(
             "Downloaded installer must be a regular non-reparse file",
-        ));
-    }
-    #[cfg(not(windows))]
-    if !metadata.is_file() {
-        return Err(UpdateFailure::Rejected(
-            "Downloaded installer must be a regular file",
         ));
     }
     validate_download_size(metadata.len(), expected_size)?;
@@ -594,9 +494,6 @@ fn create_unique_partial(
     directory: &Path,
     version: &str,
 ) -> Result<PartialTempFile, UpdateFailure> {
-    #[cfg(target_os = "linux")]
-    let prefix = format!(".barepdf_{version}_amd64-{}-", std::process::id());
-    #[cfg(not(target_os = "linux"))]
     let prefix = format!(".BarePDF-Setup-x64-v{version}-{}-", std::process::id());
     let mut builder = Builder::new();
     builder.prefix(&prefix).suffix(".partial");
@@ -606,11 +503,6 @@ fn create_unique_partial(
             options.read(true).write(true).create_new(true);
             #[cfg(windows)]
             options.share_mode(FILE_SHARE_READ);
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::OpenOptionsExt as _;
-                options.mode(0o600);
-            }
             options.open(path)
         })
         .map_err(|source| UpdateFailure::Io {
@@ -876,77 +768,12 @@ mod tests {
         let _ = fs::remove_dir_all(directory);
     }
 
-    #[cfg(not(windows))]
     #[test]
-    fn finalize_partial_download_replaces_existing_file_on_unix() {
-        let directory = temporary_directory();
-        assert!(create_update_directory(&directory).is_ok());
-        let final_path = directory.join("barepdf_1.2.5_amd64.deb");
-        assert!(fs::write(&final_path, b"stale-deb").is_ok());
-
-        let payload = b"verified-deb-payload";
-        let mut partial = create_unique_partial(&directory, "1.2.5").expect("partial file");
-        let partial_path = partial.path().to_path_buf();
-        assert!(partial.as_file_mut().write_all(payload).is_ok());
-
-        let update = VerifiedUpdate::for_test("1.2.5", sha256_hex(payload), payload.len() as u64);
-        let cancelled = AtomicBool::new(false);
-        let persisted = finalize_partial_download(partial, &update, &final_path, &cancelled)
-            .expect("finalized");
-        assert_eq!(persisted, final_path);
-        assert!(!partial_path.exists());
-        assert_eq!(fs::read(&final_path).expect("deb contents"), payload);
-        release_verified_installer_lock(&final_path);
-        let _ = fs::remove_dir_all(directory);
-    }
-
-    #[test]
-    fn unix_update_directory_fails_closed_without_xdg_or_home() {
-        assert!(matches!(
-            resolve_unix_update_directory(None, None),
-            Err(UpdateFailure::Rejected(
-                "Update cache directory is unavailable"
-            ))
-        ));
-        assert!(matches!(
-            resolve_unix_update_directory(Some(OsStr::new("")), Some(OsStr::new(""))),
-            Err(UpdateFailure::Rejected(
-                "Update cache directory is unavailable"
-            ))
-        ));
-        assert_eq!(
-            resolve_unix_update_directory(
-                Some(OsStr::new("/xdg-cache")),
-                Some(OsStr::new("/home"))
-            )
-            .expect("XDG_CACHE_HOME resolves"),
-            PathBuf::from("/xdg-cache").join("barepdf").join("updates")
-        );
-        assert_eq!(
-            resolve_unix_update_directory(None, Some(OsStr::new("/home/user")))
-                .expect("HOME resolves"),
-            PathBuf::from("/home/user")
-                .join(".cache")
-                .join("barepdf")
-                .join("updates")
-        );
-    }
-
-    #[test]
-    fn create_update_directory_creates_directory_and_secures_unix_permissions() {
+    fn create_update_directory_creates_directory() {
         let root = temporary_directory();
         let nested = root.join("barepdf").join("updates");
         assert!(create_update_directory(&nested).is_ok());
         assert!(nested.is_dir());
-        #[cfg(unix)]
-        {
-            let mode = fs::metadata(&nested)
-                .expect("directory metadata")
-                .permissions()
-                .mode()
-                & 0o777;
-            assert_eq!(mode, 0o700);
-        }
         let _ = fs::remove_dir_all(root);
     }
 
@@ -1203,54 +1030,6 @@ mod tests {
             fs::read(&final_path).expect("existing installer untouched"),
             b"existing-installer"
         );
-        let _ = fs::remove_dir_all(directory);
-    }
-
-    #[cfg(not(windows))]
-    #[test]
-    fn finalize_partial_download_verifies_once_when_stream_verified_and_twice_otherwise() {
-        let directory = temporary_directory();
-        assert!(create_update_directory(&directory).is_ok());
-        let payload = b"verified-deb-payload";
-        let update = VerifiedUpdate::for_test("1.2.6", sha256_hex(payload), payload.len() as u64);
-        let cancelled = AtomicBool::new(false);
-
-        let final_stream = directory.join("stream.deb");
-        let mut partial_stream = create_unique_partial(&directory, "1.2.6").expect("partial");
-        assert!(partial_stream.as_file_mut().write_all(payload).is_ok());
-        let mut stream_calls = Vec::new();
-        assert!(finalize_partial_download_with(
-            partial_stream,
-            &update,
-            &final_stream,
-            &cancelled,
-            true,
-            |path, _update| {
-                stream_calls.push(path.to_path_buf());
-                Ok(())
-            },
-        )
-        .is_ok());
-        assert_eq!(stream_calls, vec![final_stream.clone()]);
-
-        let final_unverified = directory.join("unverified.deb");
-        let mut partial_unverified = create_unique_partial(&directory, "1.2.6").expect("partial");
-        let temp_unverified = partial_unverified.path().to_path_buf();
-        assert!(partial_unverified.as_file_mut().write_all(payload).is_ok());
-        let mut unverified_calls = Vec::new();
-        assert!(finalize_partial_download_with(
-            partial_unverified,
-            &update,
-            &final_unverified,
-            &cancelled,
-            false,
-            |path, _update| {
-                unverified_calls.push(path.to_path_buf());
-                Ok(())
-            },
-        )
-        .is_ok());
-        assert_eq!(unverified_calls, vec![temp_unverified, final_unverified]);
         let _ = fs::remove_dir_all(directory);
     }
 }

@@ -8,7 +8,6 @@ use super::render_dispatch::{
     send_render_command, trim_caches_to_window, user_is_scrolling,
 };
 use super::THUMB_ROW_HEIGHT;
-use crate::application::DocumentController;
 use crate::presentation::models::{
     refresh_thumbnail_selection, refresh_tool_thumbnails, sync_current_page_bookmarked,
 };
@@ -152,13 +151,13 @@ pub(crate) fn process_view_changes(
         app.last_scroll_y = scroll;
         app.last_user_scroll_at = Some(now);
         ensure_layout(&mut app);
-        let page = app
+        let page_index = app
             .layout
-            .primary_page((-scroll).max(0.0), app.viewport_height as f32)
-            .get();
-        let previous_page = app.current_page;
-        app.current_page = page;
-        if previous_page != page {
+            .primary_page((-scroll).max(0.0), app.viewport_height as f32);
+        let page = page_index.get();
+        let previous_page = app.current_page();
+        app.set_current_page(page_index);
+        if previous_page != page_index {
             app.previous_page = Some(previous_page);
         }
         window.set_current_page_str(SharedString::from((page + 1).to_string()));
@@ -167,33 +166,31 @@ pub(crate) fn process_view_changes(
         if pages != app.visible_page_indices {
             app.generation = scheduler.bump_generation();
             refresh_generation_bound_views(&mut app, scheduler, window);
-        } else if previous_page != page {
+        } else if previous_page != page_index {
             crate::presentation::models::sync_presentation_page_dimensions(&app, window);
             if let Some(document_id) = app.active_document() {
                 if !app.text_geometries.contains_key(document_id, page) {
-                    if let Some(page_index) = PageIndex::checked_new(page) {
-                        let generation = app.generation;
-                        if !send_render_command(
-                            &mut app,
-                            scheduler,
-                            RenderCommand::FetchTextGeometry {
-                                document_id,
-                                generation,
-                                page_index,
-                            },
-                        ) {
-                            tracing::debug!(
-                                document_id = document_id.get(),
-                                page,
-                                "Skipped text geometry fetch because render queue is full or closed"
-                            );
-                        }
+                    let generation = app.generation;
+                    if !send_render_command(
+                        &mut app,
+                        scheduler,
+                        RenderCommand::FetchTextGeometry {
+                            document_id,
+                            generation,
+                            page_index,
+                        },
+                    ) {
+                        tracing::debug!(
+                            document_id = document_id.get(),
+                            page,
+                            "Skipped text geometry fetch because render queue is full or closed"
+                        );
                     }
                 }
             }
         }
-        refresh_thumbnail_selection(&mut app, window, previous_page);
-        if previous_page != page {
+        refresh_thumbnail_selection(&mut app, window, previous_page.get());
+        if previous_page != page_index {
             sync_current_page_bookmarked(&app, window);
         }
     }
@@ -286,12 +283,12 @@ pub(crate) fn navigate_to_page_inner(
     if app.page_count() == 0 {
         return;
     }
-    let previous_page = app.current_page;
-    let Some(page) = DocumentController::page_index(&app.application, page) else {
+    let previous_page = app.current_page();
+    let Some(page) = app.application.page_index(page) else {
         return;
     };
-    app.current_page = page.get();
-    if previous_page != app.current_page {
+    app.set_current_page(page);
+    if previous_page != page {
         app.previous_page = Some(previous_page);
     }
     ensure_layout(app);
@@ -301,17 +298,17 @@ pub(crate) fn navigate_to_page_inner(
         if let Some(scroll_y) = app
             .layout
             .pages
-            .get(app.current_page as usize)
+            .get(page.get() as usize)
             .map(|page| -page.y_offset)
         {
             set_scroll_position(app, window, scroll_y);
         }
     }
     app.generation = scheduler.bump_generation();
-    window.set_current_page_str(SharedString::from((app.current_page + 1).to_string()));
+    window.set_current_page_str(SharedString::from((page.get() + 1).to_string()));
     request_next_dimensions_batch(app, scheduler);
     refresh_generation_bound_views(app, scheduler, window);
-    refresh_thumbnail_selection(app, window, previous_page);
+    refresh_thumbnail_selection(app, window, previous_page.get());
     sync_current_page_bookmarked(app, window);
 }
 
@@ -350,30 +347,32 @@ pub(crate) fn invalidate_layout_and_render(
 }
 
 pub(crate) fn ensure_layout(app: &mut AppState) {
+    let zoom_mode = app.zoom_mode();
+    let rotation = app.rotation();
     let key = LayoutKey {
         width: app.viewport_width,
         height: app.viewport_height,
-        zoom_mode: app.zoom_mode,
-        rotation: app.rotation,
-        dimensions_revision: app.dimensions_revision,
+        zoom_mode,
+        rotation,
+        dimensions_revision: app.dimensions_revision(),
     };
     if app.layout_key.as_ref() == Some(&key) {
         return;
     }
     let rotated = matches!(
-        app.rotation,
+        rotation,
         barepdf_core::Rotation::Degrees90 | barepdf_core::Rotation::Degrees270
     );
     let rotated_dimensions;
     let dimensions_slice: &[(f32, f32)] = if rotated {
         rotated_dimensions = app
-            .page_dimensions
+            .page_dimensions()
             .iter()
             .map(|&(w, h)| (h, w))
             .collect::<Vec<_>>();
         &rotated_dimensions
     } else {
-        app.page_dimensions.as_slice()
+        app.page_dimensions().as_slice()
     };
     let effective_viewport_width = if app.viewing_mode == ViewingMode::TwoPageSpread
         || app.viewing_mode == ViewingMode::BookMode
@@ -386,7 +385,7 @@ pub(crate) fn ensure_layout(app: &mut AppState) {
         dimensions_slice,
         effective_viewport_width,
         app.viewport_height.saturating_sub(32).max(1),
-        app.zoom_mode,
+        zoom_mode,
         1.0,
         PAGE_GAP,
     );
@@ -398,48 +397,56 @@ pub(crate) fn ensure_layout(app: &mut AppState) {
     clippy::cast_precision_loss,
     reason = "Viewport height is a small UI dimension"
 )]
-pub(crate) fn visible_page_indices(app: &AppState, window: &AppWindow) -> Vec<u32> {
-    if app.page_count() == 0 {
+pub(crate) fn visible_page_indices(app: &AppState, window: &AppWindow) -> Vec<PageIndex> {
+    let page_count = app.page_count();
+    if page_count == 0 {
         return Vec::new();
     }
+    let current_page = app.current_page();
+    let current_raw = current_page.get();
     if app.window_mode == WindowMode::Presentation || app.viewing_mode == ViewingMode::SinglePage {
-        return vec![app.current_page];
+        return vec![current_page];
     }
     if app.viewing_mode == ViewingMode::TwoPageSpread {
-        let base = app.current_page & !1;
-        if base + 1 < app.page_count() {
-            return vec![base, base + 1];
+        let base = current_raw & !1;
+        if base + 1 < page_count {
+            return [base, base + 1]
+                .into_iter()
+                .filter_map(PageIndex::checked_new)
+                .collect();
         }
-        return vec![base.min(app.page_count().saturating_sub(1))];
+        return PageIndex::checked_new(base.min(page_count.saturating_sub(1)))
+            .into_iter()
+            .collect();
     }
     if app.viewing_mode == ViewingMode::BookMode {
-        if app.current_page == 0 {
-            return vec![0];
+        if current_raw == 0 {
+            return vec![PageIndex::zero()];
         }
-        let base = 1 + ((app.current_page - 1) & !1);
-        if base + 1 < app.page_count() {
-            return vec![base, base + 1];
+        let base = 1 + ((current_raw - 1) & !1);
+        if base + 1 < page_count {
+            return [base, base + 1]
+                .into_iter()
+                .filter_map(PageIndex::checked_new)
+                .collect();
         }
-        return vec![base.min(app.page_count().saturating_sub(1))];
+        return PageIndex::checked_new(base.min(page_count.saturating_sub(1)))
+            .into_iter()
+            .collect();
     }
     let visible = app.layout.visible_pages(
         (-window.get_current_scroll_y()).max(0.0),
         app.viewport_height as f32,
     );
-    let first = visible
-        .first()
-        .copied()
-        .map_or(app.current_page, PageIndex::get);
-    let last = visible
-        .last()
-        .copied()
-        .map_or(app.current_page, PageIndex::get);
-    let max_page = app.page_count().saturating_sub(1);
-    if app.zoom_factor.get() >= 3.0 {
-        (first..=last.min(max_page)).collect()
+    let first = visible.first().copied().map_or(current_raw, PageIndex::get);
+    let last = visible.last().copied().map_or(current_raw, PageIndex::get);
+    let max_page = page_count.saturating_sub(1);
+    let range = if app.zoom_factor().get() >= 3.0 {
+        first..=last.min(max_page)
     } else {
-        (first.saturating_sub(2)..=last.saturating_add(2).min(max_page)).collect()
-    }
+        first.saturating_sub(2)..=last.saturating_add(2).min(max_page)
+    };
+    range.filter_map(PageIndex::checked_new).collect()
 }
 
 #[allow(
@@ -448,10 +455,10 @@ pub(crate) fn visible_page_indices(app: &AppState, window: &AppWindow) -> Vec<u3
 )]
 pub(crate) fn pointer_to_pdf(app: &AppState, page: u32, x: f32, y: f32) -> (f32, f32) {
     let (page_width, page_height) = app
-        .page_dimensions
+        .page_dimensions()
         .get(page as usize)
         .copied()
-        .unwrap_or(app.first_page_dimensions);
+        .unwrap_or_else(|| app.first_page_dimensions());
     let (display_width, display_height) = app
         .layout
         .pages
@@ -487,10 +494,10 @@ pub(crate) fn compute_selection_boxes(
         return Vec::new();
     };
     let (page_width, page_height) = app
-        .page_dimensions
+        .page_dimensions()
         .get(page as usize)
         .copied()
-        .unwrap_or(app.first_page_dimensions);
+        .unwrap_or_else(|| app.first_page_dimensions());
     let start = (start as usize).min(geometry.glyphs.len());
     let end = (end as usize).min(geometry.glyphs.len());
     geometry.glyphs[start..end]
@@ -515,10 +522,10 @@ pub(crate) fn compute_search_highlights(
         return Vec::new();
     }
     let (page_width, page_height) = app
-        .page_dimensions
+        .page_dimensions()
         .get(page as usize)
         .copied()
-        .unwrap_or(app.first_page_dimensions);
+        .unwrap_or_else(|| app.first_page_dimensions());
     let mut boxes = Vec::new();
     for m in &app.search.search_matches {
         if m.page_index.get() == page {
@@ -543,21 +550,22 @@ pub(crate) fn compute_search_highlights(
     reason = "Layout box width is a small pixel extent"
 )]
 pub(super) fn effective_zoom_factor(app: &AppState) -> Option<ZoomFactor> {
-    if matches!(app.zoom_mode, ZoomMode::Custom(_)) {
-        return Some(app.zoom_factor);
+    if matches!(app.zoom_mode(), ZoomMode::Custom(_)) {
+        return Some(app.zoom_factor());
     }
-    let layout_page = app.layout.pages.get(app.current_page as usize)?;
+    let current = app.current_page().get() as usize;
+    let layout_page = app.layout.pages.get(current)?;
     let page_width = app
-        .page_dimensions
-        .get(app.current_page as usize)
-        .map_or(app.first_page_dimensions.0, |dimensions| dimensions.0)
+        .page_dimensions()
+        .get(current)
+        .map_or(app.first_page_dimensions().0, |dimensions| dimensions.0)
         .max(1.0);
     Some(ZoomFactor::new(layout_page.width as f32 / page_width))
 }
 
 pub(crate) fn sync_effective_zoom(app: &mut AppState) {
-    if matches!(app.zoom_mode, ZoomMode::Custom(_)) {
-        let zoom = app.zoom_factor;
+    if matches!(app.zoom_mode(), ZoomMode::Custom(_)) {
+        let zoom = app.zoom_factor();
         app.update_cache_budget_for_zoom(zoom);
         return;
     }
@@ -565,7 +573,7 @@ pub(crate) fn sync_effective_zoom(app: &mut AppState) {
     let Some(zoom_factor) = effective_zoom_factor(app) else {
         return;
     };
-    app.zoom_factor = zoom_factor;
+    app.set_zoom_factor(zoom_factor);
     app.update_cache_budget_for_zoom(zoom_factor);
 }
 
@@ -587,5 +595,5 @@ pub(crate) fn update_zoom_ui(window: &AppWindow, mode: ZoomMode, factor: ZoomFac
 }
 
 pub(crate) fn save_zoom_preference(app: &mut AppState) {
-    app.preferences.zoom_mode = app.zoom_mode;
+    app.preferences.zoom_mode = app.zoom_mode();
 }

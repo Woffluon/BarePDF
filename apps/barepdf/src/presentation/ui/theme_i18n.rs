@@ -65,8 +65,11 @@ pub(crate) fn persist_preferences(
         if !persist_preferences_async(preferences, preferences_path) {
             show_banner(window, "Preferences could not be saved.", false);
         }
-    } else {
-        let _ = persist_preferences_sync(preferences, preferences_path);
+    } else if !persist_preferences_sync(preferences, preferences_path) {
+        crate::diagnostics::warn_redacted(
+            crate::diagnostics::DiagnosticEvent::PreferencesSave,
+            &"synchronous preferences save failed",
+        );
     }
 }
 

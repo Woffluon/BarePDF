@@ -8,16 +8,30 @@ use super::{
     tools::{selected_tool_pages, toggle_tool_page_selection, tool_drop_paths},
 };
 use crate::presentation::state::{PrintPreviewState, PRINT_PREVIEW_REQUEST_MASK};
+use barepdf_core::page_range::PageRangeError;
 use barepdf_core::{
     DocumentId, GlyphRect, InkColor, InkStroke, PageCount, PageIndex, PageTextGeometry, RequestId,
     Rotation, MAX_PASSWORD_BYTES,
 };
 use barepdf_platform::printing::{PrintError, PrintJobId, PrintPage, PrinterSink};
+use barepdf_render::RenderGeneration;
 use slint::SharedString;
 use std::path::PathBuf;
 
 fn page_count(value: u32) -> PageCount {
     PageCount::new(value).expect("test page count")
+}
+
+fn doc_id(raw: u64) -> DocumentId {
+    DocumentId::new(raw).expect("non-zero test document id")
+}
+
+fn req_id(raw: u64) -> RequestId {
+    RequestId::new(raw).expect("non-zero test request id")
+}
+
+fn gen(raw: u64) -> RenderGeneration {
+    RenderGeneration::new(raw)
 }
 
 struct StubPdfDoc {
@@ -125,41 +139,41 @@ fn page_stroke_profile(
 
 #[test]
 fn print_preview_initializes_duplex_to_single_sided() {
-    let document = DocumentId::new(7);
+    let document = doc_id(7);
     let mut preview = PrintPreviewState::default();
-    preview.open(document, 11, page_count(4), PageIndex::zero());
+    preview.open(document, gen(11), page_count(4), PageIndex::zero());
     assert_eq!(preview.duplex, 0);
 }
 
 #[test]
 fn print_preview_accepts_only_the_latest_matching_render_once() {
-    let document = DocumentId::new(7);
+    let document = doc_id(7);
     let mut preview = PrintPreviewState::default();
-    preview.open(document, 11, page_count(4), PageIndex::zero());
-    let first = RequestId::new(PRINT_PREVIEW_REQUEST_MASK | 1);
-    let latest = RequestId::new(PRINT_PREVIEW_REQUEST_MASK | 2);
+    preview.open(document, gen(11), page_count(4), PageIndex::zero());
+    let first = req_id(PRINT_PREVIEW_REQUEST_MASK | 1);
+    let latest = req_id(PRINT_PREVIEW_REQUEST_MASK | 2);
     preview.expect_render(first, PageIndex::zero());
     preview.step_next_page();
     preview.expect_render(latest, PageIndex::from_raw(1));
 
-    assert!(!preview.accept_render(first, document, 11, PageIndex::zero()));
-    assert!(!preview.accept_render(latest, DocumentId::new(8), 11, PageIndex::from_raw(1)));
-    assert!(!preview.accept_render(latest, document, 12, PageIndex::from_raw(1)));
-    assert!(preview.accept_render(latest, document, 11, PageIndex::from_raw(1)));
-    assert!(!preview.accept_render(latest, document, 11, PageIndex::from_raw(1)));
+    assert!(!preview.accept_render(first, document, gen(11), PageIndex::zero()));
+    assert!(!preview.accept_render(latest, doc_id(8), gen(11), PageIndex::from_raw(1)));
+    assert!(!preview.accept_render(latest, document, gen(12), PageIndex::from_raw(1)));
+    assert!(preview.accept_render(latest, document, gen(11), PageIndex::from_raw(1)));
+    assert!(!preview.accept_render(latest, document, gen(11), PageIndex::from_raw(1)));
 }
 
 #[test]
 fn closing_print_preview_rejects_an_in_flight_render() {
-    let document = DocumentId::new(7);
+    let document = doc_id(7);
     let mut preview = PrintPreviewState::default();
-    preview.open(document, 11, page_count(2), PageIndex::zero());
-    let request = RequestId::new(PRINT_PREVIEW_REQUEST_MASK | 3);
+    preview.open(document, gen(11), page_count(2), PageIndex::zero());
+    let request = req_id(PRINT_PREVIEW_REQUEST_MASK | 3);
     preview.expect_render(request, PageIndex::zero());
 
     preview.close();
 
-    assert!(!preview.accept_render(request, document, 11, PageIndex::zero()));
+    assert!(!preview.accept_render(request, document, gen(11), PageIndex::zero()));
 }
 
 #[test]
@@ -228,38 +242,62 @@ fn test_parse_print_preview_pages() {
         parse_print_preview_pages("1", single_page),
         Ok(vec![PageIndex::from_raw(0)])
     );
-    assert_eq!(
+    assert!(matches!(
         parse_print_preview_pages("2", single_page),
-        Err("out_of_bounds")
-    );
+        Err(PageRangeError::PageOutOfRange { .. })
+    ));
     // Out of bounds
-    assert_eq!(parse_print_preview_pages("11", pages), Err("out_of_bounds"));
-    assert_eq!(
+    assert!(matches!(
+        parse_print_preview_pages("11", pages),
+        Err(PageRangeError::PageOutOfRange { .. })
+    ));
+    assert!(matches!(
         parse_print_preview_pages("1-12", pages),
-        Err("out_of_bounds")
-    );
-    assert_eq!(
+        Err(PageRangeError::PageOutOfRange { .. })
+    ));
+    assert!(matches!(
         parse_print_preview_pages("11-15", pages),
-        Err("out_of_bounds")
+        Err(PageRangeError::PageOutOfRange { .. })
+    ));
+    assert_eq!(
+        parse_print_preview_pages("0", pages),
+        Err(PageRangeError::ZeroPageNumber)
     );
-    assert_eq!(parse_print_preview_pages("0", pages), Err("out_of_bounds"));
     assert_eq!(
         parse_print_preview_pages("0-3", pages),
-        Err("out_of_bounds")
+        Err(PageRangeError::ZeroPageNumber)
     );
     // Invalid characters or formatting
-    assert_eq!(parse_print_preview_pages("abc", pages), Err("invalid"));
-    assert_eq!(parse_print_preview_pages("5-2", pages), Err("invalid"));
-    assert_eq!(parse_print_preview_pages("1--3", pages), Err("invalid"));
-    assert_eq!(parse_print_preview_pages("1-", pages), Err("invalid"));
-    assert_eq!(parse_print_preview_pages("-1", pages), Err("invalid"));
-    assert_eq!(parse_print_preview_pages("-", pages), Err("invalid"));
-    assert_eq!(parse_print_preview_pages("--", pages), Err("invalid"));
-    assert_eq!(parse_print_preview_pages("1-3-5", pages), Err("invalid"));
-    assert_eq!(parse_print_preview_pages(",,", pages), Err("invalid"));
-    assert_eq!(parse_print_preview_pages(", 1", pages), Err("invalid"));
-    assert_eq!(parse_print_preview_pages("1 ,", pages), Err("invalid"));
-    assert_eq!(parse_print_preview_pages("1, , 2", pages), Err("invalid"));
+    assert!(matches!(
+        parse_print_preview_pages("abc", pages),
+        Err(PageRangeError::InvalidSyntax(_))
+    ));
+    assert_eq!(
+        parse_print_preview_pages("5-2", pages),
+        Err(PageRangeError::InvalidRangeOrder { start: 5, end: 2 })
+    );
+    for bad in [
+        "1--3", "1-", "-1", "-", "--", "1-3-5", ",,", ", 1", "1 ,", "1, , 2",
+    ] {
+        assert!(
+            matches!(
+                parse_print_preview_pages(bad, pages),
+                Err(PageRangeError::InvalidSyntax(_))
+            ),
+            "expected InvalidSyntax for {bad:?}"
+        );
+    }
+    // 64 KiB input limit and 10,000 segment limit enforced by PageRangeSelection::parse
+    let oversized = format!("1{}", ",1".repeat(33_000));
+    assert!(matches!(
+        parse_print_preview_pages(&oversized, pages),
+        Err(PageRangeError::InvalidSyntax(_))
+    ));
+    let too_many_segments = vec!["1"; 10_001].join(",");
+    assert!(matches!(
+        parse_print_preview_pages(&too_many_segments, pages),
+        Err(PageRangeError::InvalidSyntax(_))
+    ));
 }
 
 #[test]
@@ -494,27 +532,27 @@ fn wave2_smooth_ink_points_subdivides_strokes() {
 
 #[test]
 fn add_free_text_annotation_adds_to_document_annotations() {
-    use crate::application::{DocumentState, ReadyDocument};
+    use crate::application::ReadyDocument;
     use crate::presentation::callbacks::drawing::add_free_text_annotation;
     use crate::presentation::state::AppState;
-    use barepdf_core::{DocumentId, PageCount, UserPreferences};
+    use barepdf_core::{PageCount, UserPreferences};
     use std::time::Instant;
 
     let mut app = AppState::new(UserPreferences::default());
-    let doc_id = DocumentId::new(1);
+    let doc_id = doc_id(1);
     app.application
         .tabs
         .open(PathBuf::from("test.pdf"), "test.pdf".to_string());
     if let Some(tab) = app.application.tabs.active_mut() {
-        tab.document = Some(DocumentState::Ready(ReadyDocument::new(
+        tab.document.active = Some(ReadyDocument::new(
             doc_id,
             PathBuf::from("test.pdf"),
             PageCount::new(1).unwrap(),
             Instant::now(),
-        )));
+        ));
     }
-    app.first_page_dimensions = (600.0, 800.0);
-    app.page_dimensions = std::sync::Arc::new(vec![(600.0, 800.0)]);
+    app.set_first_page_dimensions((600.0, 800.0));
+    app.set_page_dimensions(std::sync::Arc::new(vec![(600.0, 800.0)]));
 
     add_free_text_annotation(
         &mut app,
@@ -678,10 +716,10 @@ fn select_drawing_tool_callback_switches_all_tools() {
 
 #[test]
 fn typewriter_pointer_down_opens_dialog_and_custom_text_note_inserts() {
-    use crate::application::{DocumentState, ReadyDocument};
+    use crate::application::ReadyDocument;
     use crate::presentation::callbacks::drawing::sync_drawing_tool_ui;
     use crate::presentation::state::{AppState, DrawingTool};
-    use barepdf_core::{DocumentId, InkColor, PageCount, PageIndex, UserPreferences};
+    use barepdf_core::{InkColor, PageCount, PageIndex, UserPreferences};
     use std::path::PathBuf;
     use std::time::Instant;
 
@@ -689,22 +727,22 @@ fn typewriter_pointer_down_opens_dialog_and_custom_text_note_inserts() {
         let state = std::rc::Rc::new(std::cell::RefCell::new(AppState::new(
             UserPreferences::default(),
         )));
-        let doc_id = DocumentId::new(42);
+        let doc_id = doc_id(42);
         {
             let mut app = state.borrow_mut();
             app.application
                 .tabs
                 .open(PathBuf::from("doc.pdf"), "doc.pdf".to_string());
             if let Some(tab) = app.application.tabs.active_mut() {
-                tab.document = Some(DocumentState::Ready(ReadyDocument::new(
+                tab.document.active = Some(ReadyDocument::new(
                     doc_id,
                     PathBuf::from("doc.pdf"),
                     PageCount::new(2).unwrap(),
                     Instant::now(),
-                )));
+                ));
             }
-            app.first_page_dimensions = (600.0, 800.0);
-            app.page_dimensions = std::sync::Arc::new(vec![(600.0, 800.0), (600.0, 800.0)]);
+            app.set_first_page_dimensions((600.0, 800.0));
+            app.set_page_dimensions(std::sync::Arc::new(vec![(600.0, 800.0), (600.0, 800.0)]));
             app.activate_drawing_tool(DrawingTool::Typewriter);
             app.drawing.drawing_color = InkColor::Blue;
         }
@@ -814,13 +852,16 @@ fn tab_close_prompts_for_unsaved_annotations_and_confirms_or_cancels() {
             crate::presentation::state::AppState::new(barepdf_core::UserPreferences::default()),
         ));
         let window = barepdf_ui::AppWindow::new().expect("slint app window");
-        let scheduler = std::rc::Rc::new(barepdf_render::RenderScheduler::spawn(
-            StubBackend::new(1, (600.0, 800.0)),
-            barepdf_core::MemoryBudget::new(1024 * 1024),
-        ));
+        let scheduler = std::rc::Rc::new(
+            barepdf_render::RenderScheduler::spawn(
+                StubBackend::new(1, (600.0, 800.0)),
+                barepdf_core::MemoryBudget::new(1024 * 1024),
+            )
+            .expect("scheduler spawns"),
+        );
         crate::presentation::callbacks::tabs::connect_tab_callbacks(&window, &state, &scheduler);
 
-        let doc_id = DocumentId::new(10);
+        let doc_id = doc_id(10);
         let tab_id = state
             .borrow_mut()
             .application
@@ -834,13 +875,11 @@ fn tab_close_prompts_for_unsaved_annotations_and_confirms_or_cancels() {
 
         // Put doc in ready state and add an annotation
         if let Some(tab) = state.borrow_mut().application.tabs.active_mut() {
-            tab.document = Some(crate::application::DocumentState::Ready(
-                crate::application::ReadyDocument::new(
-                    doc_id,
-                    std::path::PathBuf::from("test.pdf"),
-                    barepdf_core::PageCount::ONE,
-                    std::time::Instant::now(),
-                ),
+            tab.document.active = Some(crate::application::ReadyDocument::new(
+                doc_id,
+                std::path::PathBuf::from("test.pdf"),
+                barepdf_core::PageCount::ONE,
+                std::time::Instant::now(),
             ));
         }
         let mut ann = barepdf_core::DocumentAnnotations::default();
@@ -885,15 +924,18 @@ fn numpad_submit_page_valid_and_invalid() {
             crate::presentation::state::AppState::new(barepdf_core::UserPreferences::default()),
         ));
         let window = barepdf_ui::AppWindow::new().expect("slint app window");
-        let scheduler = std::rc::Rc::new(barepdf_render::RenderScheduler::spawn(
-            StubBackend::new(10, (600.0, 800.0)),
-            barepdf_core::MemoryBudget::new(1024 * 1024),
-        ));
+        let scheduler = std::rc::Rc::new(
+            barepdf_render::RenderScheduler::spawn(
+                StubBackend::new(10, (600.0, 800.0)),
+                barepdf_core::MemoryBudget::new(1024 * 1024),
+            )
+            .expect("scheduler spawns"),
+        );
         crate::presentation::callbacks::navigation::connect_navigation_callbacks(
             &window, &state, &scheduler,
         );
 
-        let doc_id = DocumentId::new(1);
+        let doc_id = doc_id(1);
         state
             .borrow_mut()
             .application
@@ -901,50 +943,48 @@ fn numpad_submit_page_valid_and_invalid() {
             .open(std::path::PathBuf::from("test.pdf"), "test".into());
 
         if let Some(tab) = state.borrow_mut().application.tabs.active_mut() {
-            tab.document = Some(crate::application::DocumentState::Ready(
-                crate::application::ReadyDocument::new(
-                    doc_id,
-                    std::path::PathBuf::from("test.pdf"),
-                    PageCount::new(10).unwrap(),
-                    std::time::Instant::now(),
-                ),
+            tab.document.active = Some(crate::application::ReadyDocument::new(
+                doc_id,
+                std::path::PathBuf::from("test.pdf"),
+                PageCount::new(10).unwrap(),
+                std::time::Instant::now(),
             ));
         }
 
-        assert_eq!(state.borrow().current_page, 0);
+        assert_eq!(state.borrow().current_page().get(), 0);
 
         // Valid submit: target page 5 (1-based -> 0-based page index 4)
         window.invoke_submit_numpad_page(SharedString::from(" 5 "));
-        assert_eq!(state.borrow().current_page, 4);
+        assert_eq!(state.borrow().current_page().get(), 4);
 
         // Valid submit: target page 10
         window.invoke_submit_numpad_page(SharedString::from("10"));
-        assert_eq!(state.borrow().current_page, 9);
+        assert_eq!(state.borrow().current_page().get(), 9);
 
         // Invalid submit: out of bounds (15 > 10) -> stays at 9
         window.invoke_submit_numpad_page(SharedString::from("15"));
-        assert_eq!(state.borrow().current_page, 9);
+        assert_eq!(state.borrow().current_page().get(), 9);
 
         // Invalid submit: page 0 (0 < 1) -> stays at 9
         window.invoke_submit_numpad_page(SharedString::from("0"));
-        assert_eq!(state.borrow().current_page, 9);
+        assert_eq!(state.borrow().current_page().get(), 9);
 
         // Invalid submit: non-numeric string -> stays at 9
         window.invoke_submit_numpad_page(SharedString::from("abc"));
-        assert_eq!(state.borrow().current_page, 9);
+        assert_eq!(state.borrow().current_page().get(), 9);
 
         // Valid submit back to page 1 -> 0
         window.invoke_submit_numpad_page(SharedString::from("1"));
-        assert_eq!(state.borrow().current_page, 0);
+        assert_eq!(state.borrow().current_page().get(), 0);
     });
 }
 
 #[test]
 fn drawing_palm_rejection_discards_short_accidental_taps() {
-    use crate::application::{DocumentState, ReadyDocument};
+    use crate::application::ReadyDocument;
     use crate::presentation::callbacks::drawing::connect_annotation_and_signature_callbacks;
     use crate::presentation::state::{AppState, DrawingTool};
-    use barepdf_core::{DocumentId, PageCount, UserPreferences};
+    use barepdf_core::{PageCount, UserPreferences};
     use std::path::PathBuf;
     use std::time::Instant;
 
@@ -952,30 +992,33 @@ fn drawing_palm_rejection_discards_short_accidental_taps() {
         let state = std::rc::Rc::new(std::cell::RefCell::new(AppState::new(
             UserPreferences::default(),
         )));
-        let doc_id = DocumentId::new(42);
+        let doc_id = doc_id(42);
         {
             let mut app = state.borrow_mut();
             app.application
                 .tabs
                 .open(PathBuf::from("doc.pdf"), "doc.pdf".to_string());
             if let Some(tab) = app.application.tabs.active_mut() {
-                tab.document = Some(DocumentState::Ready(ReadyDocument::new(
+                tab.document.active = Some(ReadyDocument::new(
                     doc_id,
                     PathBuf::from("doc.pdf"),
                     PageCount::new(1).unwrap(),
                     Instant::now(),
-                )));
+                ));
             }
-            app.first_page_dimensions = (600.0, 800.0);
-            app.page_dimensions = std::sync::Arc::new(vec![(600.0, 800.0)]);
+            app.set_first_page_dimensions((600.0, 800.0));
+            app.set_page_dimensions(std::sync::Arc::new(vec![(600.0, 800.0)]));
             app.activate_drawing_tool(DrawingTool::Pen);
         }
 
         let window = barepdf_ui::AppWindow::new().expect("slint app window");
-        let scheduler = std::rc::Rc::new(barepdf_render::RenderScheduler::spawn(
-            StubBackend::new(1, (600.0, 800.0)),
-            barepdf_core::MemoryBudget::new(1024 * 1024),
-        ));
+        let scheduler = std::rc::Rc::new(
+            barepdf_render::RenderScheduler::spawn(
+                StubBackend::new(1, (600.0, 800.0)),
+                barepdf_core::MemoryBudget::new(1024 * 1024),
+            )
+            .expect("scheduler spawns"),
+        );
         let dialogs = std::sync::Arc::new(crate::infrastructure::platform::PlatformFileDialogs);
 
         connect_annotation_and_signature_callbacks(&window, &state, &scheduler, dialogs);
@@ -1019,7 +1062,7 @@ fn drawing_palm_rejection_discards_short_accidental_taps() {
 
 #[test]
 fn eraser_modification_invalidates_only_the_erased_page_overlay_cache() {
-    use crate::application::{DocumentState, ReadyDocument};
+    use crate::application::ReadyDocument;
     use crate::presentation::callbacks::drawing::connect_annotation_and_signature_callbacks;
     use crate::presentation::state::{AppState, DrawingTool};
     use barepdf_core::{UserPreferences, ViewingMode};
@@ -1029,27 +1072,29 @@ fn eraser_modification_invalidates_only_the_erased_page_overlay_cache() {
         let state = std::rc::Rc::new(std::cell::RefCell::new(AppState::new(
             UserPreferences::default(),
         )));
-        let doc_id = DocumentId::new(7);
+        let doc_id = doc_id(7);
         {
             let mut app = state.borrow_mut();
             app.application
                 .tabs
                 .open(PathBuf::from("doc.pdf"), "doc.pdf".to_string());
             if let Some(tab) = app.application.tabs.active_mut() {
-                tab.document = Some(DocumentState::Ready(ReadyDocument::new(
+                tab.document.active = Some(ReadyDocument::new(
                     doc_id,
                     PathBuf::from("doc.pdf"),
                     barepdf_core::PageCount::new(500).expect("page count"),
                     Instant::now(),
-                )));
+                ));
             }
             app.viewport_width = 1200;
             app.viewport_height = 900;
-            app.first_page_dimensions = (600.0, 800.0);
-            app.page_dimensions = std::sync::Arc::new(vec![(600.0, 800.0); 500]);
+            app.set_first_page_dimensions((600.0, 800.0));
+            app.set_page_dimensions(std::sync::Arc::new(vec![(600.0, 800.0); 500]));
             app.viewing_mode = ViewingMode::ContinuousVertical;
-            app.zoom_mode = barepdf_core::ZoomMode::Custom(barepdf_core::ZoomFactor::default());
-            app.current_page = 0;
+            app.set_zoom_mode(barepdf_core::ZoomMode::Custom(
+                barepdf_core::ZoomFactor::default(),
+            ));
+            app.set_current_page(PageIndex::zero());
             app.activate_drawing_tool(DrawingTool::Eraser);
             let annotations = app.drawing.annotations.entry(doc_id).or_default();
             for page_index in [0u32, 1u32, 2u32] {
@@ -1063,10 +1108,13 @@ fn eraser_modification_invalidates_only_the_erased_page_overlay_cache() {
         }
 
         let window = barepdf_ui::AppWindow::new().expect("slint app window");
-        let scheduler = std::rc::Rc::new(barepdf_render::RenderScheduler::spawn(
-            StubBackend::new(500, (600.0, 800.0)),
-            barepdf_core::MemoryBudget::new(1024 * 1024),
-        ));
+        let scheduler = std::rc::Rc::new(
+            barepdf_render::RenderScheduler::spawn(
+                StubBackend::new(500, (600.0, 800.0)),
+                barepdf_core::MemoryBudget::new(1024 * 1024),
+            )
+            .expect("scheduler spawns"),
+        );
         let dialogs = std::sync::Arc::new(crate::infrastructure::platform::PlatformFileDialogs);
         connect_annotation_and_signature_callbacks(&window, &state, &scheduler, dialogs);
         crate::presentation::models::refresh_page_model(&mut state.borrow_mut(), &window);
@@ -1110,7 +1158,7 @@ fn eraser_modification_invalidates_only_the_erased_page_overlay_cache() {
 
 #[test]
 fn profile_pointer_move_frame_us_observes_sketched_500_page_continuous_document() {
-    use crate::application::{DocumentState, ReadyDocument};
+    use crate::application::ReadyDocument;
     use crate::presentation::callbacks::drawing::connect_annotation_and_signature_callbacks;
     use crate::presentation::state::{AppState, DrawingTool};
     use barepdf_core::{UserPreferences, ViewingMode};
@@ -1124,26 +1172,26 @@ fn profile_pointer_move_frame_us_observes_sketched_500_page_continuous_document(
         let state = std::rc::Rc::new(std::cell::RefCell::new(AppState::new(
             UserPreferences::default(),
         )));
-        let doc_id = DocumentId::new(99);
+        let doc_id = doc_id(99);
         {
             let mut app = state.borrow_mut();
             app.application
                 .tabs
                 .open(PathBuf::from("sketch.pdf"), "sketch.pdf".to_string());
             if let Some(tab) = app.application.tabs.active_mut() {
-                tab.document = Some(DocumentState::Ready(ReadyDocument::new(
+                tab.document.active = Some(ReadyDocument::new(
                     doc_id,
                     PathBuf::from("sketch.pdf"),
                     PageCount::new(500).expect("measurement page count"),
                     Instant::now(),
-                )));
+                ));
             }
             app.viewport_width = 1200;
             app.viewport_height = 900;
-            app.first_page_dimensions = (600.0, 800.0);
-            app.page_dimensions = std::sync::Arc::new(vec![(600.0, 800.0); 500]);
+            app.set_first_page_dimensions((600.0, 800.0));
+            app.set_page_dimensions(std::sync::Arc::new(vec![(600.0, 800.0); 500]));
             app.viewing_mode = ViewingMode::ContinuousVertical;
-            app.current_page = 0;
+            app.set_current_page(PageIndex::zero());
             app.activate_drawing_tool(DrawingTool::Pen);
             let annotations = app.drawing.annotations.entry(doc_id).or_default();
             for page_index in [0u32, 1, 2, 3, 499u32] {
@@ -1157,10 +1205,13 @@ fn profile_pointer_move_frame_us_observes_sketched_500_page_continuous_document(
         }
 
         let window = barepdf_ui::AppWindow::new().expect("slint app window");
-        let scheduler = std::rc::Rc::new(barepdf_render::RenderScheduler::spawn(
-            StubBackend::new(500, (600.0, 800.0)),
-            barepdf_core::MemoryBudget::new(1024 * 1024),
-        ));
+        let scheduler = std::rc::Rc::new(
+            barepdf_render::RenderScheduler::spawn(
+                StubBackend::new(500, (600.0, 800.0)),
+                barepdf_core::MemoryBudget::new(1024 * 1024),
+            )
+            .expect("scheduler spawns"),
+        );
         let dialogs = std::sync::Arc::new(crate::infrastructure::platform::PlatformFileDialogs);
         connect_annotation_and_signature_callbacks(&window, &state, &scheduler, dialogs);
         crate::presentation::models::refresh_page_model(&mut state.borrow_mut(), &window);

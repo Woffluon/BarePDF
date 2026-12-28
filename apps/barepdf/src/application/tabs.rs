@@ -1,4 +1,4 @@
-use super::DocumentState;
+use super::TabDocumentSlot;
 pub(crate) use barepdf_core::TabId;
 use barepdf_core::{
     OutlineNode, PageIndex, Rotation, SidebarTab, ZoomFactor, ZoomMode, MAX_OPEN_TABS,
@@ -57,18 +57,15 @@ pub(crate) struct TabState {
     pub(crate) id: TabId,
     pub(crate) path: Option<PathBuf>,
     pub(crate) title: String,
-    pub(crate) document: Option<DocumentState>,
+    pub(crate) document: TabDocumentSlot,
     pub(crate) view: ViewState,
     pub(crate) layout: TabDocumentLayout,
 }
 
 impl TabState {
     #[must_use]
-    pub(crate) fn is_loading(&self) -> bool {
-        matches!(
-            self.document,
-            Some(DocumentState::Opening { .. } | DocumentState::PasswordRequired { .. })
-        )
+    pub(crate) const fn is_loading(&self) -> bool {
+        self.document.is_loading()
     }
 }
 
@@ -125,7 +122,7 @@ impl TabSet {
         if let Some(tab) = self.active_mut().filter(|tab| tab.path.is_none()) {
             tab.path = Some(path);
             tab.title = title;
-            tab.document = None;
+            tab.document = TabDocumentSlot::default();
             tab.view = ViewState::default();
             tab.layout = TabDocumentLayout::default();
             return OpenTab::Existing(tab.id);
@@ -140,7 +137,7 @@ impl TabSet {
             id,
             path: Some(path),
             title,
-            document: None,
+            document: TabDocumentSlot::default(),
             view: ViewState::default(),
             layout: TabDocumentLayout::default(),
         });
@@ -157,7 +154,7 @@ impl TabSet {
             id,
             path: None,
             title: "New tab".to_string(),
-            document: None,
+            document: TabDocumentSlot::default(),
             view: ViewState::default(),
             layout: TabDocumentLayout::default(),
         });
@@ -211,9 +208,17 @@ impl TabSet {
 }
 
 #[cfg(test)]
-#[allow(deprecated)]
 mod tests {
     use super::*;
+    use crate::application::PendingDocumentOpen;
+
+    fn page(raw: u32) -> PageIndex {
+        PageIndex::checked_new(raw).expect("test page index within bounds")
+    }
+
+    fn doc_id(raw: u64) -> barepdf_core::DocumentId {
+        barepdf_core::DocumentId::new(raw).expect("non-zero test document id")
+    }
 
     #[test]
     fn sixteenth_tab_is_allowed_and_seventeenth_is_rejected() {
@@ -303,14 +308,14 @@ mod tests {
             return;
         };
         if let Some(tab) = tabs.active_mut() {
-            tab.view.current_page = PageIndex::from_raw(7);
+            tab.view.current_page = page(7);
             tab.view.scroll_y = -320.0;
         }
         let OpenTab::Created(second) = tabs.open(PathBuf::from("b.pdf"), "b".into()) else {
             return;
         };
         if let Some(tab) = tabs.active_mut() {
-            tab.view.current_page = PageIndex::from_raw(2);
+            tab.view.current_page = page(2);
         }
 
         assert!(tabs.activate(first));
@@ -361,11 +366,10 @@ mod tests {
             return;
         };
         if let Some(tab) = tabs.active_mut() {
-            tab.document = Some(DocumentState::Opening {
-                id: barepdf_core::DocumentId::new(1),
+            tab.document.pending = Some(PendingDocumentOpen::Opening {
+                id: doc_id(1),
                 path: PathBuf::from("a.pdf"),
                 started_at: std::time::Instant::now(),
-                active: None,
             });
         }
         assert!(tabs.close(id));
@@ -394,11 +398,10 @@ mod tests {
             return;
         };
         if let Some(tab) = tabs.active_mut() {
-            tab.document = Some(DocumentState::PasswordRequired {
-                id: barepdf_core::DocumentId::new(protected.get()),
+            tab.document.pending = Some(PendingDocumentOpen::PasswordRequired {
+                id: doc_id(protected.get()),
                 path: PathBuf::from("protected.pdf"),
                 started_at: std::time::Instant::now(),
-                active: None,
             });
         }
         let OpenTab::Created(plain) = tabs.open(PathBuf::from("plain.pdf"), "plain".into()) else {

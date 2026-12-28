@@ -13,7 +13,7 @@ const EXPECTED_CACHE_BYTES: usize = 500 * ((32 * 32 * 4) + (64 * 64 * 4));
 fn populate_1000_entry_cache() -> BitmapCache {
     // 500 pages x 2 sizes (32x32 and 64x64) = 1000 entries (~10 MiB total)
     let mut cache = BitmapCache::new(MemoryBudget::new(64 * 1024 * 1024));
-    let doc_id = DocumentId::new(1);
+    let doc_id = DocumentId::new(1).expect("non-zero bench document id");
 
     for page in 0_u32..PAGES {
         let page_index = PageIndex::checked_new(page).expect("bench page index fits in PageIndex");
@@ -45,7 +45,7 @@ fn populate_1000_entry_cache() -> BitmapCache {
 
 fn bench_cache_lookup(c: &mut Criterion) {
     let mut cache = populate_1000_entry_cache();
-    let doc_id = DocumentId::new(1);
+    let doc_id = DocumentId::new(1).expect("non-zero bench document id");
 
     let warmup_hit = cache
         .get_larger_compatible(doc_id, 250, Rotation::Degrees0, false, 24, 24)

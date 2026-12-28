@@ -104,18 +104,15 @@ impl TextGeometryCache {
     }
 
     pub(crate) fn remove_document(&mut self, document: DocumentId) {
-        let keys: Vec<(DocumentId, u32)> = self
-            .entries
-            .iter()
-            .filter_map(|(&(entry_document, page), _)| {
-                (entry_document == document).then_some((entry_document, page))
-            })
-            .collect();
-        for key in keys {
-            if let Some(previous) = self.entries.pop(&key) {
-                self.bytes = self.bytes.saturating_sub(previous.bytes);
+        let bytes = &mut self.bytes;
+        self.entries.retain(|&(entry_document, _), entry| {
+            if entry_document == document {
+                *bytes = bytes.saturating_sub(entry.bytes);
+                false
+            } else {
+                true
             }
-        }
+        });
     }
 
     pub(crate) fn in_page_order(&self, document: DocumentId) -> Vec<Arc<PageTextGeometry>> {
@@ -133,7 +130,7 @@ impl TextGeometryCache {
 impl UiImageCache {
     pub(crate) fn new(budget: usize) -> Self {
         Self {
-            entries: LruCache::new(NonZeroUsize::new(512).unwrap_or(NonZeroUsize::MIN)),
+            entries: LruCache::unbounded(),
             bytes: 0,
             budget,
         }
@@ -195,6 +192,9 @@ impl UiImageCache {
         image: Image,
         bytes: usize,
     ) -> Vec<(DocumentId, u32)> {
+        if bytes == 0 {
+            return Vec::new();
+        }
         if bytes > self.budget {
             return vec![(document, page)];
         }
@@ -249,18 +249,17 @@ impl UiImageCache {
     where
         F: FnMut(&(DocumentId, u32, RenderKind)) -> bool,
     {
-        let keys = self
-            .entries
-            .iter()
-            .filter_map(|(key, _)| predicate(key).then_some(*key))
-            .collect::<Vec<_>>();
         let mut freed = 0usize;
-        for key in keys {
-            if let Some(removed) = self.entries.pop(&key) {
-                self.bytes = self.bytes.saturating_sub(removed.bytes);
+        let bytes = &mut self.bytes;
+        self.entries.retain(|key, removed| {
+            if predicate(key) {
+                *bytes = bytes.saturating_sub(removed.bytes);
                 freed = freed.saturating_add(removed.bytes);
+                false
+            } else {
+                true
             }
-        }
+        });
         freed
     }
 }
@@ -272,8 +271,7 @@ pub(crate) struct ActiveStrokeStamp {
     pub(crate) width_pts_bits: u32,
     pub(crate) first_point_bits: (u32, u32),
     pub(crate) last_point_bits: (u32, u32),
-    pub(crate) points_len: usize,
-    pub(crate) is_dot: bool,
+    pub(crate) points_len: u32,
 }
 
 #[derive(Clone, Debug)]
@@ -301,14 +299,22 @@ impl PartialEq for CommittedOverlayCache {
     }
 }
 
+struct CachedOverlay {
+    width: u32,
+    height: u32,
+    image: Image,
+    bytes: usize,
+}
+
 /// Per-page cache of rendered committed annotation overlays (no active stroke).
 /// Keyed by `(document, page)` with the expected overlay dimensions; an Image
 /// handle clone is cheap, so hits avoid re-rendering unchanged pages during
 /// pointer-move refreshes. Entries are invalidated by annotation mutations
-/// (see `presentation/callbacks/drawing.rs`) and bounded by `MAX_ENTRIES`
-/// with LRU eviction.
+/// (see `presentation/callbacks/drawing.rs`) and bounded by `MAX_ENTRIES` and
+/// `MAX_BYTES` with LRU eviction.
 pub(crate) struct PageOverlayCache {
-    entries: LruCache<(DocumentId, u32), (u32, u32, Image)>,
+    entries: LruCache<(DocumentId, u32), CachedOverlay>,
+    total_bytes: usize,
     pub(crate) hits: u64,
     pub(crate) misses: u64,
 }
@@ -321,12 +327,12 @@ impl Default for PageOverlayCache {
 
 impl PageOverlayCache {
     pub(crate) const MAX_ENTRIES: usize = 8;
+    pub(crate) const MAX_BYTES: usize = 24 * 1024 * 1024;
 
     pub(crate) fn new() -> Self {
         Self {
-            entries: LruCache::new(
-                NonZeroUsize::new(Self::MAX_ENTRIES).unwrap_or(NonZeroUsize::MIN),
-            ),
+            entries: LruCache::unbounded(),
+            total_bytes: 0,
             hits: 0,
             misses: 0,
         }
@@ -340,11 +346,9 @@ impl PageOverlayCache {
         height: u32,
     ) -> Option<Image> {
         match self.entries.get(&(document, page)) {
-            Some((cached_width, cached_height, image))
-                if *cached_width == width && *cached_height == height =>
-            {
+            Some(entry) if entry.width == width && entry.height == height => {
                 self.hits = self.hits.saturating_add(1);
-                Some(image.clone())
+                Some(entry.image.clone())
             }
             _ => {
                 self.misses = self.misses.saturating_add(1);
@@ -361,14 +365,44 @@ impl PageOverlayCache {
         height: u32,
         image: Image,
     ) {
-        if width == 0 || height == 0 {
+        let Some(bytes) = usize::try_from(width)
+            .ok()
+            .and_then(|w| usize::try_from(height).ok()?.checked_mul(w))
+            .and_then(|pixels| pixels.checked_mul(size_of::<Rgba8Pixel>()))
+        else {
+            return;
+        };
+        if bytes == 0 || bytes > Self::MAX_BYTES {
             return;
         }
-        self.entries.put((document, page), (width, height, image));
+        let key = (document, page);
+        if let Some(previous) = self.entries.pop(&key) {
+            self.total_bytes = self.total_bytes.saturating_sub(previous.bytes);
+        }
+        while self.entries.len() >= Self::MAX_ENTRIES
+            || self.total_bytes.saturating_add(bytes) > Self::MAX_BYTES
+        {
+            let Some((_, evicted)) = self.entries.pop_lru() else {
+                break;
+            };
+            self.total_bytes = self.total_bytes.saturating_sub(evicted.bytes);
+        }
+        self.total_bytes = self.total_bytes.saturating_add(bytes);
+        self.entries.put(
+            key,
+            CachedOverlay {
+                width,
+                height,
+                image,
+                bytes,
+            },
+        );
     }
 
     pub(crate) fn remove_page(&mut self, document: DocumentId, page: u32) {
-        self.entries.pop(&(document, page));
+        if let Some(removed) = self.entries.pop(&(document, page)) {
+            self.total_bytes = self.total_bytes.saturating_sub(removed.bytes);
+        }
     }
 
     #[cfg(test)]
@@ -376,17 +410,21 @@ impl PageOverlayCache {
         self.entries.len()
     }
 
+    #[cfg(test)]
+    pub(crate) const fn total_bytes(&self) -> usize {
+        self.total_bytes
+    }
+
     pub(crate) fn clear_document(&mut self, document: DocumentId) {
-        let keys: Vec<(DocumentId, u32)> = self
-            .entries
-            .iter()
-            .filter_map(|(&(entry_document, page), _)| {
-                (entry_document == document).then_some((entry_document, page))
-            })
-            .collect();
-        for key in keys {
-            self.entries.pop(&key);
-        }
+        let total_bytes = &mut self.total_bytes;
+        self.entries.retain(|&(entry_document, _), entry| {
+            if entry_document == document {
+                *total_bytes = total_bytes.saturating_sub(entry.bytes);
+                false
+            } else {
+                true
+            }
+        });
     }
 }
 

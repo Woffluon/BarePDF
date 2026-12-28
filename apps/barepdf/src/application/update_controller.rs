@@ -1,5 +1,4 @@
-use super::ports::UpdateService;
-use crate::infrastructure::VerifiedUpdate;
+use super::ports::VerifiedUpdate;
 use std::path::PathBuf;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -25,6 +24,8 @@ impl UpdateConsent {
     }
 }
 
+/// Exhaustive UI projection derived solely from [`UpdateLifecycle`] via
+/// [`UpdateController::ui_state`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum UpdateUiState {
     Ready,
@@ -172,7 +173,7 @@ impl UpdateController {
             UpdateLifecycle::Available(update)
             | UpdateLifecycle::Downloading { update, .. }
             | UpdateLifecycle::Installing(update)
-            | UpdateLifecycle::Verified { update, .. } => Some(UpdateService::release_url(update)),
+            | UpdateLifecycle::Verified { update, .. } => Some(update.release_url()),
             UpdateLifecycle::Ready
             | UpdateLifecycle::Checking
             | UpdateLifecycle::Current
@@ -303,5 +304,37 @@ mod tests {
         updates.mark_failed();
         assert!(!updates.update_download_progress(1024, 1024, false));
         assert!(updates.downloading_progress().is_none());
+    }
+
+    #[test]
+    fn release_url_and_ui_state_project_exclusively_from_lifecycle() {
+        let mut updates = UpdateController::default();
+        assert!(updates.release_url().is_none());
+        assert_eq!(updates.ui_state(), UpdateUiState::Ready);
+
+        assert!(updates.begin_check());
+        assert!(updates.release_url().is_none());
+        assert_eq!(updates.ui_state(), UpdateUiState::Checking);
+
+        let available = VerifiedUpdate::for_test("2.1.0", "b".repeat(64), 2048);
+        updates.mark_available(available.clone());
+        assert_eq!(updates.ui_state(), UpdateUiState::Available);
+        assert_eq!(updates.release_url(), Some(available.release_url()));
+
+        assert!(updates.begin_download().is_some());
+        assert_eq!(updates.ui_state(), UpdateUiState::Downloading);
+        assert_eq!(updates.release_url(), Some(available.release_url()));
+
+        updates.mark_downloaded(PathBuf::from("setup.exe"), available.clone());
+        assert_eq!(updates.ui_state(), UpdateUiState::Verified);
+        assert_eq!(updates.release_url(), Some(available.release_url()));
+
+        assert!(updates.begin_install().is_some());
+        assert_eq!(updates.ui_state(), UpdateUiState::Installing);
+        assert_eq!(updates.release_url(), Some(available.release_url()));
+
+        updates.mark_failed();
+        assert_eq!(updates.ui_state(), UpdateUiState::Error);
+        assert!(updates.release_url().is_none());
     }
 }

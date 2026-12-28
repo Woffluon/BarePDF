@@ -342,18 +342,33 @@ impl TryFrom<u32> for Rotation {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct RenderDimensions {
-    pub width: u32,
-    pub height: u32,
+    width: u32,
+    height: u32,
 }
 
 impl RenderDimensions {
+    pub const ONE: Self = Self {
+        width: 1,
+        height: 1,
+    };
+
     #[must_use]
-    pub fn new(width: u32, height: u32) -> Option<Self> {
+    pub const fn new(width: u32, height: u32) -> Option<Self> {
         if width > 0 && height > 0 {
             Some(Self { width, height })
         } else {
             None
         }
+    }
+
+    #[must_use]
+    pub const fn width(self) -> u32 {
+        self.width
+    }
+
+    #[must_use]
+    pub const fn height(self) -> u32 {
+        self.height
     }
 
     #[must_use]
@@ -387,32 +402,48 @@ impl Default for MemoryBudget {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-pub struct DocumentId(u64);
+pub struct DocumentId(NonZeroU64);
 
 impl DocumentId {
     #[must_use]
-    pub const fn new(id: u64) -> Self {
+    pub const fn new(id: u64) -> Option<Self> {
+        match NonZeroU64::new(id) {
+            Some(non_zero) => Some(Self(non_zero)),
+            None => None,
+        }
+    }
+
+    #[must_use]
+    pub const fn from_non_zero(id: NonZeroU64) -> Self {
         Self(id)
     }
 
     #[must_use]
     pub const fn get(self) -> u64 {
-        self.0
+        self.0.get()
     }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct RequestId(u64);
+pub struct RequestId(NonZeroU64);
 
 impl RequestId {
     #[must_use]
-    pub const fn new(id: u64) -> Self {
+    pub const fn new(id: u64) -> Option<Self> {
+        match NonZeroU64::new(id) {
+            Some(non_zero) => Some(Self(non_zero)),
+            None => None,
+        }
+    }
+
+    #[must_use]
+    pub const fn from_non_zero(id: NonZeroU64) -> Self {
         Self(id)
     }
 
     #[must_use]
     pub const fn get(self) -> u64 {
-        self.0
+        self.0.get()
     }
 }
 
@@ -681,6 +712,26 @@ impl NormalizedPoint {
     }
 }
 
+mod arc_bytes_serde {
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+    use std::sync::Arc;
+
+    pub fn serialize<S>(bytes: &Arc<[u8]>, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        bytes.as_ref().serialize(serializer)
+    }
+
+    pub fn deserialize<'de, D>(deserializer: D) -> Result<Arc<[u8]>, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        let vec = Vec::<u8>::deserialize(deserializer)?;
+        Ok(Arc::from(vec))
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum SignaturePayload {
     /// Normalized points in `[0.0, 1.0]` within the signature stamp box.
@@ -689,7 +740,8 @@ pub enum SignaturePayload {
     Image {
         width: u32,
         height: u32,
-        rgba: Vec<u8>,
+        #[serde(with = "arc_bytes_serde")]
+        rgba: Arc<[u8]>,
     },
 }
 
@@ -1090,14 +1142,27 @@ fn polyline_length(pts: &[(f32, f32)]) -> f32 {
 
 type Segment2D = ((f32, f32), (f32, f32));
 
-fn clip_segment_against_ellipse(
+enum SegmentEllipseHit {
+    Disjoint,
+    FullyInside,
+    Clipped { u1: f32, u2: f32 },
+}
+
+#[inline]
+fn point_in_ellipse(p: (f32, f32), ex: f32, ey: f32, rx: f32, ry: f32) -> bool {
+    let nx = (p.0 - ex) / rx;
+    let ny = (p.1 - ey) / ry;
+    nx * nx + ny * ny <= 1.0
+}
+
+fn segment_ellipse_intersection(
     a: (f32, f32),
     b: (f32, f32),
     ex: f32,
     ey: f32,
     rx: f32,
     ry: f32,
-) -> (Vec<Segment2D>, bool) {
+) -> SegmentEllipseHit {
     let a_prime = ((a.0 - ex) / rx, (a.1 - ey) / ry);
     let b_prime = ((b.0 - ex) / rx, (b.1 - ey) / ry);
     let v = (b_prime.0 - a_prime.0, b_prime.1 - a_prime.1);
@@ -1108,15 +1173,16 @@ fn clip_segment_against_ellipse(
     let c_quad = w.0 * w.0 + w.1 * w.1 - 1.0;
 
     if a_quad < 1e-12 {
-        if c_quad <= 0.0 {
-            return (Vec::new(), true);
-        }
-        return (vec![(a, b)], false);
+        return if c_quad <= 0.0 {
+            SegmentEllipseHit::FullyInside
+        } else {
+            SegmentEllipseHit::Disjoint
+        };
     }
 
     let delta = b_quad * b_quad - 4.0 * a_quad * c_quad;
     if delta <= 0.0 {
-        return (vec![(a, b)], false);
+        return SegmentEllipseHit::Disjoint;
     }
 
     let sqrt_delta = delta.sqrt();
@@ -1124,30 +1190,71 @@ fn clip_segment_against_ellipse(
     let u2 = (-b_quad + sqrt_delta) / (2.0 * a_quad);
 
     if u2 <= 0.0 || u1 >= 1.0 {
-        return (vec![(a, b)], false);
+        SegmentEllipseHit::Disjoint
+    } else {
+        SegmentEllipseHit::Clipped { u1, u2 }
     }
+}
 
-    let mut surviving = Vec::with_capacity(2);
+fn clip_segment_against_ellipse(
+    a: (f32, f32),
+    b: (f32, f32),
+    ex: f32,
+    ey: f32,
+    rx: f32,
+    ry: f32,
+) -> (Vec<Segment2D>, bool) {
+    match segment_ellipse_intersection(a, b, ex, ey, rx, ry) {
+        SegmentEllipseHit::Disjoint => (vec![(a, b)], false),
+        SegmentEllipseHit::FullyInside => (Vec::new(), true),
+        SegmentEllipseHit::Clipped { u1, u2 } => {
+            let mut surviving = Vec::with_capacity(2);
 
-    if u1 > 0.0 {
-        let prefix_ratio = u1.min(1.0);
-        let prefix_point = (
-            a.0 + prefix_ratio * (b.0 - a.0),
-            a.1 + prefix_ratio * (b.1 - a.1),
-        );
-        surviving.push((a, prefix_point));
+            if u1 > 0.0 {
+                let prefix_ratio = u1.min(1.0);
+                let prefix_point = (
+                    a.0 + prefix_ratio * (b.0 - a.0),
+                    a.1 + prefix_ratio * (b.1 - a.1),
+                );
+                surviving.push((a, prefix_point));
+            }
+
+            if u2 < 1.0 {
+                let suffix_ratio = u2.max(0.0);
+                let suffix_point = (
+                    a.0 + suffix_ratio * (b.0 - a.0),
+                    a.1 + suffix_ratio * (b.1 - a.1),
+                );
+                surviving.push((suffix_point, b));
+            }
+
+            (surviving, true)
+        }
     }
+}
 
-    if u2 < 1.0 {
-        let suffix_ratio = u2.max(0.0);
-        let suffix_point = (
-            a.0 + suffix_ratio * (b.0 - a.0),
-            a.1 + suffix_ratio * (b.1 - a.1),
-        );
-        surviving.push((suffix_point, b));
+fn stroke_intersects_eraser_at_point(
+    stroke: &InkStroke,
+    ex: f32,
+    ey: f32,
+    rx: f32,
+    ry: f32,
+) -> bool {
+    match stroke.points.as_slice() {
+        [] => true,
+        [p] => point_in_ellipse(*p, ex, ey, rx, ry),
+        points => {
+            points.windows(2).any(|window| {
+                let [a, b] = window else {
+                    return false;
+                };
+                !matches!(
+                    segment_ellipse_intersection(*a, *b, ex, ey, rx, ry),
+                    SegmentEllipseHit::Disjoint
+                )
+            }) || polyline_length(points) < 1e-4
+        }
     }
-
-    (surviving, true)
 }
 
 fn clip_stroke_at_point(
@@ -1162,49 +1269,51 @@ fn clip_stroke_at_point(
     let mut stroke_modified = false;
 
     for window in stroke.points.windows(2) {
-        let (surviving, modified) =
-            clip_segment_against_ellipse(window[0], window[1], ex, ey, rx, ry);
+        let [a, b] = window else {
+            continue;
+        };
+        let (surviving, modified) = clip_segment_against_ellipse(*a, *b, ex, ey, rx, ry);
         if modified {
             stroke_modified = true;
         }
 
-        if surviving.is_empty() {
-            if !current_polyline.is_empty() {
-                sub_strokes.push(std::mem::take(&mut current_polyline));
-            }
-        } else if surviving.len() == 1 {
-            let (start_pt, end_pt) = surviving[0];
-            if let Some(&last) = current_polyline.last() {
-                if (start_pt.0 - last.0).hypot(start_pt.1 - last.1) < 1e-5 {
-                    current_polyline.push(end_pt);
-                } else {
+        match surviving.as_slice() {
+            [] => {
+                if !current_polyline.is_empty() {
                     sub_strokes.push(std::mem::take(&mut current_polyline));
+                }
+            }
+            &[(start_pt, end_pt)] => {
+                if let Some(&last) = current_polyline.last() {
+                    if (start_pt.0 - last.0).hypot(start_pt.1 - last.1) < 1e-5 {
+                        current_polyline.push(end_pt);
+                    } else {
+                        sub_strokes.push(std::mem::take(&mut current_polyline));
+                        current_polyline.push(start_pt);
+                        current_polyline.push(end_pt);
+                    }
+                } else {
                     current_polyline.push(start_pt);
                     current_polyline.push(end_pt);
                 }
-            } else {
-                current_polyline.push(start_pt);
-                current_polyline.push(end_pt);
             }
-        } else {
-            let (part1_start, part1_end) = surviving[0];
-            let (part2_start, part2_end) = surviving[1];
-
-            if let Some(&last) = current_polyline.last() {
-                if (part1_start.0 - last.0).hypot(part1_start.1 - last.1) < 1e-5 {
-                    current_polyline.push(part1_end);
+            &[(part1_start, part1_end), (part2_start, part2_end), ..] => {
+                if let Some(&last) = current_polyline.last() {
+                    if (part1_start.0 - last.0).hypot(part1_start.1 - last.1) < 1e-5 {
+                        current_polyline.push(part1_end);
+                    } else {
+                        sub_strokes.push(std::mem::take(&mut current_polyline));
+                        current_polyline.push(part1_start);
+                        current_polyline.push(part1_end);
+                    }
                 } else {
-                    sub_strokes.push(std::mem::take(&mut current_polyline));
                     current_polyline.push(part1_start);
                     current_polyline.push(part1_end);
                 }
-            } else {
-                current_polyline.push(part1_start);
-                current_polyline.push(part1_end);
+                sub_strokes.push(std::mem::take(&mut current_polyline));
+                current_polyline.push(part2_start);
+                current_polyline.push(part2_end);
             }
-            sub_strokes.push(std::mem::take(&mut current_polyline));
-            current_polyline.push(part2_start);
-            current_polyline.push(part2_end);
         }
     }
 
@@ -1217,6 +1326,90 @@ fn clip_stroke_at_point(
 
 const MAX_ERASE_STEPS: usize = 2_048;
 
+#[derive(Debug, Clone, Copy)]
+struct EraserSweep {
+    from_pt: (f32, f32),
+    dx: f32,
+    dy: f32,
+    steps: usize,
+    radius_x: f32,
+    radius_y: f32,
+}
+
+impl EraserSweep {
+    fn new(from_pt: (f32, f32), to_pt: (f32, f32), radius_x: f32, radius_y: f32) -> Option<Self> {
+        if !radius_x.is_finite()
+            || !radius_y.is_finite()
+            || radius_x <= 0.0
+            || radius_y <= 0.0
+            || !from_pt.0.is_finite()
+            || !from_pt.1.is_finite()
+            || !to_pt.0.is_finite()
+            || !to_pt.1.is_finite()
+        {
+            return None;
+        }
+
+        let dx = to_pt.0 - from_pt.0;
+        let dy = to_pt.1 - from_pt.1;
+        let total_dist = dx.hypot(dy);
+        if !total_dist.is_finite() {
+            return None;
+        }
+        let min_r = radius_x.min(radius_y);
+        let step_dist = (0.5 * min_r).max(1e-5);
+        #[allow(
+            clippy::cast_precision_loss,
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss
+        )]
+        let steps = ((total_dist / step_dist).ceil() as usize).clamp(1, MAX_ERASE_STEPS);
+        Some(Self {
+            from_pt,
+            dx,
+            dy,
+            steps,
+            radius_x,
+            radius_y,
+        })
+    }
+
+    fn point_at(self, step: usize) -> (f32, f32) {
+        #[allow(clippy::cast_precision_loss)]
+        let t = step as f32 / self.steps as f32;
+        (self.from_pt.0 + t * self.dx, self.from_pt.1 + t * self.dy)
+    }
+}
+
+/// Returns `true` if [`erase_ink_strokes_along_segment`] with the same parameters would modify,
+/// split, or delete at least one ink stroke on `page`, without mutating or cloning `strokes`.
+#[must_use]
+pub fn would_erase_ink_stroke(
+    strokes: &[InkStroke],
+    page: PageIndex,
+    from_pt: (f32, f32),
+    to_pt: (f32, f32),
+    radius_x: f32,
+    radius_y: f32,
+) -> bool {
+    if strokes.is_empty() {
+        return false;
+    }
+    let Some(sweep) = EraserSweep::new(from_pt, to_pt, radius_x, radius_y) else {
+        return false;
+    };
+
+    strokes
+        .iter()
+        .filter(|stroke| stroke.page == page)
+        .any(|stroke| {
+            (0..=sweep.steps).any(|s| {
+                let (ex, ey) = sweep.point_at(s);
+                stroke_intersects_eraser_at_point(stroke, ex, ey, sweep.radius_x, sweep.radius_y)
+            })
+        })
+}
+
 /// Erases ink strokes along the line segment from `from_pt` to `to_pt` using an elliptical eraser footprint.
 ///
 /// Returns `true` if any stroke was modified, split, or deleted.
@@ -1228,41 +1421,17 @@ pub fn erase_ink_strokes_along_segment(
     radius_x: f32,
     radius_y: f32,
 ) -> bool {
-    if !radius_x.is_finite()
-        || !radius_y.is_finite()
-        || radius_x <= 0.0
-        || radius_y <= 0.0
-        || !from_pt.0.is_finite()
-        || !from_pt.1.is_finite()
-        || !to_pt.0.is_finite()
-        || !to_pt.1.is_finite()
-        || strokes.is_empty()
-    {
+    if strokes.is_empty() {
         return false;
     }
-
-    let dx = to_pt.0 - from_pt.0;
-    let dy = to_pt.1 - from_pt.1;
-    let total_dist = dx.hypot(dy);
-    if !total_dist.is_finite() {
+    let Some(sweep) = EraserSweep::new(from_pt, to_pt, radius_x, radius_y) else {
         return false;
-    }
-    let min_r = radius_x.min(radius_y);
-    let step_dist = (0.5 * min_r).max(1e-5);
-    #[allow(
-        clippy::cast_precision_loss,
-        clippy::cast_possible_truncation,
-        clippy::cast_sign_loss
-    )]
-    let steps = ((total_dist / step_dist).ceil() as usize).clamp(1, MAX_ERASE_STEPS);
+    };
 
     let mut any_modified = false;
 
-    for s in 0..=steps {
-        #[allow(clippy::cast_precision_loss)]
-        let t = s as f32 / steps as f32;
-        let ex = from_pt.0 + t * dx;
-        let ey = from_pt.1 + t * dy;
+    for s in 0..=sweep.steps {
+        let (ex, ey) = sweep.point_at(s);
 
         let mut next_strokes = Vec::with_capacity(strokes.len());
         for stroke in strokes.drain(..) {
@@ -1276,11 +1445,8 @@ pub fn erase_ink_strokes_along_segment(
                 continue;
             }
 
-            if stroke.points.len() == 1 {
-                let p = stroke.points[0];
-                let nx = (p.0 - ex) / radius_x;
-                let ny = (p.1 - ey) / radius_y;
-                if nx * nx + ny * ny <= 1.0 {
+            if let [p] = stroke.points.as_slice() {
+                if point_in_ellipse(*p, ex, ey, sweep.radius_x, sweep.radius_y) {
                     any_modified = true;
                 } else {
                     next_strokes.push(stroke);
@@ -1288,7 +1454,8 @@ pub fn erase_ink_strokes_along_segment(
                 continue;
             }
 
-            let (cut_pieces, modified) = clip_stroke_at_point(&stroke, ex, ey, radius_x, radius_y);
+            let (cut_pieces, modified) =
+                clip_stroke_at_point(&stroke, ex, ey, sweep.radius_x, sweep.radius_y);
             if modified {
                 any_modified = true;
             }
@@ -2034,5 +2201,211 @@ mod tests {
         let decoded: FormFieldRecord =
             serde_json::from_value(legacy_json).expect("deserializes legacy JSON without options");
         assert_eq!(decoded.options, [] as [String; 0]);
+    }
+
+    #[test]
+    fn document_id_and_request_id_use_non_zero_niche_optimization() {
+        assert_eq!(
+            std::mem::size_of::<Option<DocumentId>>(),
+            std::mem::size_of::<u64>()
+        );
+        assert_eq!(
+            std::mem::size_of::<Option<RequestId>>(),
+            std::mem::size_of::<u64>()
+        );
+
+        assert!(DocumentId::new(0).is_none());
+        let doc = DocumentId::new(42).expect("non-zero doc id");
+        assert_eq!(doc.get(), 42);
+        assert_eq!(
+            DocumentId::from_non_zero(NonZeroU64::new(9).unwrap()).get(),
+            9
+        );
+
+        let serialized = serde_json::to_string(&doc).expect("serializes DocumentId");
+        assert_eq!(serialized, "42");
+        assert_eq!(
+            serde_json::from_str::<DocumentId>(&serialized).expect("deserializes DocumentId"),
+            doc
+        );
+        assert!(serde_json::from_str::<DocumentId>("0").is_err());
+
+        assert!(RequestId::new(0).is_none());
+        let req = RequestId::new(99).expect("non-zero request id");
+        assert_eq!(req.get(), 99);
+        assert_eq!(
+            RequestId::from_non_zero(NonZeroU64::new(7).unwrap()).get(),
+            7
+        );
+    }
+
+    #[test]
+    fn render_dimensions_getters_and_one_constant() {
+        assert!(RenderDimensions::new(0, 10).is_none());
+        assert!(RenderDimensions::new(10, 0).is_none());
+        let dims = RenderDimensions::new(640, 480).expect("non-zero dims");
+        assert_eq!(dims.width(), 640);
+        assert_eq!(dims.height(), 480);
+        assert_eq!(RenderDimensions::ONE.width(), 1);
+        assert_eq!(RenderDimensions::ONE.height(), 1);
+    }
+
+    #[test]
+    fn signature_payload_image_arc_bytes_preserves_json_schema() {
+        let payload = SignaturePayload::Image {
+            width: 1,
+            height: 1,
+            rgba: Arc::from([10u8, 20, 30, 255]),
+        };
+        let json = serde_json::to_string(&payload).expect("serializes image payload");
+        assert!(json.contains(r#""rgba":[10,20,30,255]"#));
+        let roundtrip: SignaturePayload =
+            serde_json::from_str(&json).expect("deserializes image payload");
+        assert_eq!(roundtrip, payload);
+    }
+
+    #[test]
+    fn would_erase_ink_stroke_matches_erase_behavior_without_mutating() {
+        let page0 = PageIndex::zero();
+        let page1 = PageIndex::from_raw(1);
+        let single_pt = InkStroke {
+            page: page0,
+            points: vec![(0.5, 0.5)],
+            color: InkColor::Black,
+            width_pts: 2.0,
+        };
+        let segment = InkStroke {
+            page: page0,
+            points: vec![(0.2, 0.1), (0.2, 0.9)],
+            color: InkColor::Blue,
+            width_pts: 2.0,
+        };
+        let other_page = InkStroke {
+            page: page1,
+            points: vec![(0.5, 0.0), (0.5, 1.0)],
+            color: InkColor::Red,
+            width_pts: 2.0,
+        };
+        let empty_pts = InkStroke {
+            page: page0,
+            points: Vec::new(),
+            color: InkColor::Black,
+            width_pts: 2.0,
+        };
+        let tiny_segment = InkStroke {
+            page: page0,
+            points: vec![(0.9, 0.9), (0.900_01, 0.9)],
+            color: InkColor::Black,
+            width_pts: 2.0,
+        };
+
+        struct EraseCase {
+            strokes: Vec<InkStroke>,
+            page: PageIndex,
+            from_pt: (f32, f32),
+            to_pt: (f32, f32),
+            rx: f32,
+            ry: f32,
+        }
+
+        let cases = [
+            EraseCase {
+                strokes: vec![],
+                page: page0,
+                from_pt: (0.5, 0.5),
+                to_pt: (0.5, 0.5),
+                rx: 0.1,
+                ry: 0.1,
+            },
+            EraseCase {
+                strokes: vec![single_pt.clone()],
+                page: page0,
+                from_pt: (0.52, 0.5),
+                to_pt: (0.52, 0.5),
+                rx: 0.05,
+                ry: 0.05,
+            },
+            EraseCase {
+                strokes: vec![single_pt],
+                page: page0,
+                from_pt: (0.8, 0.8),
+                to_pt: (0.9, 0.9),
+                rx: 0.05,
+                ry: 0.05,
+            },
+            EraseCase {
+                strokes: vec![segment.clone()],
+                page: page0,
+                from_pt: (0.1, 0.5),
+                to_pt: (0.3, 0.5),
+                rx: 0.04,
+                ry: 0.04,
+            },
+            EraseCase {
+                strokes: vec![segment],
+                page: page0,
+                from_pt: (0.7, 0.5),
+                to_pt: (0.9, 0.5),
+                rx: 0.05,
+                ry: 0.05,
+            },
+            EraseCase {
+                strokes: vec![other_page],
+                page: page0,
+                from_pt: (0.5, 0.5),
+                to_pt: (0.5, 0.5),
+                rx: 0.2,
+                ry: 0.2,
+            },
+            EraseCase {
+                strokes: vec![empty_pts],
+                page: page0,
+                from_pt: (0.0, 0.0),
+                to_pt: (0.0, 0.0),
+                rx: 0.05,
+                ry: 0.05,
+            },
+            EraseCase {
+                strokes: vec![tiny_segment],
+                page: page0,
+                from_pt: (0.0, 0.0),
+                to_pt: (0.0, 0.0),
+                rx: 0.05,
+                ry: 0.05,
+            },
+            EraseCase {
+                strokes: vec![InkStroke {
+                    page: page0,
+                    points: vec![(0.5, 0.5)],
+                    color: InkColor::Black,
+                    width_pts: 2.0,
+                }],
+                page: page0,
+                from_pt: (f32::NAN, 0.5),
+                to_pt: (0.5, 0.5),
+                rx: 0.1,
+                ry: 0.1,
+            },
+        ];
+
+        for mut case in cases {
+            let predicted = would_erase_ink_stroke(
+                &case.strokes,
+                case.page,
+                case.from_pt,
+                case.to_pt,
+                case.rx,
+                case.ry,
+            );
+            let actual = erase_ink_strokes_along_segment(
+                &mut case.strokes,
+                case.page,
+                case.from_pt,
+                case.to_pt,
+                case.rx,
+                case.ry,
+            );
+            assert_eq!(predicted, actual);
+        }
     }
 }

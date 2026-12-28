@@ -211,16 +211,16 @@ fn tool_log_ring_buffer_caps_at_500_entries() {
 fn tool_event_progress_updates_modal_and_background_completion_preserves_tab() {
     crate::presentation::test_support::run_on_ui_thread(|| {
         let window = AppWindow::new().expect("headless AppWindow constructs");
-        let scheduler = Rc::new(RenderScheduler::spawn(
-            MockBackend,
-            barepdf_core::MemoryBudget::new(1024 * 1024),
-        ));
+        let scheduler = Rc::new(
+            RenderScheduler::spawn(MockBackend, barepdf_core::MemoryBudget::new(1024 * 1024))
+                .expect("scheduler spawns"),
+        );
         let state = Rc::new(RefCell::new(AppState::new(UserPreferences::default())));
 
         let key = {
             let mut app = state.borrow_mut();
             let worker = ToolWorker::spawn().expect("tool worker constructs");
-            let key = ToolJobKey::new(1, app.generation, app.tools.tool_source_token);
+            let key = ToolJobKey::new(1, app.generation.get(), app.tools.tool_source_token);
             let cancel = worker
                 .submit(crate::infrastructure::ToolRequest::new(
                     key,
@@ -228,7 +228,7 @@ fn tool_event_progress_updates_modal_and_background_completion_preserves_tab() {
                 ))
                 .expect("test op submits");
             app.tool_controller.install_worker_for_test(
-                worker,
+                Box::new(worker),
                 ActiveToolJob {
                     key,
                     cancellation: cancel,

@@ -18,18 +18,19 @@ pub(crate) use sessions::{
 };
 
 use super::ui::{normalize_viewing_mode, THUMB_IMAGE_BUDGET};
-use crate::application::{Application, DocumentController, ToolController, UpdateController};
-use crate::infrastructure::platform::{InstalledPrinter, PlatformFileWatcher};
-use crate::infrastructure::OutlineNode;
-use barepdf_core::{
-    ContinuousLayout, DocumentId, PageIndex, RequestId, Rotation, SecretPassword, TextSelection,
-    UserPreferences, ViewingMode, WindowMode, ZoomFactor, ZoomMode,
+use crate::application::{
+    Application, TabDocumentLayout, ToolController, UpdateController, ViewState,
 };
-use barepdf_render::RenderKind;
-use slint::Timer;
+use crate::infrastructure::platform::{InstalledPrinter, PlatformFileWatcher};
+use crate::infrastructure::{LazyToolWorker, OutlineNode};
+use barepdf_core::{
+    ContinuousLayout, DocumentId, PageIndex, PdfError, RequestId, Rotation, SecretPassword,
+    TextSelection, UserPreferences, ViewingMode, WindowMode, ZoomFactor, ZoomMode,
+};
+use barepdf_render::{RenderGeneration, RenderKind};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
-use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -137,30 +138,39 @@ pub(crate) struct LayoutKey {
     pub(crate) dimensions_revision: u64,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ThumbnailRequestMeta {
+    pub(crate) generation: RenderGeneration,
+    pub(crate) document_id: DocumentId,
+    pub(crate) page_index: PageIndex,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct CacheTrimKey {
+    pub(crate) document_id: DocumentId,
+    pub(crate) keep_start: u32,
+    pub(crate) keep_end: u32,
+    pub(crate) evict_inactive_documents: bool,
+}
+
 #[derive(Clone)]
 pub(crate) struct FlatOutlineEntry {
     pub(crate) path: Vec<usize>,
-    pub(crate) page_index: Option<u32>,
+    pub(crate) page_index: Option<PageIndex>,
     pub(crate) has_children: bool,
 }
 
 pub(crate) struct AppState {
     pub(crate) application: Application,
-    pub(crate) current_page: u32,
-    pub(crate) previous_page: Option<u32>,
+    fallback_view: ViewState,
+    fallback_layout: TabDocumentLayout,
+    pub(crate) previous_page: Option<PageIndex>,
     pub(crate) viewing_mode: ViewingMode,
-    pub(crate) zoom_mode: ZoomMode,
-    pub(crate) zoom_factor: ZoomFactor,
-    pub(crate) rotation: Rotation,
-    pub(crate) first_page_dimensions: (f32, f32),
-    pub(crate) page_dimensions: Arc<Vec<(f32, f32)>>,
-    pub(crate) dimensions_revision: u64,
-    pub(crate) next_dimensions_start: u32,
     pub(crate) in_flight: InFlightFlags,
     pub(crate) layout: ContinuousLayout,
     pub(crate) layout_key: Option<LayoutKey>,
-    pub(crate) visible_page_indices: Vec<u32>,
-    pub(crate) generation: u64,
+    pub(crate) visible_page_indices: Vec<PageIndex>,
+    pub(crate) generation: RenderGeneration,
     pub(crate) status: DocumentStatus,
     pub(crate) open_started_at: Option<Instant>,
     pub(crate) window_mode: WindowMode,
@@ -179,17 +189,16 @@ pub(crate) struct AppState {
     pub(crate) layout_viewport_height: u32,
     pub(crate) scale_factor: f32,
     pub(crate) resize_changed_at: Option<Instant>,
-    pub(crate) outline: Arc<Vec<OutlineNode>>,
     pub(crate) expanded_outline: HashSet<Vec<usize>>,
     pub(crate) flat_outline: Vec<FlatOutlineEntry>,
     pub(crate) page_images: UiImageCache,
     pub(crate) thumbnail_images: UiImageCache,
-    pub(crate) failed_pages: HashSet<(DocumentId, u32)>,
-    pub(crate) failed_thumbnails: HashSet<(DocumentId, u32)>,
-    pub(crate) thumbnail_attempts: HashMap<(DocumentId, u32), ThumbnailAttempt>,
-    pub(crate) thumbnail_request_pages: HashMap<RequestId, (u64, DocumentId, u32)>,
-    pub(crate) budget_evicted_pages: HashSet<(DocumentId, u32)>,
-    pub(crate) last_trimmed_cache: Option<(DocumentId, u32, u32, bool)>,
+    pub(crate) failed_pages: HashSet<(DocumentId, PageIndex)>,
+    pub(crate) failed_thumbnails: HashSet<(DocumentId, PageIndex)>,
+    pub(crate) thumbnail_attempts: HashMap<(DocumentId, PageIndex), ThumbnailAttempt>,
+    pub(crate) thumbnail_request_pages: HashMap<RequestId, ThumbnailRequestMeta>,
+    pub(crate) budget_evicted_pages: HashSet<(DocumentId, PageIndex)>,
+    pub(crate) last_trimmed_cache: Option<CacheTrimKey>,
     pub(crate) update: UpdateController,
     pub(crate) search: SearchSession,
     pub(crate) print: PrintSession,
@@ -207,8 +216,8 @@ pub(crate) struct AppState {
     pub(crate) file_watcher: Option<PlatformFileWatcher>,
     file_change_sender: std::sync::mpsc::SyncSender<PathBuf>,
     file_change_receiver: std::sync::mpsc::Receiver<PathBuf>,
-    pump_timer: Option<Rc<Timer>>,
     pump_active_until: Option<Instant>,
+    pump_wake_requested: Arc<AtomicBool>,
 }
 
 impl AppState {
@@ -218,25 +227,24 @@ impl AppState {
             ZoomMode::Custom(factor) => factor,
             _ => ZoomFactor::default(),
         };
+        let fallback_view = ViewState {
+            zoom_mode: preferences.zoom_mode,
+            zoom_factor: initial_zoom,
+            ..ViewState::default()
+        };
         let (background_io_sender, background_io_receiver) = std::sync::mpsc::sync_channel(64);
         let (file_change_sender, file_change_receiver) = std::sync::mpsc::sync_channel(16);
         Self {
             application: Application::default(),
-            current_page: 0,
+            fallback_view,
+            fallback_layout: TabDocumentLayout::default(),
             previous_page: None,
             viewing_mode: preferences.viewing_mode,
-            zoom_mode: preferences.zoom_mode,
-            zoom_factor: initial_zoom,
-            rotation: Rotation::Degrees0,
-            first_page_dimensions: (612.0, 792.0),
-            page_dimensions: Arc::new(Vec::new()),
-            dimensions_revision: 0,
-            next_dimensions_start: 1,
             in_flight: InFlightFlags::default(),
             layout: ContinuousLayout::default(),
             layout_key: None,
             visible_page_indices: Vec::new(),
-            generation: 1,
+            generation: RenderGeneration::INITIAL,
             status: DocumentStatus::default(),
             open_started_at: None,
             window_mode: WindowMode::Normal,
@@ -255,7 +263,6 @@ impl AppState {
             layout_viewport_height: 800,
             scale_factor: 1.0,
             resize_changed_at: None,
-            outline: Arc::new(Vec::new()),
             expanded_outline: HashSet::new(),
             flat_outline: Vec::new(),
             page_images: UiImageCache::new(adaptive_cache_budget(initial_zoom)),
@@ -270,7 +277,7 @@ impl AppState {
             search: SearchSession::default(),
             print: PrintSession::default(),
             tools: ToolsSession::default(),
-            tool_controller: ToolController::default(),
+            tool_controller: ToolController::new(Box::new(LazyToolWorker::new())),
             drawing: DrawingSession::default(),
             pending_close_tab_id: None,
             pending_document_passwords: HashMap::new(),
@@ -283,9 +290,123 @@ impl AppState {
             file_watcher: None,
             file_change_sender,
             file_change_receiver,
-            pump_timer: None,
             pump_active_until: None,
+            pump_wake_requested: Arc::new(AtomicBool::new(false)),
         }
+    }
+
+    fn active_view(&self) -> &ViewState {
+        self.application
+            .tabs
+            .active()
+            .map_or(&self.fallback_view, |tab| &tab.view)
+    }
+
+    fn active_view_mut(&mut self) -> &mut ViewState {
+        self.application
+            .tabs
+            .active_mut()
+            .map_or(&mut self.fallback_view, |tab| &mut tab.view)
+    }
+
+    fn active_layout(&self) -> &TabDocumentLayout {
+        self.application
+            .tabs
+            .active()
+            .map_or(&self.fallback_layout, |tab| &tab.layout)
+    }
+
+    fn active_layout_mut(&mut self) -> &mut TabDocumentLayout {
+        self.application
+            .tabs
+            .active_mut()
+            .map_or(&mut self.fallback_layout, |tab| &mut tab.layout)
+    }
+
+    #[must_use]
+    pub(crate) fn current_page(&self) -> PageIndex {
+        self.active_view().current_page
+    }
+
+    pub(crate) fn set_current_page(&mut self, page: PageIndex) {
+        self.active_view_mut().current_page = page;
+    }
+
+    #[must_use]
+    pub(crate) fn zoom_mode(&self) -> ZoomMode {
+        self.active_view().zoom_mode
+    }
+
+    pub(crate) fn set_zoom_mode(&mut self, mode: ZoomMode) {
+        self.active_view_mut().zoom_mode = mode;
+    }
+
+    #[must_use]
+    pub(crate) fn zoom_factor(&self) -> ZoomFactor {
+        self.active_view().zoom_factor
+    }
+
+    pub(crate) fn set_zoom_factor(&mut self, factor: ZoomFactor) {
+        self.active_view_mut().zoom_factor = factor;
+    }
+
+    #[must_use]
+    pub(crate) fn rotation(&self) -> Rotation {
+        self.active_view().rotation
+    }
+
+    pub(crate) fn set_rotation(&mut self, rotation: Rotation) {
+        self.active_view_mut().rotation = rotation;
+    }
+
+    #[must_use]
+    pub(crate) fn first_page_dimensions(&self) -> (f32, f32) {
+        self.active_layout().first_page_dimensions
+    }
+
+    pub(crate) fn set_first_page_dimensions(&mut self, dimensions: (f32, f32)) {
+        self.active_layout_mut().first_page_dimensions = dimensions;
+    }
+
+    #[must_use]
+    pub(crate) fn page_dimensions(&self) -> &Arc<Vec<(f32, f32)>> {
+        &self.active_layout().page_dimensions
+    }
+
+    pub(crate) fn page_dimensions_mut(&mut self) -> &mut Arc<Vec<(f32, f32)>> {
+        &mut self.active_layout_mut().page_dimensions
+    }
+
+    pub(crate) fn set_page_dimensions(&mut self, dimensions: Arc<Vec<(f32, f32)>>) {
+        self.active_layout_mut().page_dimensions = dimensions;
+    }
+
+    #[must_use]
+    pub(crate) fn dimensions_revision(&self) -> u64 {
+        self.active_layout().dimensions_revision
+    }
+
+    pub(crate) fn bump_dimensions_revision(&mut self) {
+        let layout = self.active_layout_mut();
+        layout.dimensions_revision = layout.dimensions_revision.saturating_add(1);
+    }
+
+    #[must_use]
+    pub(crate) fn next_dimensions_start(&self) -> u32 {
+        self.active_layout().next_dimensions_start
+    }
+
+    pub(crate) fn set_next_dimensions_start(&mut self, start: u32) {
+        self.active_layout_mut().next_dimensions_start = start;
+    }
+
+    #[must_use]
+    pub(crate) fn outline(&self) -> &Arc<Vec<OutlineNode>> {
+        &self.active_layout().outline
+    }
+
+    pub(crate) fn set_outline(&mut self, outline: Arc<Vec<OutlineNode>>) {
+        self.active_layout_mut().outline = outline;
     }
 
     pub(crate) fn activate_drawing_tool(&mut self, tool: DrawingTool) {
@@ -350,6 +471,27 @@ impl AppState {
             tracing::warn!("background I/O queue full or closed; task dropped");
             false
         }
+    }
+
+    pub(crate) fn request_background_io_shutdown(&mut self) {
+        if let Some(pool) = self.background_io_pool.as_mut() {
+            pool.request_shutdown();
+        }
+    }
+
+    pub(crate) fn shutdown_background_io_until(&mut self, deadline: Instant) -> bool {
+        let Some(mut pool) = self.background_io_pool.take() else {
+            return true;
+        };
+        pool.shutdown_until(deadline)
+    }
+
+    #[cfg(test)]
+    #[must_use]
+    pub(crate) fn background_io_panicked(&self) -> bool {
+        self.background_io_pool
+            .as_ref()
+            .is_some_and(BackgroundIoPool::has_panicked_worker)
     }
 
     pub(crate) fn try_recv_background_io(&self) -> Option<BackgroundUiEvent> {
@@ -422,19 +564,12 @@ impl AppState {
 
     #[must_use]
     pub(crate) fn has_ready_document(&self, document_id: DocumentId) -> bool {
-        self.application
-            .tabs
-            .tabs()
-            .iter()
-            .any(|tab| match &tab.document {
-                Some(crate::application::DocumentState::Ready(doc)) => doc.id() == document_id,
-                Some(
-                    crate::application::DocumentState::Opening { active, .. }
-                    | crate::application::DocumentState::PasswordRequired { active, .. }
-                    | crate::application::DocumentState::Failed { active, .. },
-                ) => active.as_ref().is_some_and(|doc| doc.id() == document_id),
-                None => false,
-            })
+        self.application.tabs.tabs().iter().any(|tab| {
+            tab.document
+                .active
+                .as_ref()
+                .is_some_and(|doc| doc.id() == document_id)
+        })
     }
 
     pub(crate) fn page_count(&self) -> u32 {
@@ -443,15 +578,15 @@ impl AppState {
             .map_or(0, |document| document.page_count().get())
     }
 
-    pub(crate) fn attach_pump_timer(&mut self, timer: Rc<Timer>) {
-        self.pump_timer = Some(timer);
-    }
-
     pub(crate) fn wake_pump(&mut self) {
         self.pump_active_until = Some(Instant::now() + Duration::from_millis(500));
-        if let Some(timer) = self.pump_timer.as_ref() {
-            timer.set_interval(super::event_pump::ACTIVE_INTERVAL);
-        }
+        self.pump_wake_requested.store(true, Ordering::Release);
+        super::event_pump::wake_tick_timer();
+    }
+
+    #[must_use]
+    pub(crate) fn take_pump_wake_requested(&self) -> bool {
+        self.pump_wake_requested.swap(false, Ordering::AcqRel)
     }
 
     pub(crate) fn update_cache_budget_for_zoom(&mut self, zoom: ZoomFactor) {
@@ -474,13 +609,16 @@ impl AppState {
             let start = start.min(max_page);
             let end = end.min(max_page);
             (start..=end).any(|page| {
+                let Some(page_index) = PageIndex::checked_new(page) else {
+                    return false;
+                };
                 !self
                     .thumbnail_images
                     .contains_key(document_id, page, RenderKind::Thumbnail)
-                    && !self.failed_thumbnails.contains(&(document_id, page))
+                    && !self.failed_thumbnails.contains(&(document_id, page_index))
                     && self
                         .thumbnail_attempts
-                        .get(&(document_id, page))
+                        .get(&(document_id, page_index))
                         .is_some_and(|attempt| attempt.attempts < MAX_THUMBNAIL_RETRY_ATTEMPTS)
             })
         };
@@ -499,16 +637,16 @@ impl AppState {
             || self.in_flight.dimensions_request()
             || self.resize_changed_at.is_some()
             || self.active_document().is_some_and(|document| {
-                self.visible_page_indices.iter().any(|page| {
+                self.visible_page_indices.iter().any(|&page| {
                     !self
                         .page_images
-                        .contains_key(document, *page, RenderKind::Page)
-                        && !self.failed_pages.contains(&(document, *page))
-                        && !self.budget_evicted_pages.contains(&(document, *page))
+                        .contains_key(document, page.get(), RenderKind::Page)
+                        && !self.failed_pages.contains(&(document, page))
+                        && !self.budget_evicted_pages.contains(&(document, page))
                 })
             })
             || self.has_pending_thumbnail_work()
-            || DocumentController::pending_path(&self.application).is_some()
+            || self.application.pending_path().is_some()
             || self
                 .last_user_scroll_at
                 .is_some_and(|started| now.duration_since(started) < super::ui::SCROLL_IDLE_DELAY)
@@ -543,33 +681,12 @@ impl AppState {
         self.window_mode
     }
 
-    pub(crate) fn snapshot_active_tab_layout(&mut self) {
-        let layout = crate::application::TabDocumentLayout {
-            page_dimensions: Arc::clone(&self.page_dimensions),
-            first_page_dimensions: self.first_page_dimensions,
-            dimensions_revision: self.dimensions_revision,
-            next_dimensions_start: self.next_dimensions_start,
-            outline: Arc::clone(&self.outline),
-        };
-        if let Some(tab) = self.application.tabs.active_mut() {
-            tab.layout = layout;
-        }
-    }
-
     pub(crate) fn restore_active_tab_layout(&mut self) {
-        let Some(tab) = self.application.tabs.active() else {
-            return;
-        };
-        self.page_dimensions = Arc::clone(&tab.layout.page_dimensions);
-        self.first_page_dimensions = tab.layout.first_page_dimensions;
-        self.dimensions_revision = tab.layout.dimensions_revision;
-        self.next_dimensions_start = tab.layout.next_dimensions_start;
-        self.outline = Arc::clone(&tab.layout.outline);
-        self.in_flight
-            .set_outline_requested(!self.outline.is_empty());
+        let outline_len = self.outline().len();
+        self.in_flight.set_outline_requested(outline_len > 0);
         self.expanded_outline.clear();
-        for index in 0..self.outline.len() {
-            if !self.outline[index].children.is_empty() {
+        for index in 0..outline_len {
+            if !self.outline()[index].children.is_empty() {
                 self.expanded_outline.insert(vec![index]);
             }
         }
@@ -582,28 +699,16 @@ impl AppState {
         sidebar_visible: bool,
         sidebar_tab: barepdf_core::SidebarTab,
     ) {
-        let view = crate::application::ViewState {
-            current_page: PageIndex::clamped_from_raw(self.current_page),
-            zoom_mode: self.zoom_mode,
-            zoom_factor: self.zoom_factor,
-            rotation: self.rotation,
-            scroll_y,
-            sidebar_visible,
-            sidebar_tab,
-        };
-        self.snapshot_active_tab_layout();
         if let Some(tab) = self.application.tabs.active_mut() {
-            tab.view = view;
+            tab.view.scroll_y = scroll_y;
+            tab.view.sidebar_visible = sidebar_visible;
+            tab.view.sidebar_tab = sidebar_tab;
         }
     }
 
     pub(crate) fn apply_active_tab_view(&mut self) -> Option<crate::application::ViewState> {
         let view = self.application.tabs.active()?.view.clone();
-        self.current_page = view.current_page.get();
-        self.zoom_mode = view.zoom_mode;
-        self.zoom_factor = view.zoom_factor;
-        self.update_cache_budget_for_zoom(self.zoom_factor);
-        self.rotation = view.rotation;
+        self.update_cache_budget_for_zoom(view.zoom_factor);
         self.last_scroll_y = view.scroll_y;
         self.restore_active_tab_layout();
         Some(view)
@@ -619,12 +724,23 @@ impl Drop for AppState {
 
 const BACKGROUND_IO_WORKERS: usize = 2;
 const BACKGROUND_IO_QUEUE_CAPACITY: usize = 64;
+const BACKGROUND_IO_DROP_BUDGET: Duration = Duration::from_millis(500);
 
 type BackgroundIoJob = Box<dyn FnOnce() -> BackgroundUiEvent + Send + 'static>;
 
+struct WorkerDoneGuard(crossbeam_channel::Sender<()>);
+
+impl Drop for WorkerDoneGuard {
+    fn drop(&mut self) {
+        let _ = self.0.try_send(());
+    }
+}
+
 struct BackgroundIoPool {
     sender: Option<crossbeam_channel::Sender<BackgroundIoJob>>,
+    done_receiver: crossbeam_channel::Receiver<()>,
     handles: Vec<std::thread::JoinHandle<()>>,
+    worker_panicked: Arc<AtomicBool>,
 }
 
 impl BackgroundIoPool {
@@ -634,14 +750,19 @@ impl BackgroundIoPool {
     ) -> Option<Self> {
         let (job_sender, job_receiver) =
             crossbeam_channel::bounded::<BackgroundIoJob>(BACKGROUND_IO_QUEUE_CAPACITY);
+        let (done_sender, done_receiver) = crossbeam_channel::bounded::<()>(BACKGROUND_IO_WORKERS);
+        let worker_panicked = Arc::new(AtomicBool::new(false));
         let mut handles = Vec::with_capacity(BACKGROUND_IO_WORKERS);
         for index in 0..BACKGROUND_IO_WORKERS {
             let rx = job_receiver.clone();
             let tx = event_sender.clone();
             let counter = in_flight.clone();
+            let panicked = worker_panicked.clone();
+            let done_tx = done_sender.clone();
             match std::thread::Builder::new()
                 .name(format!("barepdf-bg-io-{index}"))
                 .spawn(move || {
+                    let _done_guard = WorkerDoneGuard(done_tx);
                     while let Ok(task) = rx.recv() {
                         let _guard = BackgroundIoGuard(counter.clone());
                         match std::panic::catch_unwind(std::panic::AssertUnwindSafe(task)) {
@@ -654,7 +775,12 @@ impl BackgroundIoPool {
                                 }
                             }
                             Err(_) => {
-                                tracing::error!("background I/O worker task panicked");
+                                panicked.store(true, Ordering::Release);
+                                tracing::error!(
+                                    worker = index,
+                                    "background I/O worker task panicked; stopping worker"
+                                );
+                                break;
                             }
                         }
                     }
@@ -670,8 +796,14 @@ impl BackgroundIoPool {
         }
         Some(Self {
             sender: Some(job_sender),
+            done_receiver,
             handles,
+            worker_panicked,
         })
+    }
+
+    fn has_panicked_worker(&self) -> bool {
+        self.worker_panicked.load(Ordering::Acquire)
     }
 
     fn try_send(&self, job: BackgroundIoJob) -> bool {
@@ -679,14 +811,45 @@ impl BackgroundIoPool {
             .as_ref()
             .is_some_and(|sender| sender.try_send(job).is_ok())
     }
+
+    fn request_shutdown(&mut self) {
+        self.sender.take();
+    }
+
+    fn shutdown_until(&mut self, deadline: Instant) -> bool {
+        self.request_shutdown();
+        if self.handles.is_empty() {
+            return true;
+        }
+        let mut remaining = self.handles.len();
+        while remaining > 0 {
+            let timeout = deadline.saturating_duration_since(Instant::now());
+            match self.done_receiver.recv_timeout(timeout) {
+                Ok(()) => {
+                    remaining -= 1;
+                }
+                Err(crossbeam_channel::RecvTimeoutError::Disconnected) => break,
+                Err(crossbeam_channel::RecvTimeoutError::Timeout) => {
+                    tracing::warn!(
+                        remaining_workers = remaining,
+                        panicked = self.has_panicked_worker(),
+                        "background I/O pool did not drain before shutdown deadline"
+                    );
+                    self.handles.clear();
+                    return false;
+                }
+            }
+        }
+        for handle in self.handles.drain(..) {
+            let _ = handle.join();
+        }
+        true
+    }
 }
 
 impl Drop for BackgroundIoPool {
     fn drop(&mut self) {
-        self.sender.take();
-        for handle in self.handles.drain(..) {
-            let _ = handle.join();
-        }
+        let _ = self.shutdown_until(Instant::now() + BACKGROUND_IO_DROP_BUDGET);
     }
 }
 
@@ -696,7 +859,7 @@ pub(crate) enum BackgroundUiEvent {
     AnnotationsSaved {
         doc_id: DocumentId,
         output_path: PathBuf,
-        result: Result<(), String>,
+        result: Result<(), PdfError>,
     },
     SignatureImageDecoded {
         result: Result<(u32, u32, Vec<u8>), String>,

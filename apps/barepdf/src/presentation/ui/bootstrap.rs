@@ -33,6 +33,7 @@ use std::env;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 pub(crate) struct CallbackWiringContext<'a> {
     pub(crate) window: &'a AppWindow,
@@ -100,10 +101,10 @@ impl RuntimeHandles {
 
         let hardware_profile =
             SystemHardwareProfile::detect_with_platform_ram(detect_total_ram_mb());
-        let scheduler = Rc::new(pdf_engine.into_scheduler(&hardware_profile));
+        let scheduler = Rc::new(pdf_engine.into_scheduler(&hardware_profile)?);
         let dialogs = Arc::new(PlatformFileDialogs);
         let clipboard = Arc::new(PlatformClipboard::new());
-        let (update_worker, update_receiver) = start_update_worker();
+        let (update_worker, update_receiver) = start_update_worker()?;
         let window = AppWindow::new()?;
         window.window().set_size(LogicalSize::new(
             preferences.last_window_width.max(760) as f32,
@@ -183,12 +184,47 @@ fn restore_initial_documents(runtime: &RuntimeHandles) {
                 &runtime.window,
             );
         }
-    } else if should_open_welcome {
-        let _ = runtime.state.borrow_mut().spawn_background_io(|| {
+    } else if should_open_welcome
+        && !runtime.state.borrow_mut().spawn_background_io(|| {
             crate::presentation::state::BackgroundUiEvent::WelcomeDocumentReady(
                 ensure_welcome_document(),
             )
-        });
+        })
+    {
+        tracing::warn!("failed to schedule welcome document preparation in background I/O pool");
+    }
+}
+
+struct PresentationShell {
+    tick_timer: Rc<Timer>,
+}
+
+impl PresentationShell {
+    fn start(
+        window: &AppWindow,
+        state: &Rc<RefCell<AppState>>,
+        scheduler: &Rc<RenderScheduler>,
+        preferences_path: &Path,
+        channels: EventPumpChannels,
+    ) -> Self {
+        let tick_timer = Rc::new(Timer::default());
+        crate::presentation::event_pump::start(
+            &tick_timer,
+            window,
+            state,
+            scheduler,
+            preferences_path,
+            None,
+            channels,
+        );
+        Self { tick_timer }
+    }
+}
+
+impl Drop for PresentationShell {
+    fn drop(&mut self) {
+        self.tick_timer.stop();
+        crate::presentation::event_pump::register_tick_timer(None);
     }
 }
 
@@ -196,18 +232,39 @@ fn shutdown_runtime(
     print_controller: Option<Rc<RefCell<PrintController>>>,
     scheduler: &RenderScheduler,
     update_worker: &mut crate::infrastructure::UpdateWorker,
+    state: &Rc<RefCell<AppState>>,
 ) {
+    if let Some(controller) = print_controller.as_ref() {
+        controller.borrow_mut().request_shutdown();
+    }
+    scheduler.request_shutdown();
+    update_worker.request_shutdown();
+    {
+        let mut app = state.borrow_mut();
+        app.tool_controller.request_shutdown();
+        app.request_background_io_shutdown();
+    }
+
+    let deadline = Instant::now() + Duration::from_millis(500);
+    if let Err(error) = scheduler.shutdown_until(deadline) {
+        diagnostics::warn_redacted(DiagnosticEvent::RenderShutdown, &error);
+    }
+    if let Err(error) = update_worker.shutdown_until(deadline) {
+        diagnostics::warn_redacted(DiagnosticEvent::UpdaterShutdown, &error);
+    }
+    {
+        let mut app = state.borrow_mut();
+        if let Err(error) = app.tool_controller.shutdown_until(deadline) {
+            tracing::warn!(%error, "Tool worker shutdown was incomplete");
+        }
+        app.shutdown_background_io_until(deadline);
+    }
     if let Some(controller) = print_controller {
-        if let Err(error) = controller.borrow_mut().shutdown() {
+        if let Err(error) = controller.borrow_mut().shutdown_until(deadline) {
             diagnostics::warn_redacted(DiagnosticEvent::PrintShutdown, &error);
         }
     }
-    if let Err(error) = scheduler.shutdown() {
-        diagnostics::warn_redacted(DiagnosticEvent::RenderShutdown, &error);
-    }
-    if let Err(error) = update_worker.shutdown() {
-        diagnostics::warn_redacted(DiagnosticEvent::UpdaterShutdown, &error);
-    }
+    let _ = crate::infrastructure::flush_preferences(Duration::from_millis(250));
 }
 
 pub(crate) fn run() -> Result<(), AppError> {
@@ -268,25 +325,23 @@ pub(crate) fn run() -> Result<(), AppError> {
 
     restore_initial_documents(&runtime);
 
-    let timer = Rc::new(Timer::default());
-    runtime.state.borrow_mut().attach_pump_timer(timer.clone());
-    crate::presentation::event_pump::start(
-        &timer,
+    let shell = PresentationShell::start(
         &runtime.window,
         &runtime.state,
         &runtime.scheduler,
         &runtime.preferences_path,
-        None,
         EventPumpChannels {
             update_receiver: runtime.update_receiver,
             print_controller: runtime.print_controller.clone(),
         },
     );
     let run_result = runtime.window.run();
+    drop(shell);
     shutdown_runtime(
         runtime.print_controller,
         &runtime.scheduler,
         &mut runtime.update_worker,
+        &runtime.state,
     );
     run_result?;
 
@@ -295,6 +350,7 @@ pub(crate) fn run() -> Result<(), AppError> {
     app.preferences.open_tabs = sessions;
     app.preferences.active_tab_index = active_index;
     persist_preferences(&app.preferences, &runtime.preferences_path, None);
+    let _ = crate::infrastructure::flush_preferences(Duration::from_millis(250));
     app.clear_all_document_passwords();
     Ok(())
 }
@@ -325,8 +381,8 @@ fn initialize_window(window: &AppWindow, state: &AppState) {
     window.set_current_version(SharedString::from(CURRENT_VERSION));
     window.set_update_checks_enabled(state.preferences.update_checks_enabled == Some(true));
     window.set_system_reduce_effects(reduce_visual_effects());
-    window.set_zoom_mode(zoom_mode_index(state.zoom_mode));
-    window.set_zoom_str(SharedString::from(zoom_percentage(state.zoom_factor)));
+    window.set_zoom_mode(zoom_mode_index(state.zoom_mode()));
+    window.set_zoom_str(SharedString::from(zoom_percentage(state.zoom_factor())));
     window.set_paper_tint(i32::from(state.preferences.paper_tint));
     render_update_ui(window, state);
 }

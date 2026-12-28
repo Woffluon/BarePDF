@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::collections::HashSet;
 use std::fmt::Write as _;
 use std::path::PathBuf;
@@ -45,10 +46,19 @@ pub enum ThemeMode {
     Midnight,
 }
 
+/// Error returned when importing a custom theme from JSON fails.
+///
+/// Derives `Clone`, `PartialEq`, and `Eq` so import failures can be compared
+/// directly in UI state and tests. Because `serde_json::Error` does not
+/// implement `Clone` or `PartialEq`, [`Self::InvalidJson`] intentionally
+/// stores the formatted error message as a `String` instead of wrapping the
+/// underlying `serde_json::Error` via `#[source]`.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum CustomThemeImportError {
     #[error("theme JSON exceeds {MAX_CUSTOM_THEME_JSON_BYTES} byte limit")]
     PayloadTooLarge,
+    /// JSON syntax, structural limit, or schema validation failure stored as a
+    /// `String` to preserve `Clone + PartialEq + Eq` on [`CustomThemeImportError`].
     #[error("invalid theme JSON: {0}")]
     InvalidJson(String),
     #[error("unsupported theme JSON schema version: {0}")]
@@ -231,27 +241,51 @@ impl CustomThemeProfile {
             11 => blend_rgb(stroke, toolbar, 0.35),
             12 => match (self.is_dark, self.base_preset) {
                 (true, ThemeMode::Midnight) => (125, 211, 252),
-                (true, _) => (96, 205, 255),
+                (
+                    true,
+                    ThemeMode::System | ThemeMode::Light | ThemeMode::Dark | ThemeMode::Sepia,
+                ) => (96, 205, 255),
                 (false, ThemeMode::Sepia) => (29, 93, 140),
-                (false, _) => (11, 102, 195),
+                (
+                    false,
+                    ThemeMode::System | ThemeMode::Light | ThemeMode::Dark | ThemeMode::Midnight,
+                ) => (11, 102, 195),
             },
             13 => match (self.is_dark, self.base_preset) {
                 (true, ThemeMode::Midnight) => (74, 222, 128),
-                (true, _) => (84, 209, 130),
+                (
+                    true,
+                    ThemeMode::System | ThemeMode::Light | ThemeMode::Dark | ThemeMode::Sepia,
+                ) => (84, 209, 130),
                 (false, ThemeMode::Sepia) => (44, 107, 53),
-                (false, _) => (16, 124, 65),
+                (
+                    false,
+                    ThemeMode::System | ThemeMode::Light | ThemeMode::Dark | ThemeMode::Midnight,
+                ) => (16, 124, 65),
             },
             14 => match (self.is_dark, self.base_preset) {
                 (true, ThemeMode::Midnight) => (246, 176, 66),
-                (true, _) => (245, 185, 66),
+                (
+                    true,
+                    ThemeMode::System | ThemeMode::Light | ThemeMode::Dark | ThemeMode::Sepia,
+                ) => (245, 185, 66),
                 (false, ThemeMode::Sepia) => (143, 79, 0),
-                (false, _) => (154, 91, 0),
+                (
+                    false,
+                    ThemeMode::System | ThemeMode::Light | ThemeMode::Dark | ThemeMode::Midnight,
+                ) => (154, 91, 0),
             },
             15 => match (self.is_dark, self.base_preset) {
                 (true, ThemeMode::Midnight) => (251, 113, 133),
-                (true, _) => (255, 142, 153),
+                (
+                    true,
+                    ThemeMode::System | ThemeMode::Light | ThemeMode::Dark | ThemeMode::Sepia,
+                ) => (255, 142, 153),
                 (false, ThemeMode::Sepia) => (179, 38, 30),
-                (false, _) => (196, 43, 28),
+                (
+                    false,
+                    ThemeMode::System | ThemeMode::Light | ThemeMode::Dark | ThemeMode::Midnight,
+                ) => (196, 43, 28),
             },
             _ => layer,
         }
@@ -318,8 +352,9 @@ impl CustomThemeProfile {
     }
 
     pub fn reset_to_preset(&mut self) {
-        let reset = Self::from_preset(self.base_preset, self.id.clone(), self.name.clone());
-        *self = reset;
+        let id = std::mem::take(&mut self.id);
+        let name = std::mem::take(&mut self.name);
+        *self = Self::from_preset(self.base_preset, id, name);
     }
 }
 
@@ -607,10 +642,81 @@ fn push_opt_json_string(out: &mut String, value: Option<&str>) {
     }
 }
 
+fn normalize_hex_color_cow(raw: &str) -> Option<Cow<'_, str>> {
+    if raw.len() == 7
+        && raw.as_bytes().first() == Some(&b'#')
+        && raw.as_bytes().get(1..).is_some_and(|hex| {
+            hex.iter()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(b))
+        })
+    {
+        return Some(Cow::Borrowed(raw));
+    }
+    normalize_hex_color(raw).map(Cow::Owned)
+}
+
+fn sanitize_id_cow(raw: &str) -> Cow<'_, str> {
+    if !raw.is_empty()
+        && raw.len() <= MAX_CUSTOM_THEME_ID_CHARS
+        && raw
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    {
+        return Cow::Borrowed(raw);
+    }
+    let cleaned = sanitize_id_text(raw);
+    if cleaned.is_empty() {
+        Cow::Owned(generate_custom_theme_id())
+    } else {
+        Cow::Owned(cleaned)
+    }
+}
+
+fn sanitize_name_cow(raw: &str) -> Cow<'_, str> {
+    if !raw.is_empty()
+        && raw.trim().len() == raw.len()
+        && raw.chars().count() <= MAX_CUSTOM_THEME_NAME_CHARS
+    {
+        return Cow::Borrowed(raw);
+    }
+    let cleaned = sanitize_name_text(raw);
+    if cleaned.is_empty() {
+        Cow::Borrowed("Custom Theme")
+    } else {
+        Cow::Owned(cleaned)
+    }
+}
+
+fn core_hex_cow<'a>(raw: &'a str, default_hex: &'static str) -> Cow<'a, str> {
+    normalize_hex_color_cow(raw).unwrap_or(Cow::Borrowed(default_hex))
+}
+
+fn opt_hex_cow(raw: &Option<String>) -> Option<Cow<'_, str>> {
+    raw.as_deref().and_then(normalize_hex_color_cow)
+}
+
 #[must_use]
 pub fn export_custom_theme_json(profile: &CustomThemeProfile) -> String {
-    let mut sanitized = profile.clone();
-    sanitized.sanitize();
+    let id = sanitize_id_cow(&profile.id);
+    let name = sanitize_name_cow(&profile.name);
+    let fallback = preset_core_palette(profile.base_preset);
+
+    let canvas = core_hex_cow(&profile.canvas, fallback.1);
+    let toolbar = core_hex_cow(&profile.toolbar, fallback.2);
+    let sidebar = core_hex_cow(&profile.sidebar, fallback.3);
+    let layer = core_hex_cow(&profile.layer, fallback.4);
+    let accent = core_hex_cow(&profile.accent, fallback.5);
+    let text = core_hex_cow(&profile.text, fallback.6);
+    let text_muted = core_hex_cow(&profile.text_muted, fallback.7);
+    let stroke = core_hex_cow(&profile.stroke, fallback.8);
+    let window = opt_hex_cow(&profile.window);
+    let layer_elevated = opt_hex_cow(&profile.layer_elevated);
+    let control = opt_hex_cow(&profile.control);
+    let divider = opt_hex_cow(&profile.divider);
+    let info = opt_hex_cow(&profile.info);
+    let success = opt_hex_cow(&profile.success);
+    let warning = opt_hex_cow(&profile.warning);
+    let danger = opt_hex_cow(&profile.danger);
 
     let mut out = String::with_capacity(512);
     out.push_str("{\n");
@@ -622,33 +728,33 @@ pub fn export_custom_theme_json(profile: &CustomThemeProfile) -> String {
     let fields: [(&str, Option<&str>); 17] = [
         (
             "base_preset",
-            Some(theme_mode_wire_name(sanitized.base_preset)),
+            Some(theme_mode_wire_name(profile.base_preset)),
         ),
-        ("canvas", Some(&sanitized.canvas)),
-        ("toolbar", Some(&sanitized.toolbar)),
-        ("sidebar", Some(&sanitized.sidebar)),
-        ("layer", Some(&sanitized.layer)),
-        ("accent", Some(&sanitized.accent)),
-        ("text", Some(&sanitized.text)),
-        ("text_muted", Some(&sanitized.text_muted)),
-        ("stroke", Some(&sanitized.stroke)),
-        ("window", sanitized.window.as_deref()),
-        ("layer_elevated", sanitized.layer_elevated.as_deref()),
-        ("control", sanitized.control.as_deref()),
-        ("divider", sanitized.divider.as_deref()),
-        ("info", sanitized.info.as_deref()),
-        ("success", sanitized.success.as_deref()),
-        ("warning", sanitized.warning.as_deref()),
-        ("danger", sanitized.danger.as_deref()),
+        ("canvas", Some(canvas.as_ref())),
+        ("toolbar", Some(toolbar.as_ref())),
+        ("sidebar", Some(sidebar.as_ref())),
+        ("layer", Some(layer.as_ref())),
+        ("accent", Some(accent.as_ref())),
+        ("text", Some(text.as_ref())),
+        ("text_muted", Some(text_muted.as_ref())),
+        ("stroke", Some(stroke.as_ref())),
+        ("window", window.as_deref()),
+        ("layer_elevated", layer_elevated.as_deref()),
+        ("control", control.as_deref()),
+        ("divider", divider.as_deref()),
+        ("info", info.as_deref()),
+        ("success", success.as_deref()),
+        ("warning", warning.as_deref()),
+        ("danger", danger.as_deref()),
     ];
 
     out.push_str("    \"id\": ");
-    push_json_escaped(&mut out, &sanitized.id);
+    push_json_escaped(&mut out, &id);
     out.push_str(",\n");
     out.push_str("    \"name\": ");
-    push_json_escaped(&mut out, &sanitized.name);
+    push_json_escaped(&mut out, &name);
     out.push_str(",\n");
-    let _ = writeln!(out, "    \"is_dark\": {},", sanitized.is_dark);
+    let _ = writeln!(out, "    \"is_dark\": {},", profile.is_dark);
 
     for (idx, (key, value)) in fields.iter().enumerate() {
         out.push_str("    ");
@@ -813,7 +919,10 @@ fn validate_json_limits(
                 validate_json_limits(child, depth + 1, node_count)?;
             }
         }
-        _ => {}
+        serde_json::Value::Null
+        | serde_json::Value::Bool(_)
+        | serde_json::Value::Number(_)
+        | serde_json::Value::String(_) => {}
     }
     Ok(())
 }
@@ -970,12 +1079,17 @@ impl UserPreferences {
         self.custom_themes.truncate(MAX_CUSTOM_THEMES);
         let mut seen_ids = HashSet::new();
         for idx in 0..self.custom_themes.len() {
-            self.custom_themes[idx].sanitize();
-            let current_id = self.custom_themes[idx].id.clone();
-            if !seen_ids.insert(current_id.clone()) {
-                let unique = make_unique_custom_theme_id(&self.custom_themes[..idx], &current_id);
-                seen_ids.insert(unique.clone());
-                self.custom_themes[idx].id = unique;
+            let (prefix, rest) = self.custom_themes.split_at_mut(idx);
+            let Some(theme) = rest.first_mut() else {
+                break;
+            };
+            theme.sanitize();
+            if seen_ids.contains(&theme.id) {
+                let unique = make_unique_custom_theme_id(prefix, &theme.id);
+                theme.id.clone_from(&unique);
+                seen_ids.insert(unique);
+            } else {
+                seen_ids.insert(theme.id.clone());
             }
         }
         if let Some(ref active_id) = self.active_custom_theme_id {
@@ -1479,5 +1593,22 @@ mod tests {
         assert_eq!(legacy.custom_themes, []);
         assert_eq!(legacy.active_custom_theme_id, None);
         assert_eq!(legacy.paper_tint, 2);
+    }
+
+    #[test]
+    fn export_custom_theme_json_normalizes_unsanitized_fields_identically_to_sanitize() {
+        let mut raw = CustomThemeProfile::from_preset(ThemeMode::Dark, "id 1!", "  Trim Me  ");
+        raw.canvas = "ABC".into();
+        raw.accent = "invalid".into();
+        raw.window = Some(" #112233 ".into());
+        raw.danger = Some("bad".into());
+
+        let mut sanitized = raw.clone();
+        sanitized.sanitize();
+
+        assert_eq!(
+            export_custom_theme_json(&raw),
+            export_custom_theme_json(&sanitized)
+        );
     }
 }

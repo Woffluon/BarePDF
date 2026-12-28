@@ -7,6 +7,11 @@
 
 fn main() -> std::process::ExitCode {
     #[cfg(windows)]
-    let _ = barepdf_platform_windows::enable_safe_dll_search_order();
+    if !barepdf_platform_windows::enable_safe_dll_search_order() {
+        let _ = std::io::Write::write_all(
+            &mut std::io::stderr(),
+            b"barepdf: warning: failed to restrict Windows DLL search order\n",
+        );
+    }
     barepdf::run_entry()
 }

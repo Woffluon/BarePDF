@@ -1,6 +1,8 @@
 use crate::infrastructure::platform::InstalledPrinter;
 use barepdf_core::{DocumentId, PageCount, PageIndex, RequestId};
+use barepdf_render::RenderGeneration;
 use std::collections::HashMap;
+use std::num::NonZeroU64;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -9,15 +11,20 @@ use super::caches::{CommittedOverlayCache, PageOverlayCache};
 pub(crate) const PRINT_PREVIEW_REQUEST_MASK: u64 = 1 << 63;
 pub(crate) const PRINT_PREVIEW_MAX_EDGE: u32 = 960;
 static PRINT_PREVIEW_REQUEST_SEQUENCE: AtomicU64 = AtomicU64::new(1);
+const PRINT_PREVIEW_FALLBACK_ID: RequestId =
+    RequestId::from_non_zero(NonZeroU64::MIN.saturating_add(PRINT_PREVIEW_REQUEST_MASK - 1));
 
 pub(crate) const CROP_PREVIEW_REQUEST_MASK: u64 = 1 << 62;
 pub(crate) const CROP_PREVIEW_MAX_EDGE: u32 = 960;
 static CROP_PREVIEW_REQUEST_SEQUENCE: AtomicU64 = AtomicU64::new(1);
+const CROP_PREVIEW_FALLBACK_ID: RequestId =
+    RequestId::from_non_zero(NonZeroU64::MIN.saturating_add(CROP_PREVIEW_REQUEST_MASK - 1));
 
 #[must_use]
 pub(crate) fn next_print_preview_request_id() -> RequestId {
     let sequence = PRINT_PREVIEW_REQUEST_SEQUENCE.fetch_add(1, Ordering::Relaxed);
     RequestId::new(PRINT_PREVIEW_REQUEST_MASK | (sequence & !PRINT_PREVIEW_REQUEST_MASK).max(1))
+        .unwrap_or(PRINT_PREVIEW_FALLBACK_ID)
 }
 
 #[must_use]
@@ -25,6 +32,7 @@ pub(crate) fn next_crop_preview_request_id() -> RequestId {
     let sequence = CROP_PREVIEW_REQUEST_SEQUENCE.fetch_add(1, Ordering::Relaxed);
     let reserved_masks = PRINT_PREVIEW_REQUEST_MASK | CROP_PREVIEW_REQUEST_MASK;
     RequestId::new(CROP_PREVIEW_REQUEST_MASK | (sequence & !reserved_masks).max(1))
+        .unwrap_or(CROP_PREVIEW_FALLBACK_ID)
 }
 
 fn default_print_preview_range(page_count: PageCount) -> String {
@@ -45,7 +53,7 @@ pub(crate) struct PendingPreviewRender {
 pub(crate) struct PrintPreviewState {
     pub(crate) open: bool,
     pub(crate) document_id: Option<DocumentId>,
-    pub(crate) generation: u64,
+    pub(crate) generation: RenderGeneration,
     pub(crate) page_count: PageCount,
     pub(crate) page_index: PageIndex,
     pub(crate) preview_pages: Vec<PageIndex>,
@@ -61,7 +69,7 @@ impl Default for PrintPreviewState {
         Self {
             open: false,
             document_id: None,
-            generation: 0,
+            generation: RenderGeneration::new(0),
             page_count: PageCount::ONE,
             page_index: PageIndex::zero(),
             preview_pages: vec![PageIndex::zero()],
@@ -78,7 +86,7 @@ impl PrintPreviewState {
     pub(crate) fn open(
         &mut self,
         document_id: DocumentId,
-        generation: u64,
+        generation: RenderGeneration,
         page_count: PageCount,
         page_index: PageIndex,
     ) {
@@ -109,7 +117,7 @@ impl PrintPreviewState {
         &mut self,
         request_id: RequestId,
         document_id: DocumentId,
-        generation: u64,
+        generation: RenderGeneration,
         page_index: PageIndex,
     ) -> bool {
         let matches = self.open
@@ -173,7 +181,7 @@ impl PrintPreviewState {
 pub(crate) struct CropPreviewState {
     pub(crate) active: bool,
     pub(crate) document_id: Option<DocumentId>,
-    pub(crate) generation: u64,
+    pub(crate) generation: RenderGeneration,
     pub(crate) page_index: PageIndex,
     pub(crate) pending: Option<PendingPreviewRender>,
     pub(crate) failed: bool,
@@ -184,7 +192,7 @@ impl Default for CropPreviewState {
         Self {
             active: false,
             document_id: None,
-            generation: 0,
+            generation: RenderGeneration::new(0),
             page_index: PageIndex::zero(),
             pending: None,
             failed: false,
@@ -193,7 +201,12 @@ impl Default for CropPreviewState {
 }
 
 impl CropPreviewState {
-    pub(crate) fn open(&mut self, document_id: DocumentId, generation: u64, page_index: PageIndex) {
+    pub(crate) fn open(
+        &mut self,
+        document_id: DocumentId,
+        generation: RenderGeneration,
+        page_index: PageIndex,
+    ) {
         self.active = true;
         self.document_id = Some(document_id);
         self.generation = generation;
@@ -215,7 +228,7 @@ impl CropPreviewState {
         &mut self,
         request_id: RequestId,
         document_id: DocumentId,
-        generation: u64,
+        generation: RenderGeneration,
         page_index: PageIndex,
     ) -> bool {
         let matches = self.active
@@ -252,7 +265,7 @@ impl CropPreviewState {
     pub(crate) fn reset(&mut self) {
         self.active = false;
         self.document_id = None;
-        self.generation = 0;
+        self.generation = RenderGeneration::new(0);
         self.page_index = PageIndex::zero();
         self.pending = None;
         self.failed = false;

@@ -58,14 +58,17 @@ pub fn rename_bookmark(bookmarks: &mut [BookmarkEntry], page_raw: u32, new_title
 }
 
 #[cfg(test)]
-#[allow(deprecated)]
 mod tests {
     use super::*;
+
+    fn page(raw: u32) -> PageIndex {
+        PageIndex::checked_new(raw).expect("test page index within bounds")
+    }
 
     #[test]
     fn toggle_adds_bookmark_when_missing() {
         let mut bookmarks = Vec::new();
-        let page = PageIndex::from_raw(5);
+        let page = page(5);
         let added = toggle_bookmark(&mut bookmarks, page, Some("My Bookmark".to_string()));
 
         assert!(added);
@@ -76,7 +79,7 @@ mod tests {
 
     #[test]
     fn toggle_removes_bookmark_when_present() {
-        let page = PageIndex::from_raw(5);
+        let page = page(5);
         let mut bookmarks = vec![BookmarkEntry {
             page_index: page,
             title: "Existing".to_string(),
@@ -91,11 +94,11 @@ mod tests {
     #[test]
     fn toggle_sorts_bookmarks_by_page() {
         let mut bookmarks = vec![BookmarkEntry {
-            page_index: PageIndex::from_raw(8),
+            page_index: page(8),
             title: "Page 8".to_string(),
             created_unix: 0,
         }];
-        let page = PageIndex::from_raw(2);
+        let page = page(2);
         let _ = toggle_bookmark(&mut bookmarks, page, Some("Page 2".to_string()));
 
         assert_eq!(bookmarks.len(), 2);
@@ -107,12 +110,12 @@ mod tests {
     fn remove_bookmark_deletes_by_raw_page() {
         let mut bookmarks = vec![
             BookmarkEntry {
-                page_index: PageIndex::from_raw(1),
+                page_index: page(1),
                 title: "A".to_string(),
                 created_unix: 0,
             },
             BookmarkEntry {
-                page_index: PageIndex::from_raw(3),
+                page_index: page(3),
                 title: "B".to_string(),
                 created_unix: 0,
             },
@@ -127,7 +130,7 @@ mod tests {
     #[test]
     fn rename_bookmark_changes_title_by_raw_page() {
         let mut bookmarks = vec![BookmarkEntry {
-            page_index: PageIndex::from_raw(4),
+            page_index: page(4),
             title: "Old Title".to_string(),
             created_unix: 0,
         }];

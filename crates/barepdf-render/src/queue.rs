@@ -79,6 +79,10 @@ mod tests {
     use barepdf_core::DocumentId;
     use crossbeam_channel::bounded;
 
+    fn doc_id(id: u64) -> DocumentId {
+        DocumentId::new(id).expect("non-zero test document id")
+    }
+
     #[test]
     fn control_then_visible_then_low_are_strictly_prioritized() {
         let (_shutdown_sender, shutdown_receiver) = bounded(1);
@@ -86,13 +90,13 @@ mod tests {
         let (visible_sender, visible_receiver) = bounded(1);
         let (low_sender, low_receiver) = bounded(1);
         control_sender
-            .try_send(RenderCommand::CloseDocument(DocumentId::new(1)))
+            .try_send(RenderCommand::CloseDocument(doc_id(1)))
             .expect("control queue has one free slot");
         visible_sender
-            .try_send(RenderCommand::CloseDocument(DocumentId::new(2)))
+            .try_send(RenderCommand::CloseDocument(doc_id(2)))
             .expect("visible queue has one free slot");
         low_sender
-            .try_send(RenderCommand::CloseDocument(DocumentId::new(3)))
+            .try_send(RenderCommand::CloseDocument(doc_id(3)))
             .expect("low queue has one free slot");
         let mut visible_budget = 0;
 
@@ -104,7 +108,7 @@ mod tests {
                 &low_receiver,
                 &mut visible_budget,
             ),
-            Some(RenderCommand::CloseDocument(id)) if id == DocumentId::new(1)
+            Some(RenderCommand::CloseDocument(id)) if id == doc_id(1)
         ));
         assert!(matches!(
             receive_command(
@@ -114,7 +118,7 @@ mod tests {
                 &low_receiver,
                 &mut visible_budget,
             ),
-            Some(RenderCommand::CloseDocument(id)) if id == DocumentId::new(2)
+            Some(RenderCommand::CloseDocument(id)) if id == doc_id(2)
         ));
         assert!(matches!(
             receive_command(
@@ -124,7 +128,7 @@ mod tests {
                 &low_receiver,
                 &mut visible_budget,
             ),
-            Some(RenderCommand::CloseDocument(id)) if id == DocumentId::new(3)
+            Some(RenderCommand::CloseDocument(id)) if id == doc_id(3)
         ));
     }
 
@@ -134,17 +138,17 @@ mod tests {
         let (control_sender, control_receiver) = bounded(1);
         let (visible_sender, visible_receiver) = bounded(9);
         let (low_sender, low_receiver) = bounded(1);
-        for id in 0..9 {
+        for id in 1..=9 {
             visible_sender
-                .try_send(RenderCommand::CloseDocument(DocumentId::new(id)))
+                .try_send(RenderCommand::CloseDocument(doc_id(id)))
                 .expect("visible queue has room for test commands");
         }
         low_sender
-            .try_send(RenderCommand::CloseDocument(DocumentId::new(99)))
+            .try_send(RenderCommand::CloseDocument(doc_id(99)))
             .expect("low queue has one free slot");
         let mut visible_budget = 0;
 
-        for expected in 0..VISIBLE_BURST {
+        for expected in 1..=VISIBLE_BURST {
             assert!(matches!(
                 receive_command(
                     &shutdown_receiver,
@@ -153,11 +157,11 @@ mod tests {
                     &low_receiver,
                     &mut visible_budget,
                 ),
-                Some(RenderCommand::CloseDocument(id)) if id == DocumentId::new(expected as u64)
+                Some(RenderCommand::CloseDocument(id)) if id == doc_id(expected as u64)
             ));
         }
         control_sender
-            .try_send(RenderCommand::CloseDocument(DocumentId::new(100)))
+            .try_send(RenderCommand::CloseDocument(doc_id(100)))
             .expect("control queue has one free slot");
         assert!(matches!(
             receive_command(
@@ -167,7 +171,7 @@ mod tests {
                 &low_receiver,
                 &mut visible_budget,
             ),
-            Some(RenderCommand::CloseDocument(id)) if id == DocumentId::new(100)
+            Some(RenderCommand::CloseDocument(id)) if id == doc_id(100)
         ));
         assert!(matches!(
             receive_command(
@@ -177,7 +181,7 @@ mod tests {
                 &low_receiver,
                 &mut visible_budget,
             ),
-            Some(RenderCommand::CloseDocument(id)) if id == DocumentId::new(99)
+            Some(RenderCommand::CloseDocument(id)) if id == doc_id(99)
         ));
     }
 }

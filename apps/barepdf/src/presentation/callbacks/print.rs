@@ -3,12 +3,16 @@ use crate::infrastructure::platform::{
     enumerate_installed_printers, InstalledPrinter, PlatformPrinterSink,
 };
 use crate::infrastructure::PrintEvent;
-use barepdf_core::{PageCount, PageIndex, Rotation};
+use barepdf_core::page_range::{PageRangeError, PageRangeSelection};
+use barepdf_core::{PageCount, PageIndex, RenderDimensions, Rotation};
+use barepdf_i18n::LanguageExt as _;
 use barepdf_platform::printing::{
     Copies, PrintDuplex, PrintError, PrintJobId, PrintOrientation, PrintPage, PrintRange,
     PrinterSink,
 };
-use barepdf_render::{Priority, RenderCommand, RenderJob, RenderKind, RenderScheduler};
+use barepdf_render::{
+    Priority, RenderCommand, RenderGeneration, RenderJob, RenderKind, RenderScheduler, RenderTarget,
+};
 use barepdf_ui::AppWindow;
 use slint::{ComponentHandle, Image, Model, ModelRc, SharedString, Timer, VecModel};
 use std::cell::RefCell;
@@ -23,48 +27,45 @@ use super::window_language;
 pub(super) fn parse_print_preview_pages(
     input: &str,
     page_count: PageCount,
-) -> Result<Vec<PageIndex>, &'static str> {
-    let input = input.trim();
-    if input.is_empty() {
+) -> Result<Vec<PageIndex>, PageRangeError> {
+    let trimmed = input.trim();
+    if trimmed.is_empty() {
         return (0..page_count.get())
-            .map(PageIndex::try_from_raw)
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(|_| "out_of_bounds");
+            .map(|raw| {
+                PageIndex::checked_new(raw).ok_or(PageRangeError::PageOutOfRange {
+                    requested: raw.saturating_add(1),
+                    max_pages: page_count.get(),
+                })
+            })
+            .collect();
     }
-    let mut pages = Vec::new();
-    for segment in input.split(',') {
-        let segment = segment.trim();
-        if segment.is_empty() {
-            return Err("invalid");
-        }
-        let (first_str, last_str) = segment.split_once('-').unwrap_or((segment, segment));
-        if first_str.contains('-') || last_str.contains('-') {
-            return Err("invalid");
-        }
-        let first_str = first_str.trim();
-        let last_str = last_str.trim();
-        if first_str.is_empty() || last_str.is_empty() {
-            return Err("invalid");
-        }
-        let first = first_str.parse::<u32>().map_err(|_| "invalid")?;
-        let last = last_str.parse::<u32>().map_err(|_| "invalid")?;
-        if first < 1 || last < 1 {
-            return Err("out_of_bounds");
-        }
-        if first > last {
-            return Err("invalid");
-        }
-        if first > page_count.get() || last > page_count.get() {
-            return Err("out_of_bounds");
-        }
-        for p in first..=last {
-            let page_index = PageIndex::try_from_raw(p - 1).map_err(|_| "out_of_bounds")?;
-            pages.push(page_index);
-        }
+    PageRangeSelection::parse(trimmed, page_count)
+}
+
+fn format_print_range_error(
+    err: &PageRangeError,
+    page_count: PageCount,
+    lang: barepdf_i18n::ResolvedLanguage,
+) -> String {
+    match err {
+        PageRangeError::ZeroPageNumber | PageRangeError::PageOutOfRange { .. } => match lang {
+            barepdf_i18n::ResolvedLanguage::Turkish => format!(
+                "Sayfa numarası 1 ile {} arasında olmalıdır",
+                page_count.get()
+            ),
+            barepdf_i18n::ResolvedLanguage::English => {
+                format!("Page number must be between 1 and {}", page_count.get())
+            }
+        },
+        _ => match lang {
+            barepdf_i18n::ResolvedLanguage::Turkish => {
+                "Geçersiz sayfa aralığı formatı (örn: 1-3, 5, 8-10)".to_string()
+            }
+            barepdf_i18n::ResolvedLanguage::English => {
+                barepdf_i18n::t(lang, "tools.error.invalid_range").to_string()
+            }
+        },
     }
-    pages.sort_unstable();
-    pages.dedup();
-    Ok(pages)
 }
 
 pub(super) fn print_preview_dimensions(dimensions: (f32, f32), rotation: Rotation) -> (u32, u32) {
@@ -114,18 +115,19 @@ pub(super) fn request_print_preview_render(
     }
     let page_index = app.print.print_preview.page_index;
     let dimensions = app
-        .page_dimensions
+        .page_dimensions()
         .get(page_index.get() as usize)
         .copied()
-        .unwrap_or(app.first_page_dimensions);
+        .unwrap_or_else(|| app.first_page_dimensions());
 
     // Dynamic orientation preview adaptation:
     // 0 = Auto: render with app.rotation
     // 1 = Portrait: if width > height with app.rotation, apply +90 degree rotation
     // 2 = Landscape: if height > width with app.rotation, apply +90 degree rotation
+    let rotation = app.rotation();
     let (effective_width, effective_height) = {
         let (w, h) = dimensions;
-        if matches!(app.rotation, Rotation::Degrees90 | Rotation::Degrees270) {
+        if matches!(rotation, Rotation::Degrees90 | Rotation::Degrees270) {
             (h, w)
         } else {
             (w, h)
@@ -134,37 +136,43 @@ pub(super) fn request_print_preview_render(
     let render_rotation = match app.print.print_preview.orientation {
         1 => {
             if effective_width > effective_height {
-                app.rotation.rotate_cw()
+                rotation.rotate_cw()
             } else {
-                app.rotation
+                rotation
             }
         }
         2 => {
             if effective_height > effective_width {
-                app.rotation.rotate_cw()
+                rotation.rotate_cw()
             } else {
-                app.rotation
+                rotation
             }
         }
-        _ => app.rotation,
+        _ => rotation,
     };
 
     let (target_width, target_height) = print_preview_dimensions(dimensions, render_rotation);
+    let Some(render_dims) = RenderDimensions::new(target_width, target_height) else {
+        app.print.print_preview.pending = None;
+        return;
+    };
     let request_id = next_print_preview_request_id();
     app.print
         .print_preview
         .expect_render(request_id, page_index);
-    let command = RenderCommand::RenderPage(Box::new(RenderJob {
-        request_id,
-        generation: app.generation,
+    let target = RenderTarget::new(
+        app.generation,
         document_id,
         page_index,
-        target_width,
-        target_height,
-        rotation: render_rotation,
-        priority: Priority::Visible,
-        kind: RenderKind::Page,
-    }));
+        render_dims,
+        render_rotation,
+        RenderKind::Page,
+    );
+    let command = RenderCommand::RenderPage(Box::new(RenderJob::new(
+        request_id,
+        target,
+        Priority::Visible,
+    )));
     window.set_print_preview_has_image(false);
     if !send_render_command(app, scheduler, command)
         && app
@@ -309,47 +317,55 @@ fn connect_open_print_preview_callback(
             );
             return;
         };
-        let mut app = state_print.borrow_mut();
-        let Some(document) = app.application.ready_document() else {
-            show_banner(
-                &window,
-                barepdf_i18n::t(language, "print.open_document"),
-                false,
-            );
-            return;
+        let preview_snapshot = {
+            let mut app = state_print.borrow_mut();
+            let Some(document) = app.application.ready_document() else {
+                drop(app);
+                show_banner(
+                    &window,
+                    barepdf_i18n::t(language, "print.open_document"),
+                    false,
+                );
+                return;
+            };
+            let doc_id = document.id();
+            let page_count = document.page_count();
+            let generation = app.generation;
+            let current_page = app.current_page();
+            app.print
+                .print_preview
+                .open(doc_id, generation, page_count, current_page);
+            if !app.in_flight.printer_enum() {
+                app.in_flight.set_printer_enum(true);
+                if !app.spawn_background_io(|| {
+                    BackgroundUiEvent::PrintersEnumerated(enumerate_installed_printers())
+                }) {
+                    app.in_flight.set_printer_enum(false);
+                }
+            }
+            (
+                i32::try_from(app.print.print_preview.page_index.get()).unwrap_or(i32::MAX),
+                app.print.print_preview.range.clone(),
+                app.print.print_preview.orientation,
+                app.print.print_preview.duplex,
+                app.print.cached_printers.clone(),
+            )
         };
-        let doc_id = document.id();
-        let page_count = document.page_count();
-        let generation = app.generation;
-        let current_page = PageIndex::clamped_from_raw(app.current_page);
-        app.print
-            .print_preview
-            .open(doc_id, generation, page_count, current_page);
-        window.set_print_preview_page(
-            i32::try_from(app.print.print_preview.page_index.get()).unwrap_or(i32::MAX),
-        );
-        window.set_print_preview_range(SharedString::from(app.print.print_preview.range.clone()));
-        window.set_print_preview_orientation(app.print.print_preview.orientation);
-        window.set_print_preview_duplex(app.print.print_preview.duplex);
+        let (preview_page, preview_range, orientation, duplex, printers) = preview_snapshot;
+        window.set_print_preview_page(preview_page);
+        window.set_print_preview_range(SharedString::from(preview_range));
+        window.set_print_preview_orientation(orientation);
+        window.set_print_preview_duplex(duplex);
         window.set_print_preview_has_image(false);
         window.set_print_preview_image(Image::default());
         window.set_print_preview_open(true);
-
-        populate_print_preview_printers(&window, &app.print.cached_printers);
-        if !app.in_flight.printer_enum() {
-            app.in_flight.set_printer_enum(true);
-            if !app.spawn_background_io(|| {
-                BackgroundUiEvent::PrintersEnumerated(enumerate_installed_printers())
-            }) {
-                app.in_flight.set_printer_enum(false);
-            }
-        }
+        populate_print_preview_printers(&window, &printers);
         window.set_print_preview_copies(1);
         window.set_print_preview_range_mode(0);
         window.set_print_preview_range_valid(true);
         window.set_print_preview_range_error(SharedString::default());
 
-        request_print_preview_render(&mut app, &scheduler_print, &window);
+        request_print_preview_render(&mut state_print.borrow_mut(), &scheduler_print, &window);
     });
 }
 
@@ -393,31 +409,35 @@ fn connect_print_preview_option_callbacks(
         let Some(window) = weak.upgrade() else {
             return;
         };
-        let mut app = state_range.borrow_mut();
-        if !app.print.print_preview.open {
-            return;
-        }
-        app.print.print_preview.range = range.to_string();
-        let page_count = app.print.print_preview.page_count;
-        match parse_print_preview_pages(&app.print.print_preview.range, page_count) {
-            Ok(pages) => {
-                app.print.print_preview.set_preview_pages(pages);
+        let outcome = {
+            let mut app = state_range.borrow_mut();
+            if !app.print.print_preview.open {
+                return;
+            }
+            app.print.print_preview.range = range.to_string();
+            let page_count = app.print.print_preview.page_count;
+            let lang = app.preferences.language.resolve();
+            match parse_print_preview_pages(&app.print.print_preview.range, page_count) {
+                Ok(pages) => {
+                    app.print.print_preview.set_preview_pages(pages);
+                    Ok(i32::try_from(app.print.print_preview.page_index.get()).unwrap_or(i32::MAX))
+                }
+                Err(err) => Err(format_print_range_error(&err, page_count, lang)),
+            }
+        };
+        match outcome {
+            Ok(preview_page) => {
                 window.set_print_preview_range_valid(true);
                 window.set_print_preview_range_error(SharedString::default());
-                window.set_print_preview_page(
-                    i32::try_from(app.print.print_preview.page_index.get()).unwrap_or(i32::MAX),
+                window.set_print_preview_page(preview_page);
+                request_print_preview_render(
+                    &mut state_range.borrow_mut(),
+                    &scheduler_range,
+                    &window,
                 );
-                request_print_preview_render(&mut app, &scheduler_range, &window);
             }
-            Err(err_code) => {
+            Err(err_msg) => {
                 window.set_print_preview_range_valid(false);
-                let err_msg = match err_code {
-                    "out_of_bounds" => format!(
-                        "Sayfa numarası 1 ile {} arasında olmalıdır",
-                        page_count.get()
-                    ),
-                    _ => "Geçersiz sayfa aralığı formatı (örn: 1-3, 5, 8-10)".to_string(),
-                };
                 window.set_print_preview_range_error(SharedString::from(err_msg));
             }
         }
@@ -466,7 +486,9 @@ fn resolve_print_range(
             let cur = {
                 let app = state.borrow();
                 PageIndex::clamped_from_raw(
-                    app.current_page.min(page_count.get().saturating_sub(1)),
+                    app.current_page()
+                        .get()
+                        .min(page_count.get().saturating_sub(1)),
                 )
             };
             Some(
@@ -505,7 +527,7 @@ fn resolve_print_target(
     std::path::PathBuf,
     String,
     barepdf_core::DocumentId,
-    u64,
+    RenderGeneration,
     PageCount,
     String,
 )> {

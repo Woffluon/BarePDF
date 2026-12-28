@@ -19,11 +19,11 @@ pub struct DocumentCapabilities(u8);
 
 impl DocumentCapabilities {
     pub const NONE: Self = Self(0);
-    pub const READ_ANNOTATIONS: u8 = 1 << 0;
-    pub const WRITE_ANNOTATIONS: u8 = 1 << 1;
-    pub const READ_FORM_FIELDS: u8 = 1 << 2;
-    pub const WRITE_FORM_FIELDS: u8 = 1 << 3;
-    pub const SAVE_BYTES: u8 = 1 << 4;
+    pub const READ_ANNOTATIONS: Self = Self(1 << 0);
+    pub const WRITE_ANNOTATIONS: Self = Self(1 << 1);
+    pub const READ_FORM_FIELDS: Self = Self(1 << 2);
+    pub const WRITE_FORM_FIELDS: Self = Self(1 << 3);
+    pub const SAVE_BYTES: Self = Self(1 << 4);
 
     #[must_use]
     pub const fn from_bits(bits: u8) -> Self {
@@ -31,11 +31,21 @@ impl DocumentCapabilities {
     }
 
     #[must_use]
-    pub const fn supports(self, flag: u8) -> bool {
-        (self.0 & flag) == flag
+    pub const fn union(self, other: Self) -> Self {
+        Self(self.0 | other.0)
+    }
+
+    #[must_use]
+    pub const fn supports(self, required: Self) -> bool {
+        (self.0 & required.0) == required.0
     }
 }
 
+/// Object-safe document abstraction returned as `Box<dyn PdfDocument>` by [`PdfBackend`].
+///
+/// Using dynamic dispatch here serves as the deliberate test and worker seam so production code
+/// binds to the PDFium-backed implementation while unit and integration tests can substitute
+/// lightweight stub documents without recompiling or initializing the native PDFium DLL.
 #[allow(clippy::missing_errors_doc)] // Each implementation maps backend-specific failures to PdfError.
 pub trait PdfDocument: Send {
     fn capabilities(&self) -> DocumentCapabilities {
@@ -76,6 +86,14 @@ pub trait PdfDocument: Send {
     fn extract_text(&self, page_index: PageIndex) -> Result<String, PdfError>;
     fn extract_text_spans(&self, page_index: PageIndex) -> Result<Vec<TextSpan>, PdfError>;
     fn get_page_text_geometry(&self, page_index: PageIndex) -> Result<PageTextGeometry, PdfError>;
+    fn extract_text_and_spans(
+        &self,
+        page_index: PageIndex,
+    ) -> Result<(String, Vec<TextSpan>), PdfError> {
+        let text = self.extract_text(page_index)?;
+        let spans = self.extract_text_spans(page_index)?;
+        Ok((text, spans))
+    }
     fn get_page_text_geometry_background(
         &self,
         page_index: PageIndex,
@@ -110,6 +128,8 @@ pub trait PdfDocument: Send {
     }
 }
 
+/// Object-safe backend factory returning `Box<dyn PdfDocument>` instances so callers can swap
+/// native PDFium documents for in-memory test stubs behind a uniform trait object seam.
 #[allow(clippy::missing_errors_doc)] // Each implementation maps backend-specific failures to PdfError.
 pub trait PdfBackend: Send + Sync {
     fn open_path(
@@ -204,6 +224,11 @@ mod tests {
                 capability: "save_to_bytes"
             })
         ));
+        let (text, spans) = doc
+            .extract_text_and_spans(PageIndex::zero())
+            .expect("default extract_text_and_spans succeeds");
+        assert!(text.is_empty());
+        assert!(spans.is_empty());
     }
 
     #[test]
@@ -211,13 +236,12 @@ mod tests {
         assert_eq!(DocumentCapabilities::NONE, DocumentCapabilities::default());
         assert!(!DocumentCapabilities::NONE.supports(DocumentCapabilities::READ_ANNOTATIONS));
 
-        let caps = DocumentCapabilities::from_bits(
-            DocumentCapabilities::READ_ANNOTATIONS | DocumentCapabilities::SAVE_BYTES,
-        );
+        let caps = DocumentCapabilities::READ_ANNOTATIONS.union(DocumentCapabilities::SAVE_BYTES);
         assert!(caps.supports(DocumentCapabilities::READ_ANNOTATIONS));
         assert!(caps.supports(DocumentCapabilities::SAVE_BYTES));
-        assert!(caps
-            .supports(DocumentCapabilities::READ_ANNOTATIONS | DocumentCapabilities::SAVE_BYTES));
+        assert!(caps.supports(
+            DocumentCapabilities::READ_ANNOTATIONS.union(DocumentCapabilities::SAVE_BYTES)
+        ));
         assert!(!caps.supports(DocumentCapabilities::WRITE_ANNOTATIONS));
         assert!(!caps.supports(DocumentCapabilities::READ_FORM_FIELDS));
         assert!(!caps.supports(DocumentCapabilities::WRITE_FORM_FIELDS));

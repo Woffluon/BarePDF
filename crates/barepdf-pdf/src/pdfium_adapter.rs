@@ -269,13 +269,11 @@ impl PdfBackend for PdfiumEngine {
 
 impl CorePdfDocument for PdfiumDocumentOwned {
     fn capabilities(&self) -> DocumentCapabilities {
-        DocumentCapabilities::from_bits(
-            DocumentCapabilities::READ_ANNOTATIONS
-                | DocumentCapabilities::WRITE_ANNOTATIONS
-                | DocumentCapabilities::READ_FORM_FIELDS
-                | DocumentCapabilities::WRITE_FORM_FIELDS
-                | DocumentCapabilities::SAVE_BYTES,
-        )
+        DocumentCapabilities::READ_ANNOTATIONS
+            .union(DocumentCapabilities::WRITE_ANNOTATIONS)
+            .union(DocumentCapabilities::READ_FORM_FIELDS)
+            .union(DocumentCapabilities::WRITE_FORM_FIELDS)
+            .union(DocumentCapabilities::SAVE_BYTES)
     }
 
     fn page_count(&self) -> Result<PageCount, PdfError> {
@@ -365,21 +363,7 @@ impl CorePdfDocument for PdfiumDocumentOwned {
             reason: e.to_string(),
         })?;
 
-        let chars = text_page.chars();
-        validate_glyph_count(page_index, chars.len())?;
-
-        let glyphs = chars.iter().filter_map(|char_info| {
-            let rect = char_info.loose_bounds().ok()?;
-            Some(RawGlyph {
-                ch: char_info.unicode_char().unwrap_or(' '),
-                x: rect.left().value,
-                y: rect.bottom().value,
-                width: rect.width().value,
-                height: rect.height().value,
-            })
-        });
-
-        Ok(coalesce_glyphs_into_spans(glyphs, chars.len()))
+        spans_from_text_page(page_index, &text_page)
     }
 
     fn get_page_text_geometry(
@@ -394,6 +378,30 @@ impl CorePdfDocument for PdfiumDocumentOwned {
         page_index: PageIndex,
     ) -> Result<barepdf_core::PageTextGeometry, PdfError> {
         self.get_page_text_geometry_with_priority(page_index, FfiPriority::Background)
+    }
+
+    fn extract_text_and_spans(
+        &self,
+        page_index: PageIndex,
+    ) -> Result<(String, Vec<TextSpan>), PdfError> {
+        let p_idx = to_pdfium_index(page_index)?;
+        let _ffi_guard = acquire_pdfium_ffi(FfiPriority::Interactive)?;
+        let pages = self.doc()?.pages();
+        let page = pages
+            .get(p_idx)
+            .map_err(|e| PdfError::TextExtractionFailed {
+                page_index,
+                reason: e.to_string(),
+            })?;
+
+        let text_page = page.text().map_err(|e| PdfError::TextExtractionFailed {
+            page_index,
+            reason: e.to_string(),
+        })?;
+
+        let spans = spans_from_text_page(page_index, &text_page)?;
+        let text = text_page.all();
+        Ok((text, spans))
     }
 
     fn get_outline(&self) -> Result<Vec<OutlineNode>, PdfError> {
@@ -599,16 +607,20 @@ impl CorePdfDocument for PdfiumDocumentOwned {
                         PdfFormField::Text(text_field) => {
                             text_field
                                 .set_value(value)
-                                .map_err(|e| PdfError::InvalidPdfReason(e.to_string()))?;
+                                .map_err(|e| PdfError::InvalidPdf {
+                                    source: Arc::new(e),
+                                })?;
                         }
                         PdfFormField::Checkbox(checkbox_field) => {
                             let is_checked = value.eq_ignore_ascii_case("true")
                                 || value == "1"
                                 || value.eq_ignore_ascii_case("yes")
                                 || value.eq_ignore_ascii_case("checked");
-                            checkbox_field
-                                .set_checked(is_checked)
-                                .map_err(|e| PdfError::InvalidPdfReason(e.to_string()))?;
+                            checkbox_field.set_checked(is_checked).map_err(|e| {
+                                PdfError::InvalidPdf {
+                                    source: Arc::new(e),
+                                }
+                            })?;
                         }
                         PdfFormField::RadioButton(radio_field) => {
                             let is_checked = value.eq_ignore_ascii_case("true")
@@ -619,7 +631,9 @@ impl CorePdfDocument for PdfiumDocumentOwned {
                             if is_checked {
                                 radio_field
                                     .set_checked()
-                                    .map_err(|e| PdfError::InvalidPdfReason(e.to_string()))?;
+                                    .map_err(|e| PdfError::InvalidPdf {
+                                        source: Arc::new(e),
+                                    })?;
                             }
                         }
                         other => {
@@ -673,48 +687,77 @@ impl PdfiumDocumentOwned {
             reason: e.to_string(),
         })?;
 
-        let chars = text_page.chars();
-        validate_glyph_count(page_index, chars.len())?;
-        let mut glyphs = Vec::new();
-        glyphs
-            .try_reserve_exact(chars.len())
-            .map_err(|err| PdfError::TextExtractionFailed {
-                page_index,
-                reason: format!("could not allocate page text geometry: {err}"),
-            })?;
-        for char_info in chars.iter() {
-            let ch = char_info.unicode_char().unwrap_or(' ');
-            if let Ok(rect) = char_info.loose_bounds() {
-                let x1 = rect.left().value.min(rect.right().value);
-                let x2 = rect.left().value.max(rect.right().value);
-                let y1 = rect.bottom().value.min(rect.top().value);
-                let y2 = rect.bottom().value.max(rect.top().value);
-                glyphs.push(barepdf_core::GlyphRect {
-                    x: x1,
-                    y: y1,
-                    width: (x2 - x1).max(0.0),
-                    height: (y2 - y1).max(0.0),
-                    ch,
-                });
-            } else {
-                glyphs.push(barepdf_core::GlyphRect {
-                    x: 0.0,
-                    y: 0.0,
-                    width: 0.0,
-                    height: 0.0,
-                    ch,
-                });
-            }
-        }
-
-        let links = extract_page_links(&page, page_index)?;
-
-        Ok(barepdf_core::PageTextGeometry {
-            page_index,
-            glyphs,
-            links,
-        })
+        extract_page_text_geometry_from_text_page(&page, &text_page, page_index)
     }
+}
+
+fn spans_from_text_page(
+    page_index: PageIndex,
+    text_page: &pdfium_render::prelude::PdfPageText<'_>,
+) -> Result<Vec<TextSpan>, PdfError> {
+    let chars = text_page.chars();
+    validate_glyph_count(page_index, chars.len())?;
+
+    let glyphs = chars.iter().filter_map(|char_info| {
+        let rect = char_info.loose_bounds().ok()?;
+        Some(RawGlyph {
+            ch: char_info.unicode_char().unwrap_or(' '),
+            x: rect.left().value,
+            y: rect.bottom().value,
+            width: rect.width().value,
+            height: rect.height().value,
+        })
+    });
+
+    Ok(coalesce_glyphs_into_spans(glyphs, chars.len()))
+}
+
+fn extract_page_text_geometry_from_text_page(
+    page: &pdfium_render::prelude::PdfPage<'_>,
+    text_page: &pdfium_render::prelude::PdfPageText<'_>,
+    page_index: PageIndex,
+) -> Result<barepdf_core::PageTextGeometry, PdfError> {
+    let chars = text_page.chars();
+    validate_glyph_count(page_index, chars.len())?;
+    let mut glyphs = Vec::new();
+    glyphs
+        .try_reserve_exact(chars.len())
+        .map_err(|err| PdfError::TextExtractionFailed {
+            page_index,
+            reason: format!("could not allocate page text geometry: {err}"),
+        })?;
+    for char_info in chars.iter() {
+        let ch = char_info.unicode_char().unwrap_or(' ');
+        if let Ok(rect) = char_info.loose_bounds() {
+            let x1 = rect.left().value.min(rect.right().value);
+            let x2 = rect.left().value.max(rect.right().value);
+            let y1 = rect.bottom().value.min(rect.top().value);
+            let y2 = rect.bottom().value.max(rect.top().value);
+            glyphs.push(barepdf_core::GlyphRect {
+                x: x1,
+                y: y1,
+                width: (x2 - x1).max(0.0),
+                height: (y2 - y1).max(0.0),
+                ch,
+            });
+        } else {
+            glyphs.push(barepdf_core::GlyphRect {
+                x: 0.0,
+                y: 0.0,
+                width: 0.0,
+                height: 0.0,
+                ch,
+            });
+        }
+    }
+
+    let links = extract_page_links(page, page_index)?;
+
+    Ok(barepdf_core::PageTextGeometry {
+        page_index,
+        glyphs,
+        links,
+    })
 }
 
 fn extract_page_links(
@@ -895,8 +938,11 @@ fn validate_loaded_page_count(raw_len: PdfPageIndex) -> Result<PageCount, PdfErr
     })?;
     let page_count = PageCount::new(count)
         .ok_or_else(|| PdfError::InvalidPdfReason("PDF contains no pages".into()))?;
-    barepdf_core::validate_document_page_count(page_count)
-        .map_err(|error| PdfError::InvalidPdfReason(error.to_string()))?;
+    barepdf_core::validate_document_page_count(page_count).map_err(|error| {
+        PdfError::InvalidPdf {
+            source: Arc::new(error),
+        }
+    })?;
     Ok(page_count)
 }
 
@@ -1235,9 +1281,10 @@ fn bounded_link_page_index(raw_page_index: i32) -> Option<PageIndex> {
 mod tests {
     use super::{
         bounded_link_page_index, coalesce_glyphs_into_spans, validate_form_field_text_bytes,
-        validate_glyph_count, validate_loaded_page_count, validate_outline_limits, RawGlyph,
-        ZeroizingFfiPassword,
+        validate_glyph_count, validate_loaded_page_count, validate_outline_limits, PdfiumEngine,
+        RawGlyph, ZeroizingFfiPassword,
     };
+    use crate::backend::PdfBackend;
     use barepdf_core::limits::{
         sanitize_render_dimensions, MAX_DOCUMENT_PAGES, MAX_FORM_FIELD_VALUE_BYTES,
         MAX_PASSWORD_BYTES, MAX_TEXT_GLYPHS_PER_PAGE,
@@ -1283,10 +1330,10 @@ mod tests {
         );
         let over_limit =
             PdfPageIndex::try_from(MAX_DOCUMENT_PAGES + 1).expect("fits in PdfPageIndex");
-        assert!(matches!(
-            validate_loaded_page_count(over_limit),
-            Err(PdfError::InvalidPdfReason(_))
-        ));
+        let err = validate_loaded_page_count(over_limit)
+            .expect_err("page count exceeding MAX_DOCUMENT_PAGES must fail");
+        assert!(matches!(err, PdfError::InvalidPdf { .. }));
+        assert!(std::error::Error::source(&err).is_some());
     }
 
     #[test]
@@ -1405,5 +1452,49 @@ mod tests {
             None
         );
         assert_eq!(bounded_link_page_index(i32::MAX), None);
+    }
+
+    #[test]
+    fn validate_loaded_page_count_preserves_source_chain_on_limit_error() {
+        use std::error::Error as _;
+
+        let over_limit = i32::try_from(barepdf_core::MAX_DOCUMENT_PAGES + 1).expect("fits in i32");
+        let err = validate_loaded_page_count(over_limit)
+            .expect_err("page count exceeding MAX_DOCUMENT_PAGES must fail");
+        assert!(matches!(err, PdfError::InvalidPdf { .. }));
+        assert!(err.source().is_some());
+    }
+
+    #[test]
+    fn extract_text_and_spans_matches_separate_calls() {
+        let engine = PdfiumEngine::new().expect("PDFium engine initializes");
+        let pdf = b"%PDF-1.4\n\
+1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n\
+2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n\
+3 0 obj\n<< /Type /Page /Parent 2 0 R /Resources << /Font << /F1 4 0 R >> >> /MediaBox [0 0 300 200] /Contents 5 0 R >>\nendobj\n\
+4 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n\
+5 0 obj\n<< /Length 44 >>\nstream\nBT /F1 12 Tf 20 100 Td (BarePDF Test) Tj ET\nendstream\nendobj\n\
+xref\n0 6\n\
+0000000000 65535 f \n\
+0000000009 00000 n \n\
+0000000058 00000 n \n\
+0000000115 00000 n \n\
+0000000241 00000 n \n\
+0000000311 00000 n \n\
+trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n405\n%%EOF\n"
+            .to_vec();
+        let doc = engine.open_bytes(pdf, None).expect("open synthetic pdf");
+        let (combined_text, combined_spans) = doc
+            .extract_text_and_spans(PageIndex::zero())
+            .expect("extract_text_and_spans succeeds");
+        let separate_text = doc
+            .extract_text(PageIndex::zero())
+            .expect("extract_text succeeds");
+        let separate_spans = doc
+            .extract_text_spans(PageIndex::zero())
+            .expect("extract_text_spans succeeds");
+        assert_eq!(combined_text, separate_text);
+        assert_eq!(combined_spans, separate_spans);
+        assert!(combined_text.contains("BarePDF Test"));
     }
 }

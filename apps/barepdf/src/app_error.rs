@@ -1,6 +1,7 @@
 use crate::infrastructure::PreferencesLoadError;
 use barepdf_core::PdfError;
 use barepdf_pdf::conversion::ConversionError;
+use barepdf_render::RenderError;
 use std::process::ExitCode;
 
 #[derive(Debug, thiserror::Error)]
@@ -12,6 +13,10 @@ pub enum AppError {
     #[error(transparent)]
     Preferences(#[from] PreferencesLoadError),
     #[error(transparent)]
+    Render(#[from] RenderError),
+    #[error(transparent)]
+    Io(#[from] std::io::Error),
+    #[error(transparent)]
     Slint(#[from] slint::PlatformError),
     #[error("{0}")]
     InvalidArguments(String),
@@ -22,9 +27,12 @@ impl AppError {
     pub fn exit_code(&self) -> ExitCode {
         match self {
             Self::InvalidArguments(_) => ExitCode::from(2),
-            Self::Pdf(_) | Self::Conversion(_) | Self::Preferences(_) | Self::Slint(_) => {
-                ExitCode::from(1)
-            }
+            Self::Pdf(_)
+            | Self::Conversion(_)
+            | Self::Preferences(_)
+            | Self::Render(_)
+            | Self::Io(_)
+            | Self::Slint(_) => ExitCode::from(1),
         }
     }
 }

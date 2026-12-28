@@ -102,7 +102,7 @@ impl PrintController {
             title,
             range,
             copies,
-            sink: Some(sink),
+            sink,
             cancel,
         });
         if result.is_err() {
@@ -140,6 +140,24 @@ impl PrintController {
         }
     }
 
+    pub(crate) fn request_shutdown(&mut self) {
+        let _ = self.cancel();
+        self.active = None;
+        self.stopped = true;
+        self.worker.request_shutdown();
+    }
+
+    pub(crate) fn shutdown_until(
+        &mut self,
+        deadline: std::time::Instant,
+    ) -> Result<(), PrintServiceError> {
+        let _ = self.cancel();
+        self.active = None;
+        self.stopped = true;
+        self.worker.shutdown_until(deadline)
+    }
+
+    #[cfg(test)]
     pub(crate) fn shutdown(&mut self) -> Result<(), PrintServiceError> {
         let _ = self.cancel();
         self.active = None;

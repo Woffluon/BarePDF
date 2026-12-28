@@ -54,20 +54,22 @@ fn resolve_profile_index(preferences: &UserPreferences, id: &str) -> Option<usiz
     (!preferences.custom_themes.is_empty()).then_some(0)
 }
 
-fn ensure_studio_target_active_mut<'a>(
-    app: &'a mut AppState,
-    window: &AppWindow,
-) -> Option<&'a mut CustomThemeProfile> {
-    let target_id = studio_target_profile(&app.preferences).map(|p| p.id.clone())?;
+fn ensure_studio_target_active_mut(app: &mut AppState) -> (Option<&mut CustomThemeProfile>, bool) {
+    let Some(target_id) = studio_target_profile(&app.preferences).map(|p| p.id.clone()) else {
+        return (None, false);
+    };
+    let mut reset_tint = false;
     if app.preferences.active_custom_theme_id.as_deref() != Some(target_id.as_str()) {
         app.preferences.active_custom_theme_id = Some(target_id.clone());
         app.preferences.paper_tint = 0;
-        window.set_paper_tint(0);
+        reset_tint = true;
     }
-    app.preferences
+    let profile = app
+        .preferences
         .custom_themes
         .iter_mut()
-        .find(|p| p.id == target_id)
+        .find(|p| p.id == target_id);
+    (profile, reset_tint)
 }
 
 fn sanitize_export_filename(name: &str) -> String {
@@ -138,13 +140,15 @@ pub(super) fn connect_theme_callbacks(
     let preferences_path_theme = preferences_path.to_path_buf();
     window.on_request_change_theme(move |index| {
         let theme = theme_from_index(index);
+        let window = weak.upgrade();
+        if let Some(ref window) = window {
+            window.set_paper_tint(0);
+        }
         let mut app = state_theme.borrow_mut();
         app.preferences.theme = theme;
         app.preferences.active_custom_theme_id = None;
         app.preferences.paper_tint = 0;
-        let window = weak.upgrade();
         if let Some(ref window) = window {
-            window.set_paper_tint(0);
             apply_active_theme(window, &app.preferences);
             refresh_custom_theme_models(&app, window, true);
         }
@@ -157,9 +161,11 @@ pub(super) fn connect_theme_callbacks(
         let Some(window) = weak.upgrade() else {
             return;
         };
-        let app = state_open_studio.borrow();
         window.set_studio_status_message(SharedString::default());
-        refresh_custom_theme_models(&app, &window, true);
+        {
+            let app = state_open_studio.borrow();
+            refresh_custom_theme_models(&app, &window, true);
+        }
         window.set_theme_studio_open(true);
     });
 
@@ -170,22 +176,27 @@ pub(super) fn connect_theme_callbacks(
         let Some(window) = weak.upgrade() else {
             return;
         };
-        let mut app = state_select.borrow_mut();
-        if !app
-            .preferences
-            .custom_themes
-            .iter()
-            .any(|p| p.id == id.as_str())
-        {
-            return;
+        let found = {
+            let mut app = state_select.borrow_mut();
+            if !app
+                .preferences
+                .custom_themes
+                .iter()
+                .any(|p| p.id == id.as_str())
+            {
+                return;
+            }
+            app.preferences.active_custom_theme_id = Some(id.to_string());
+            app.preferences.paper_tint = 0;
+            apply_active_theme(&window, &app.preferences);
+            refresh_custom_theme_models(&app, &window, true);
+            persist_preferences(&app.preferences, &prefs_select, Some(&window));
+            true
+        };
+        if found {
+            window.set_paper_tint(0);
+            window.set_studio_status_message(SharedString::default());
         }
-        app.preferences.active_custom_theme_id = Some(id.to_string());
-        app.preferences.paper_tint = 0;
-        window.set_paper_tint(0);
-        window.set_studio_status_message(SharedString::default());
-        apply_active_theme(&window, &app.preferences);
-        refresh_custom_theme_models(&app, &window, true);
-        persist_preferences(&app.preferences, &prefs_select, Some(&window));
     });
 
     let weak = window.as_weak();
@@ -195,28 +206,33 @@ pub(super) fn connect_theme_callbacks(
         let Some(window) = weak.upgrade() else {
             return;
         };
-        let mut app = state_create.borrow_mut();
-        let lang = app.preferences.language.resolve();
-        if app.preferences.custom_themes.len() >= MAX_CUSTOM_THEMES {
-            window.set_studio_status_message(SharedString::from(t(
-                lang,
-                "theme.studio.status.limit",
-            )));
-            return;
+        let limit_msg = {
+            let mut app = state_create.borrow_mut();
+            let lang = app.preferences.language.resolve();
+            if app.preferences.custom_themes.len() >= MAX_CUSTOM_THEMES {
+                Some(t(lang, "theme.studio.status.limit"))
+            } else {
+                let mode = theme_from_index(preset_index);
+                let id =
+                    make_unique_custom_theme_id(&app.preferences.custom_themes, preset_slug(mode));
+                let name = t(lang, "theme.studio.default_name")
+                    .replace("{name}", preset_display_name(lang, mode));
+                let profile = CustomThemeProfile::from_preset(mode, id.clone(), name);
+                app.preferences.custom_themes.push(profile);
+                app.preferences.active_custom_theme_id = Some(id);
+                app.preferences.paper_tint = 0;
+                apply_active_theme(&window, &app.preferences);
+                refresh_custom_theme_models(&app, &window, true);
+                persist_preferences(&app.preferences, &prefs_create, Some(&window));
+                None
+            }
+        };
+        if let Some(msg) = limit_msg {
+            window.set_studio_status_message(SharedString::from(msg));
+        } else {
+            window.set_paper_tint(0);
+            window.set_studio_status_message(SharedString::default());
         }
-        let mode = theme_from_index(preset_index);
-        let id = make_unique_custom_theme_id(&app.preferences.custom_themes, preset_slug(mode));
-        let name =
-            t(lang, "theme.studio.default_name").replace("{name}", preset_display_name(lang, mode));
-        let profile = CustomThemeProfile::from_preset(mode, id.clone(), name);
-        app.preferences.custom_themes.push(profile);
-        app.preferences.active_custom_theme_id = Some(id);
-        app.preferences.paper_tint = 0;
-        window.set_paper_tint(0);
-        window.set_studio_status_message(SharedString::default());
-        apply_active_theme(&window, &app.preferences);
-        refresh_custom_theme_models(&app, &window, true);
-        persist_preferences(&app.preferences, &prefs_create, Some(&window));
     });
 
     let weak = window.as_weak();
@@ -226,32 +242,36 @@ pub(super) fn connect_theme_callbacks(
         let Some(window) = weak.upgrade() else {
             return;
         };
-        let mut app = state_dup.borrow_mut();
-        let lang = app.preferences.language.resolve();
-        if app.preferences.custom_themes.len() >= MAX_CUSTOM_THEMES {
-            window.set_studio_status_message(SharedString::from(t(
-                lang,
-                "theme.studio.status.limit",
-            )));
-            return;
+        let limit_msg = {
+            let mut app = state_dup.borrow_mut();
+            let lang = app.preferences.language.resolve();
+            if app.preferences.custom_themes.len() >= MAX_CUSTOM_THEMES {
+                Some(t(lang, "theme.studio.status.limit"))
+            } else {
+                let Some(idx) = resolve_profile_index(&app.preferences, id.as_str()) else {
+                    return;
+                };
+                let Some(mut copy) = app.preferences.custom_themes.get(idx).cloned() else {
+                    return;
+                };
+                copy.id = make_unique_custom_theme_id(&app.preferences.custom_themes, &copy.id);
+                copy.name = t(lang, "theme.studio.copy_suffix").replace("{name}", &copy.name);
+                copy.sanitize();
+                app.preferences.active_custom_theme_id = Some(copy.id.clone());
+                app.preferences.custom_themes.push(copy);
+                app.preferences.paper_tint = 0;
+                apply_active_theme(&window, &app.preferences);
+                refresh_custom_theme_models(&app, &window, true);
+                persist_preferences(&app.preferences, &prefs_dup, Some(&window));
+                None
+            }
+        };
+        if let Some(msg) = limit_msg {
+            window.set_studio_status_message(SharedString::from(msg));
+        } else {
+            window.set_paper_tint(0);
+            window.set_studio_status_message(SharedString::default());
         }
-        let Some(idx) = resolve_profile_index(&app.preferences, id.as_str()) else {
-            return;
-        };
-        let Some(mut copy) = app.preferences.custom_themes.get(idx).cloned() else {
-            return;
-        };
-        copy.id = make_unique_custom_theme_id(&app.preferences.custom_themes, &copy.id);
-        copy.name = t(lang, "theme.studio.copy_suffix").replace("{name}", &copy.name);
-        copy.sanitize();
-        app.preferences.active_custom_theme_id = Some(copy.id.clone());
-        app.preferences.custom_themes.push(copy);
-        app.preferences.paper_tint = 0;
-        window.set_paper_tint(0);
-        window.set_studio_status_message(SharedString::default());
-        apply_active_theme(&window, &app.preferences);
-        refresh_custom_theme_models(&app, &window, true);
-        persist_preferences(&app.preferences, &prefs_dup, Some(&window));
     });
 
     let weak = window.as_weak();
@@ -305,20 +325,23 @@ pub(super) fn connect_theme_callbacks(
         let Some(window) = weak.upgrade() else {
             return;
         };
-        let mut app = state_delete.borrow_mut();
-        let Some(idx) = resolve_profile_index(&app.preferences, id.as_str()) else {
-            return;
+        let lang = {
+            let mut app = state_delete.borrow_mut();
+            let Some(idx) = resolve_profile_index(&app.preferences, id.as_str()) else {
+                return;
+            };
+            let removed = app.preferences.custom_themes.remove(idx);
+            if app.preferences.active_custom_theme_id.as_deref() == Some(removed.id.as_str()) {
+                app.preferences.active_custom_theme_id = None;
+            }
+            let lang = app.preferences.language.resolve();
+            apply_active_theme(&window, &app.preferences);
+            refresh_custom_theme_models(&app, &window, true);
+            persist_preferences(&app.preferences, &prefs_delete, Some(&window));
+            lang
         };
-        let removed = app.preferences.custom_themes.remove(idx);
-        if app.preferences.active_custom_theme_id.as_deref() == Some(removed.id.as_str()) {
-            app.preferences.active_custom_theme_id = None;
-        }
-        let lang = app.preferences.language.resolve();
         window
             .set_studio_status_message(SharedString::from(t(lang, "theme.studio.status.deleted")));
-        apply_active_theme(&window, &app.preferences);
-        refresh_custom_theme_models(&app, &window, true);
-        persist_preferences(&app.preferences, &prefs_delete, Some(&window));
     });
 
     let weak = window.as_weak();
@@ -328,19 +351,22 @@ pub(super) fn connect_theme_callbacks(
         let Some(window) = weak.upgrade() else {
             return;
         };
-        let mut app = state_reset.borrow_mut();
-        let Some(idx) = resolve_profile_index(&app.preferences, id.as_str()) else {
-            return;
+        let lang = {
+            let mut app = state_reset.borrow_mut();
+            let Some(idx) = resolve_profile_index(&app.preferences, id.as_str()) else {
+                return;
+            };
+            let Some(theme) = app.preferences.custom_themes.get_mut(idx) else {
+                return;
+            };
+            theme.reset_to_preset();
+            let lang = app.preferences.language.resolve();
+            apply_active_theme(&window, &app.preferences);
+            refresh_custom_theme_models(&app, &window, true);
+            persist_preferences(&app.preferences, &prefs_reset, Some(&window));
+            lang
         };
-        let Some(theme) = app.preferences.custom_themes.get_mut(idx) else {
-            return;
-        };
-        theme.reset_to_preset();
-        let lang = app.preferences.language.resolve();
         window.set_studio_status_message(SharedString::from(t(lang, "theme.studio.status.reset")));
-        apply_active_theme(&window, &app.preferences);
-        refresh_custom_theme_models(&app, &window, true);
-        persist_preferences(&app.preferences, &prefs_reset, Some(&window));
     });
 
     let weak = window.as_weak();
@@ -366,17 +392,26 @@ pub(super) fn connect_theme_callbacks(
         let Some(window) = weak.upgrade() else {
             return;
         };
-        let mut app = state_hsv.borrow_mut();
         let slot = usize::try_from(window.get_studio_selected_slot())
             .unwrap_or(0)
             .min(CustomThemeProfile::TOTAL_SLOT_COUNT - 1);
         let rgb = hsv_to_rgb(h, s, v);
         let hex = format_hex_rgb(rgb);
-        let Some(profile) = ensure_studio_target_active_mut(&mut app, &window) else {
-            return;
+        let reset_tint = {
+            let mut app = state_hsv.borrow_mut();
+            let (profile, reset_tint) = ensure_studio_target_active_mut(&mut app);
+            let Some(profile) = profile else {
+                return;
+            };
+            if !profile.set_slot_hex(slot, &hex) {
+                return;
+            }
+            apply_active_theme(&window, &app.preferences);
+            refresh_custom_theme_models(&app, &window, false);
+            reset_tint
         };
-        if !profile.set_slot_hex(slot, &hex) {
-            return;
+        if reset_tint {
+            window.set_paper_tint(0);
         }
         window.set_studio_picker_h(if h.is_finite() {
             h.rem_euclid(360.0)
@@ -394,9 +429,6 @@ pub(super) fn connect_theme_callbacks(
             0.0
         });
         window.set_studio_status_message(SharedString::default());
-        apply_active_theme(&window, &app.preferences);
-        refresh_custom_theme_models(&app, &window, false);
-        drop(app);
         let state_debounced = state_hsv.clone();
         let prefs_debounced = prefs_hsv.clone();
         let weak_debounced = window.as_weak();
@@ -418,26 +450,34 @@ pub(super) fn connect_theme_callbacks(
         let Some(window) = weak.upgrade() else {
             return;
         };
-        let mut app = state_hex.borrow_mut();
-        let lang = app.preferences.language.resolve();
-        let Some(normalized) = normalize_hex_color(raw_hex.as_str()) else {
-            window.set_studio_status_message(SharedString::from(t(
-                lang,
-                "theme.studio.status.invalid_hex",
-            )));
-            return;
-        };
         let slot = usize::try_from(window.get_studio_selected_slot())
             .unwrap_or(0)
             .min(CustomThemeProfile::TOTAL_SLOT_COUNT - 1);
-        let Some(profile) = ensure_studio_target_active_mut(&mut app, &window) else {
-            return;
+        let outcome = {
+            let mut app = state_hex.borrow_mut();
+            let lang = app.preferences.language.resolve();
+            let Some(normalized) = normalize_hex_color(raw_hex.as_str()) else {
+                drop(app);
+                window.set_studio_status_message(SharedString::from(t(
+                    lang,
+                    "theme.studio.status.invalid_hex",
+                )));
+                return;
+            };
+            let (profile, reset_tint) = ensure_studio_target_active_mut(&mut app);
+            let Some(profile) = profile else {
+                return;
+            };
+            let _ = profile.set_slot_hex(slot, &normalized);
+            apply_active_theme(&window, &app.preferences);
+            refresh_custom_theme_models(&app, &window, true);
+            persist_preferences(&app.preferences, &prefs_hex, Some(&window));
+            reset_tint
         };
-        let _ = profile.set_slot_hex(slot, &normalized);
+        if outcome {
+            window.set_paper_tint(0);
+        }
         window.set_studio_status_message(SharedString::default());
-        apply_active_theme(&window, &app.preferences);
-        refresh_custom_theme_models(&app, &window, true);
-        persist_preferences(&app.preferences, &prefs_hex, Some(&window));
     });
 
     let weak = window.as_weak();
@@ -450,17 +490,24 @@ pub(super) fn connect_theme_callbacks(
         let Ok(slot_idx) = usize::try_from(slot) else {
             return;
         };
-        let mut app = state_reset_slot.borrow_mut();
-        let Some(profile) = ensure_studio_target_active_mut(&mut app, &window) else {
-            return;
+        let reset_tint = {
+            let mut app = state_reset_slot.borrow_mut();
+            let (profile, reset_tint) = ensure_studio_target_active_mut(&mut app);
+            let Some(profile) = profile else {
+                return;
+            };
+            if !profile.reset_slot(slot_idx) {
+                return;
+            }
+            apply_active_theme(&window, &app.preferences);
+            refresh_custom_theme_models(&app, &window, true);
+            persist_preferences(&app.preferences, &prefs_reset_slot, Some(&window));
+            reset_tint
         };
-        if !profile.reset_slot(slot_idx) {
-            return;
+        if reset_tint {
+            window.set_paper_tint(0);
         }
         window.set_studio_status_message(SharedString::default());
-        apply_active_theme(&window, &app.preferences);
-        refresh_custom_theme_models(&app, &window, true);
-        persist_preferences(&app.preferences, &prefs_reset_slot, Some(&window));
     });
 
     let weak = window.as_weak();

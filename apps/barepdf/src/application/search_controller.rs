@@ -91,12 +91,15 @@ pub fn get_scroll_target_for_match(
 }
 
 #[cfg(test)]
-#[allow(deprecated)]
 mod tests {
     use super::*;
     use barepdf_core::layout::PageLayoutBox;
     use barepdf_core::types::GlyphRect;
     use barepdf_core::types::PageIndex;
+
+    fn page(raw: u32) -> PageIndex {
+        PageIndex::checked_new(raw).expect("test page index within bounds")
+    }
 
     #[test]
     fn execute_search_finds_matches_across_pages() {
@@ -104,7 +107,7 @@ mod tests {
         geometries.insert(
             0,
             PageTextGeometry {
-                page_index: PageIndex::from_raw(0),
+                page_index: page(0),
                 glyphs: vec![
                     GlyphRect {
                         x: 0.0,
@@ -185,7 +188,7 @@ mod tests {
     #[test]
     fn get_scroll_target_computes_correct_offset() {
         let match_item = SearchMatch {
-            page_index: PageIndex::from_raw(1),
+            page_index: page(1),
             match_index_in_doc: 0,
             char_range: 0..1,
             glyph_boxes: vec![GlyphRect {
@@ -200,13 +203,13 @@ mod tests {
         let layout = ContinuousLayout {
             pages: vec![
                 PageLayoutBox {
-                    page_index: PageIndex::from_raw(0),
+                    page_index: page(0),
                     y_offset: 0.0,
                     width: 100,
                     height: 100,
                 },
                 PageLayoutBox {
-                    page_index: PageIndex::from_raw(1),
+                    page_index: page(1),
                     y_offset: 110.0,
                     width: 100,
                     height: 100,

@@ -60,25 +60,26 @@ pub(crate) fn apply_rotation_to_dimensions(
 
 pub(crate) fn sync_presentation_page_dimensions(app: &AppState, window: &AppWindow) {
     let raw_dims = app
-        .page_dimensions
-        .get(app.current_page as usize)
+        .page_dimensions()
+        .get(app.current_page().get() as usize)
         .copied()
-        .unwrap_or(app.first_page_dimensions);
-    let (pw, ph) = apply_rotation_to_dimensions(raw_dims, app.rotation);
+        .unwrap_or_else(|| app.first_page_dimensions());
+    let (pw, ph) = apply_rotation_to_dimensions(raw_dims, app.rotation());
     window.set_presentation_page_width(pw);
     window.set_presentation_page_height(ph);
 }
 
 fn sync_spread_page_properties(app: &mut AppState, window: &AppWindow) {
     let (first_page, second_page) =
-        spread_pages(app.viewing_mode, app.current_page, app.page_count());
+        spread_pages(app.viewing_mode, app.current_page().get(), app.page_count());
+    let first_dims = app.first_page_dimensions();
     if let Some(page) = app.layout.pages.get(first_page as usize) {
         window.set_page_display_width(page.width as f32);
         window.set_page_display_height(page.height as f32);
         let page_width = app
-            .page_dimensions
+            .page_dimensions()
             .get(first_page as usize)
-            .map_or(app.first_page_dimensions.0, |dimensions| dimensions.0)
+            .map_or(first_dims.0, |dimensions| dimensions.0)
             .max(1.0);
         let effective_zoom = page.width as f32 / page_width;
         window.set_zoom_str(SharedString::from(format!(
@@ -118,7 +119,8 @@ pub(crate) fn refresh_page_model(app: &mut AppState, window: &AppWindow) {
     let existing_model = window.get_visible_pages();
     let reuse_in_place = existing_model.row_count() == indices.len();
     let mut new_items = (!reuse_in_place).then(|| Vec::with_capacity(indices.len()));
-    for (row, &index) in indices.iter().enumerate() {
+    for (row, &page_index_typed) in indices.iter().enumerate() {
+        let index = page_index_typed.get();
         let Some((page_w, page_h, y_offset)) = app
             .layout
             .pages
@@ -205,10 +207,10 @@ fn build_free_texts_model(
         .iter()
         .map(|ft| {
             let (pw, ph) = app
-                .page_dimensions
+                .page_dimensions()
                 .get(ft.page_index.get() as usize)
                 .copied()
-                .unwrap_or(app.first_page_dimensions);
+                .unwrap_or_else(|| app.first_page_dimensions());
             let x_ratio = if pw > 0.0 {
                 (ft.x / pw).clamp(0.0, 1.0)
             } else {
@@ -252,7 +254,7 @@ pub(crate) fn refresh_annotation_overlays(app: &mut AppState, window: &AppWindow
     window.set_has_unsaved_annotations(has_unsaved);
 
     let (first_page, second_page) =
-        spread_pages(app.viewing_mode, app.current_page, app.page_count());
+        spread_pages(app.viewing_mode, app.current_page().get(), app.page_count());
     if let Some(stroke) = app.drawing.active_stroke.clone() {
         let stroke_page = stroke.page.get();
         window.set_current_annotation_page_index(stroke_page as i32);
@@ -303,7 +305,10 @@ pub(crate) fn refresh_annotation_overlays(app: &mut AppState, window: &AppWindow
         for page_idx in 0..page_count {
             if page_idx == first_page {
                 overlays.push(Image::default());
-            } else if touched.contains(&page_idx) && visible.contains(&page_idx) {
+            } else if touched.contains(&page_idx)
+                && barepdf_core::PageIndex::checked_new(page_idx)
+                    .is_some_and(|p| visible.contains(&p))
+            {
                 overlays.push(committed_overlay_cached(app, page_idx));
             } else {
                 overlays.push(Image::default());
@@ -345,6 +350,7 @@ pub(crate) fn refresh_thumbnail_model(app: &mut AppState, window: &AppWindow) {
     let count = app.page_count() as usize;
     let active_doc = app.active_document();
     let existing_model = window.get_thumbnail_items();
+    let current_page = app.current_page().get();
     if active_doc.is_some()
         && app.tools.sidebar_thumbnails_document == active_doc
         && existing_model.row_count() == count
@@ -354,7 +360,7 @@ pub(crate) fn refresh_thumbnail_model(app: &mut AppState, window: &AppWindow) {
             let item = build_thumbnail_item_preserving(
                 app,
                 index,
-                index == app.current_page,
+                index == current_page,
                 existing.as_ref(),
             );
             if existing.as_ref().is_none_or(|prev| {
@@ -443,9 +449,7 @@ pub(crate) fn refresh_tab_model(app: &AppState, window: &AppWindow) {
 }
 
 pub(crate) fn is_current_page_bookmarked(app: &AppState) -> bool {
-    let Some(page) = barepdf_core::types::PageIndex::checked_new(app.current_page) else {
-        return false;
-    };
+    let page = app.current_page();
     let Some(path) = app
         .application
         .tabs
@@ -498,7 +502,7 @@ pub(crate) fn refresh_thumbnail_row(app: &mut AppState, window: &AppWindow, inde
         let item = build_thumbnail_item_preserving(
             app,
             index,
-            index == app.current_page,
+            index == app.current_page().get(),
             existing.as_ref(),
         );
         model.set_row_data(index as usize, item);
@@ -541,8 +545,9 @@ pub(crate) fn refresh_thumbnail_selection(
     previous_page: u32,
 ) {
     refresh_thumbnail_row(app, window, previous_page);
-    if previous_page != app.current_page {
-        refresh_thumbnail_row(app, window, app.current_page);
+    let current = app.current_page().get();
+    if previous_page != current {
+        refresh_thumbnail_row(app, window, current);
     }
 }
 
@@ -560,7 +565,7 @@ pub(crate) fn compute_thumbnail_dimensions(width: f32, height: f32) -> (f32, f32
 }
 
 fn thumbnail_item(app: &mut AppState, index: u32) -> ThumbnailItem {
-    build_thumbnail_item(app, index, index == app.current_page)
+    build_thumbnail_item(app, index, index == app.current_page().get())
 }
 
 fn build_thumbnail_item_preserving(
@@ -583,10 +588,10 @@ fn build_thumbnail_item_preserving(
 
 fn build_thumbnail_item(app: &mut AppState, index: u32, is_selected: bool) -> ThumbnailItem {
     let (width, height) = app
-        .page_dimensions
+        .page_dimensions()
         .get(index as usize)
         .copied()
-        .unwrap_or(app.first_page_dimensions);
+        .unwrap_or_else(|| app.first_page_dimensions());
     let (display_width, display_height) = compute_thumbnail_dimensions(width, height);
     let image = app.active_document().and_then(|document| {
         app.thumbnail_images
@@ -721,7 +726,6 @@ pub(crate) fn refresh_custom_theme_models(
 }
 
 #[cfg(test)]
-#[allow(deprecated)]
 mod tests {
     use super::super::rasterizer::{
         blend_pixel_safe, compute_overlay_dimensions, draw_capsule_segment_aa,
@@ -729,43 +733,52 @@ mod tests {
         PAGE_ANNOTATION_BUDGET,
     };
     use super::*;
-    use crate::application::{DocumentState, ReadyDocument};
+    use crate::application::ReadyDocument;
     use crate::presentation::test_support::run_on_ui_thread;
-    use barepdf_core::{InkStroke, SignaturePayload};
+    use barepdf_core::{InkStroke, PageIndex, SignaturePayload};
     use slint::{Model, Rgba8Pixel, SharedPixelBuffer};
     use std::path::PathBuf;
+    use std::sync::Arc;
     use std::time::Instant;
+
+    fn doc_id(raw: u64) -> barepdf_core::DocumentId {
+        barepdf_core::DocumentId::new(raw).expect("non-zero test document id")
+    }
+
+    fn page(raw: u32) -> PageIndex {
+        PageIndex::checked_new(raw).expect("test page index within bounds")
+    }
 
     fn sketch_500_page_continuous_app() -> AppState {
         let mut app = AppState::new(barepdf_core::UserPreferences::default());
-        let doc_id = barepdf_core::DocumentId::new(42);
+        let doc = doc_id(42);
         app.application
             .tabs
             .open(PathBuf::from("doc.pdf"), "doc.pdf".to_string());
         if let Some(tab) = app.application.tabs.active_mut() {
-            tab.document = Some(DocumentState::Ready(ReadyDocument::new(
-                doc_id,
+            tab.document.active = Some(ReadyDocument::new(
+                doc,
                 PathBuf::from("doc.pdf"),
                 barepdf_core::PageCount::new(500).expect("500 <= MAX_DOCUMENT_PAGES"),
                 Instant::now(),
-            )));
+            ));
         }
         app.viewport_width = 1200;
         app.viewport_height = 900;
-        app.first_page_dimensions = (600.0, 800.0);
-        app.page_dimensions = std::sync::Arc::new(vec![(600.0, 800.0); 500]);
+        app.set_first_page_dimensions((600.0, 800.0));
+        app.set_page_dimensions(Arc::new(vec![(600.0, 800.0); 500]));
         app.viewing_mode = ViewingMode::ContinuousVertical;
-        let pages = app.drawing.annotations.entry(doc_id).or_default();
+        let pages = app.drawing.annotations.entry(doc).or_default();
         for page_index in [0u32, 1u32] {
             pages.strokes.push(barepdf_core::InkStroke {
-                page: barepdf_core::PageIndex::from_raw(page_index),
+                page: page(page_index),
                 points: vec![(0.1, 0.1), (0.6, 0.6)],
                 color: barepdf_core::InkColor::Black,
                 width_pts: 2.0,
             });
         }
         pages.strokes.push(barepdf_core::InkStroke {
-            page: barepdf_core::PageIndex::from_raw(499),
+            page: page(499),
             points: vec![(0.2, 0.2), (0.7, 0.7)],
             color: barepdf_core::InkColor::Black,
             width_pts: 2.0,
@@ -915,21 +928,21 @@ mod tests {
     fn refresh_tool_thumbnails_writes_tool_model_and_preserves_sidebar_selection() {
         run_on_ui_thread(move || {
             let mut app = AppState::new(barepdf_core::UserPreferences::default());
-            let doc_id = barepdf_core::DocumentId::new(77);
+            let doc = doc_id(77);
             app.application
                 .tabs
                 .open(PathBuf::from("a4.pdf"), "a4.pdf".to_string());
             if let Some(tab) = app.application.tabs.active_mut() {
-                tab.document = Some(DocumentState::Ready(ReadyDocument::new(
-                    doc_id,
+                tab.document.active = Some(ReadyDocument::new(
+                    doc,
                     PathBuf::from("a4.pdf"),
                     barepdf_core::PageCount::new(4).expect("4 pages"),
                     Instant::now(),
-                )));
+                ));
             }
-            app.current_page = 0;
-            app.first_page_dimensions = (595.0, 842.0);
-            app.page_dimensions = std::sync::Arc::new(vec![(595.0, 842.0); 4]);
+            app.set_current_page(page(0));
+            app.set_first_page_dimensions((595.0, 842.0));
+            app.set_page_dimensions(Arc::new(vec![(595.0, 842.0); 4]));
 
             let window = barepdf_ui::AppWindow::new().expect("slint app window");
             refresh_thumbnail_model(&mut app, &window);
@@ -959,20 +972,20 @@ mod tests {
     fn refresh_tool_thumbnail_row_preserves_selection_and_updates_reorder_items() {
         run_on_ui_thread(move || {
             let mut app = AppState::new(barepdf_core::UserPreferences::default());
-            let doc_id = barepdf_core::DocumentId::new(88);
+            let doc = doc_id(88);
             app.application
                 .tabs
                 .open(PathBuf::from("doc.pdf"), "doc.pdf".to_string());
             if let Some(tab) = app.application.tabs.active_mut() {
-                tab.document = Some(DocumentState::Ready(ReadyDocument::new(
-                    doc_id,
+                tab.document.active = Some(ReadyDocument::new(
+                    doc,
                     PathBuf::from("doc.pdf"),
                     barepdf_core::PageCount::new(3).expect("3 pages"),
                     Instant::now(),
-                )));
+                ));
             }
-            app.first_page_dimensions = (612.0, 792.0);
-            app.page_dimensions = std::sync::Arc::new(vec![(612.0, 792.0); 3]);
+            app.set_first_page_dimensions((612.0, 792.0));
+            app.set_page_dimensions(Arc::new(vec![(612.0, 792.0); 3]));
 
             let window = barepdf_ui::AppWindow::new().expect("slint app window");
             refresh_tool_thumbnails(&window, &mut app, "3");
@@ -993,13 +1006,8 @@ mod tests {
 
             let mut buf = SharedPixelBuffer::<Rgba8Pixel>::new(2, 2);
             buf.make_mut_bytes().fill(200);
-            app.thumbnail_images.insert(
-                doc_id,
-                2,
-                RenderKind::Thumbnail,
-                Image::from_rgba8(buf),
-                16,
-            );
+            app.thumbnail_images
+                .insert(doc, 2, RenderKind::Thumbnail, Image::from_rgba8(buf), 16);
 
             refresh_tool_thumbnail_row(&mut app, &window, 2);
 
@@ -1018,28 +1026,28 @@ mod tests {
     fn refresh_thumbnail_selection_and_rows_preserve_existing_bitmap_on_cache_miss() {
         run_on_ui_thread(move || {
             let mut app = AppState::new(barepdf_core::UserPreferences::default());
-            let doc_id = barepdf_core::DocumentId::new(89);
+            let doc = doc_id(89);
             app.application.tabs.open(
                 PathBuf::from("keep-bitmap.pdf"),
                 "keep-bitmap.pdf".to_string(),
             );
             if let Some(tab) = app.application.tabs.active_mut() {
-                tab.document = Some(DocumentState::Ready(ReadyDocument::new(
-                    doc_id,
+                tab.document.active = Some(ReadyDocument::new(
+                    doc,
                     PathBuf::from("keep-bitmap.pdf"),
                     barepdf_core::PageCount::new(3).expect("3 pages"),
                     Instant::now(),
-                )));
+                ));
             }
-            app.first_page_dimensions = (612.0, 792.0);
-            app.page_dimensions = std::sync::Arc::new(vec![(612.0, 792.0); 3]);
+            app.set_first_page_dimensions((612.0, 792.0));
+            app.set_page_dimensions(Arc::new(vec![(612.0, 792.0); 3]));
 
             let mut buf = SharedPixelBuffer::<Rgba8Pixel>::new(2, 2);
             buf.make_mut_bytes().fill(180);
             let image = Image::from_rgba8(buf);
-            for page in 0..3 {
+            for p in 0..3 {
                 app.thumbnail_images
-                    .insert(doc_id, page, RenderKind::Thumbnail, image.clone(), 16);
+                    .insert(doc, p, RenderKind::Thumbnail, image.clone(), 16);
             }
 
             let window = barepdf_ui::AppWindow::new().expect("slint app window");
@@ -1047,12 +1055,12 @@ mod tests {
             refresh_tool_thumbnails(&window, &mut app, "");
 
             // Evict page 1 from thumbnail_images, simulating transient resize/eviction miss.
-            app.thumbnail_images.remove_page(doc_id, 1);
+            app.thumbnail_images.remove_page(doc, 1);
             assert!(!app
                 .thumbnail_images
-                .contains_key(doc_id, 1, RenderKind::Thumbnail));
+                .contains_key(doc, 1, RenderKind::Thumbnail));
 
-            app.current_page = 1;
+            app.set_current_page(page(1));
             refresh_thumbnail_selection(&mut app, &window, 0);
             refresh_tool_thumbnails(&window, &mut app, "2");
             refresh_tool_thumbnail_row(&mut app, &window, 1);
@@ -1077,40 +1085,40 @@ mod tests {
     fn refresh_page_model_updates_presentation_page_dimensions_with_rotation() {
         run_on_ui_thread(move || {
             let mut app = AppState::new(barepdf_core::UserPreferences::default());
-            let doc_id = barepdf_core::DocumentId::new(90);
+            let doc = doc_id(90);
             app.application
                 .tabs
                 .open(PathBuf::from("present.pdf"), "present.pdf".to_string());
             if let Some(tab) = app.application.tabs.active_mut() {
-                tab.document = Some(DocumentState::Ready(ReadyDocument::new(
-                    doc_id,
+                tab.document.active = Some(ReadyDocument::new(
+                    doc,
                     PathBuf::from("present.pdf"),
                     barepdf_core::PageCount::new(2).expect("2 pages"),
                     Instant::now(),
-                )));
+                ));
             }
-            app.first_page_dimensions = (600.0, 800.0);
-            app.page_dimensions = std::sync::Arc::new(vec![(600.0, 800.0), (400.0, 900.0)]);
+            app.set_first_page_dimensions((600.0, 800.0));
+            app.set_page_dimensions(Arc::new(vec![(600.0, 800.0), (400.0, 900.0)]));
             let window = barepdf_ui::AppWindow::new().expect("slint app window");
 
-            app.current_page = 0;
-            app.rotation = barepdf_core::Rotation::Degrees0;
+            app.set_current_page(page(0));
+            app.set_rotation(barepdf_core::Rotation::Degrees0);
             refresh_page_model(&mut app, &window);
             assert!((window.get_presentation_page_width() - 600.0).abs() < 0.01);
             assert!((window.get_presentation_page_height() - 800.0).abs() < 0.01);
 
-            app.rotation = barepdf_core::Rotation::Degrees90;
+            app.set_rotation(barepdf_core::Rotation::Degrees90);
             refresh_page_model(&mut app, &window);
             assert!((window.get_presentation_page_width() - 800.0).abs() < 0.01);
             assert!((window.get_presentation_page_height() - 600.0).abs() < 0.01);
 
-            app.current_page = 1;
-            app.rotation = barepdf_core::Rotation::Degrees270;
+            app.set_current_page(page(1));
+            app.set_rotation(barepdf_core::Rotation::Degrees270);
             refresh_page_model(&mut app, &window);
             assert!((window.get_presentation_page_width() - 900.0).abs() < 0.01);
             assert!((window.get_presentation_page_height() - 400.0).abs() < 0.01);
 
-            app.rotation = barepdf_core::Rotation::Degrees180;
+            app.set_rotation(barepdf_core::Rotation::Degrees180);
             refresh_page_model(&mut app, &window);
             assert!((window.get_presentation_page_width() - 400.0).abs() < 0.01);
             assert!((window.get_presentation_page_height() - 900.0).abs() < 0.01);
@@ -1121,20 +1129,20 @@ mod tests {
     fn signature_image_with_overflowing_dimensions_does_not_panic() {
         run_on_ui_thread(|| {
             let mut app = AppState::new(barepdf_core::UserPreferences::default());
-            let doc_id = barepdf_core::DocumentId::new(91);
+            let doc = doc_id(91);
             app.application
                 .tabs
                 .open(PathBuf::from("sig.pdf"), "sig.pdf".to_string());
             if let Some(tab) = app.application.tabs.active_mut() {
-                tab.document = Some(DocumentState::Ready(ReadyDocument::new(
-                    doc_id,
+                tab.document.active = Some(ReadyDocument::new(
+                    doc,
                     PathBuf::from("sig.pdf"),
                     barepdf_core::PageCount::new(1).expect("1 page"),
                     Instant::now(),
-                )));
+                ));
             }
-            app.first_page_dimensions = (200.0, 200.0);
-            app.page_dimensions = std::sync::Arc::new(vec![(200.0, 200.0)]);
+            app.set_first_page_dimensions((200.0, 200.0));
+            app.set_page_dimensions(Arc::new(vec![(200.0, 200.0)]));
 
             let cases = [
                 (65_536u32, 65_536u32),
@@ -1145,7 +1153,7 @@ mod tests {
             for (width, height) in cases {
                 let mut annotations = barepdf_core::DocumentAnnotations::default();
                 annotations.signatures.push(barepdf_core::SignatureStamp {
-                    page: barepdf_core::PageIndex::zero(),
+                    page: PageIndex::zero(),
                     x_norm: 0.1,
                     y_norm: 0.1,
                     w_norm: 0.5,
@@ -1153,11 +1161,11 @@ mod tests {
                     payload: SignaturePayload::Image {
                         width,
                         height,
-                        rgba: Vec::new(),
+                        rgba: Arc::from([]),
                     },
                     stroke_width: 2.0,
                 });
-                app.drawing.annotations.insert(doc_id, annotations);
+                app.drawing.annotations.insert(doc, annotations);
                 let _ = render_page_annotation_overlay(&mut app, 0, None);
                 let _ = render_signature_pad_preview(
                     &[],
@@ -1170,7 +1178,7 @@ mod tests {
             // A valid 1x1 opaque red pixel still renders cleanly.
             let mut valid = barepdf_core::DocumentAnnotations::default();
             valid.signatures.push(barepdf_core::SignatureStamp {
-                page: barepdf_core::PageIndex::zero(),
+                page: PageIndex::zero(),
                 x_norm: 0.0,
                 y_norm: 0.0,
                 w_norm: 1.0,
@@ -1178,11 +1186,11 @@ mod tests {
                 payload: SignaturePayload::Image {
                     width: 1,
                     height: 1,
-                    rgba: vec![255, 0, 0, 255],
+                    rgba: Arc::from([255, 0, 0, 255]),
                 },
                 stroke_width: 2.0,
             });
-            app.drawing.annotations.insert(doc_id, valid);
+            app.drawing.annotations.insert(doc, valid);
             let rendered = render_page_annotation_overlay(&mut app, 0, None);
             assert!(rendered.size().width > 0);
             assert!(rendered.size().height > 0);
@@ -1197,20 +1205,20 @@ mod tests {
     fn incremental_active_stroke_overlay_matches_full_redraw_byte_for_byte() {
         run_on_ui_thread(|| {
             let mut app = AppState::new(barepdf_core::UserPreferences::default());
-            let doc_id = barepdf_core::DocumentId::new(92);
+            let doc = doc_id(92);
             app.application
                 .tabs
                 .open(PathBuf::from("ink.pdf"), "ink.pdf".to_string());
             if let Some(tab) = app.application.tabs.active_mut() {
-                tab.document = Some(DocumentState::Ready(ReadyDocument::new(
-                    doc_id,
+                tab.document.active = Some(ReadyDocument::new(
+                    doc,
                     PathBuf::from("ink.pdf"),
                     barepdf_core::PageCount::new(1).expect("1 page"),
                     Instant::now(),
-                )));
+                ));
             }
-            app.first_page_dimensions = (300.0, 400.0);
-            app.page_dimensions = std::sync::Arc::new(vec![(300.0, 400.0)]);
+            app.set_first_page_dimensions((300.0, 400.0));
+            app.set_page_dimensions(Arc::new(vec![(300.0, 400.0)]));
 
             let mut committed = barepdf_core::DocumentAnnotations::default();
             committed.strokes.push(barepdf_core::InkStroke {
@@ -1219,7 +1227,7 @@ mod tests {
                 color: barepdf_core::InkColor::Blue,
                 width_pts: 4.0,
             });
-            app.drawing.annotations.insert(doc_id, committed.clone());
+            app.drawing.annotations.insert(doc, committed.clone());
 
             let (overlay_w, overlay_h) = overlay_dimensions_for_page(&app, 0);
             let render_fresh = |stroke: &InkStroke| -> Vec<u8> {

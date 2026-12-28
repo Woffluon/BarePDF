@@ -1,5 +1,5 @@
-use crate::application::DocumentController;
-use barepdf_core::{DocumentId, MAX_OPEN_TABS};
+use crate::application::{PendingDocumentOpen, ReadyDocument};
+use barepdf_core::{DocumentId, PageIndex, MAX_OPEN_TABS};
 use barepdf_render::{RenderCommand, RenderKind, RenderScheduler};
 use barepdf_ui::{AppWindow, ToolsState};
 use slint::{ComponentHandle, Image, ModelRc, SharedString, VecModel};
@@ -75,21 +75,27 @@ fn connect_activate_and_new_tab_callbacks(
         let Some(window) = weak.upgrade() else {
             return;
         };
-        let mut app = state_new.borrow_mut();
-        snapshot_active_view(&mut app, &window);
-        app.generation = scheduler_new.bump_generation();
-        clear_document_transients(&mut app, &window);
-        if app.application.tabs.new_empty().is_none() {
+        let created = {
+            let mut app = state_new.borrow_mut();
+            snapshot_active_view(&mut app, &window);
+            app.generation = scheduler_new.bump_generation();
+            clear_document_transients(&mut app, &window);
+            if app.application.tabs.new_empty().is_none() {
+                false
+            } else {
+                restore_active_view(&mut app, &window);
+                reset_empty_document(&mut app, &window);
+                refresh_tab_model(&app, &window);
+                true
+            }
+        };
+        if !created {
             show_banner(
                 &window,
                 format!("A maximum of {MAX_OPEN_TABS} tabs can be open."),
                 false,
             );
-            return;
         }
-        restore_active_view(&mut app, &window);
-        reset_empty_document(&mut app, &window);
-        refresh_tab_model(&app, &window);
     });
 }
 
@@ -114,15 +120,7 @@ fn connect_close_tab_callbacks(
                     .tabs()
                     .iter()
                     .find(|t| t.id == tid)
-                    .and_then(|t| match &t.document {
-                        Some(crate::application::DocumentState::Ready(doc)) => Some(doc.id()),
-                        Some(
-                            crate::application::DocumentState::Opening { active, .. }
-                            | crate::application::DocumentState::PasswordRequired { active, .. }
-                            | crate::application::DocumentState::Failed { active, .. },
-                        ) => active.as_ref().map(crate::application::ReadyDocument::id),
-                        None => None,
-                    })
+                    .and_then(|t| t.document.active.as_ref().map(ReadyDocument::id))
             })
         };
         let has_unsaved = if let Some(doc_id) = doc_id {
@@ -137,8 +135,7 @@ fn connect_close_tab_callbacks(
         };
         if has_unsaved {
             if let Some(doc_id) = doc_id {
-                let mut app = state_close.borrow_mut();
-                app.pending_close_tab_id = Some(doc_id);
+                state_close.borrow_mut().pending_close_tab_id = Some(doc_id);
                 window.set_unsaved_drawings_dialog_open(true);
                 return;
             }
@@ -155,24 +152,16 @@ fn connect_close_tab_callbacks(
         };
         let doc_id = state_confirm.borrow_mut().pending_close_tab_id.take();
         if let Some(doc_id) = doc_id {
-            let mut app = state_confirm.borrow_mut();
-            app.drawing.annotations.remove(&doc_id);
-            let tab = app
-                .application
-                .tabs
-                .tabs()
-                .iter()
-                .find(|t| match &t.document {
-                    Some(crate::application::DocumentState::Ready(doc)) => doc.id() == doc_id,
-                    Some(
-                        crate::application::DocumentState::Opening { active, .. }
-                        | crate::application::DocumentState::PasswordRequired { active, .. }
-                        | crate::application::DocumentState::Failed { active, .. },
-                    ) => active.as_ref().is_some_and(|d| d.id() == doc_id),
-                    None => false,
-                });
-            let raw_id = tab.and_then(|t| t.id.to_slint_id());
-            drop(app);
+            let raw_id = {
+                let mut app = state_confirm.borrow_mut();
+                app.drawing.annotations.remove(&doc_id);
+                app.application
+                    .tabs
+                    .tabs()
+                    .iter()
+                    .find(|t| t.document.active.as_ref().is_some_and(|d| d.id() == doc_id))
+                    .and_then(|t| t.id.to_slint_id())
+            };
             if let Some(raw_id) = raw_id {
                 close_tab_internal(raw_id, &window, &state_confirm, &scheduler_confirm);
             } else {
@@ -207,14 +196,16 @@ fn switched_tab_state(app: &AppState) -> (Option<PathBuf>, SwitchedTabState) {
         .active_id()
         .and_then(|id| app.application.tabs.path(id))
         .map(Path::to_path_buf);
-    let state = match app
-        .application
-        .tabs
-        .active()
-        .and_then(|t| t.document.as_ref())
-    {
-        Some(crate::application::DocumentState::Ready(_)) => SwitchedTabState::Ready,
-        Some(crate::application::DocumentState::Opening { .. }) => SwitchedTabState::Opening,
+    let state = match app.application.tabs.active() {
+        Some(tab) if tab.document.active.is_some() => SwitchedTabState::Ready,
+        Some(tab)
+            if matches!(
+                tab.document.pending,
+                Some(PendingDocumentOpen::Opening { .. })
+            ) =>
+        {
+            SwitchedTabState::Opening
+        }
         _ => SwitchedTabState::NeedsOpen,
     };
     (path, state)
@@ -227,7 +218,10 @@ fn push_unique_doc_id(ids: &mut Vec<DocumentId>, doc_id: DocumentId) {
 }
 
 fn collect_tab_document_ids(app: &AppState, raw_tab_id: u64) -> Vec<DocumentId> {
-    let mut ids = vec![DocumentId::new(raw_tab_id)];
+    let mut ids = Vec::new();
+    if let Some(id) = DocumentId::new(raw_tab_id) {
+        ids.push(id);
+    }
     if let Some(tab) = app
         .application
         .tabs
@@ -235,25 +229,11 @@ fn collect_tab_document_ids(app: &AppState, raw_tab_id: u64) -> Vec<DocumentId> 
         .iter()
         .find(|t| t.id.get() == raw_tab_id)
     {
-        match &tab.document {
-            Some(
-                crate::application::DocumentState::Ready(doc)
-                | crate::application::DocumentState::Failed {
-                    active: Some(doc), ..
-                },
-            ) => {
-                push_unique_doc_id(&mut ids, doc.id());
-            }
-            Some(
-                crate::application::DocumentState::Opening { id, active, .. }
-                | crate::application::DocumentState::PasswordRequired { id, active, .. },
-            ) => {
-                push_unique_doc_id(&mut ids, *id);
-                if let Some(doc) = active {
-                    push_unique_doc_id(&mut ids, doc.id());
-                }
-            }
-            Some(crate::application::DocumentState::Failed { active: None, .. }) | None => {}
+        if let Some(doc) = &tab.document.active {
+            push_unique_doc_id(&mut ids, doc.id());
+        }
+        if let Some(pending_id) = tab.document.pending_id() {
+            push_unique_doc_id(&mut ids, pending_id);
         }
     }
     ids
@@ -265,45 +245,51 @@ fn restore_ready_tab_ui(
     scheduler: &Rc<RenderScheduler>,
     window: &AppWindow,
 ) {
-    let mut app = state.borrow_mut();
-    if let Some(p) = path {
-        app.start_file_watcher(p);
-    } else {
-        app.stop_file_watcher();
-    }
+    let (title, page_count) = {
+        let mut app = state.borrow_mut();
+        if let Some(p) = path {
+            app.start_file_watcher(p);
+        } else {
+            app.stop_file_watcher();
+        }
+        let title = app
+            .application
+            .tabs
+            .active()
+            .map_or_else(String::new, |tab| tab.title.clone());
+        let page_count = app.page_count();
+        app.layout_key = None;
+        ensure_layout(&mut app);
+        (title, page_count)
+    };
     window.set_has_document(true);
-    let title = app
-        .application
-        .tabs
-        .active()
-        .map_or_else(String::new, |tab| tab.title.clone());
     window.set_document_title(SharedString::from(title));
-    let page_count = app.page_count();
     window.set_total_pages_str(SharedString::from(page_count.to_string()));
-    app.layout_key = None;
-    ensure_layout(&mut app);
-    refresh_thumbnail_model(&mut app, window);
-    let tools = window.global::<ToolsState>();
-    if tools.get_tools_open() && app.tools.tools_source_path.is_none() {
-        let range = tools.get_tools_page_range().to_string();
-        refresh_tool_thumbnails(window, &mut app, &range);
-    }
-    refresh_page_model(&mut app, window);
-    refresh_tab_model(&app, window);
-    refresh_generation_bound_views(&mut app, scheduler, window);
-    refresh_bookmark_model(&app, window);
-    if !app.outline.is_empty() {
-        refresh_outline_model(&mut app, window);
-    }
-    let current_page = app.current_page;
-    let active_doc = app.active_document();
-    if let Some(image) = active_doc.and_then(|document| {
-        app.page_images
-            .get(document, current_page, RenderKind::Page)
-    }) {
+    let page_bitmap = {
+        let mut app = state.borrow_mut();
+        refresh_thumbnail_model(&mut app, window);
+        let tools = window.global::<ToolsState>();
+        if tools.get_tools_open() && app.tools.tools_source_path.is_none() {
+            let range = tools.get_tools_page_range().to_string();
+            refresh_tool_thumbnails(window, &mut app, &range);
+        }
+        refresh_page_model(&mut app, window);
+        refresh_tab_model(&app, window);
+        refresh_generation_bound_views(&mut app, scheduler, window);
+        refresh_bookmark_model(&app, window);
+        if !app.outline().is_empty() {
+            refresh_outline_model(&mut app, window);
+        }
+        request_next_dimensions_batch(&mut app, scheduler);
+        let current_page = app.current_page().get();
+        app.active_document().and_then(|document| {
+            app.page_images
+                .get(document, current_page, RenderKind::Page)
+        })
+    };
+    if let Some(image) = page_bitmap {
         window.set_page_bitmap(image);
     }
-    request_next_dimensions_batch(&mut app, scheduler);
 }
 
 fn activate_switched_tab(
@@ -331,20 +317,22 @@ fn activate_switched_tab(
                 if path.is_file() {
                     begin_open(path, None, state, scheduler, window);
                 } else {
-                    let mut app = state.borrow_mut();
-                    if let Some(document) = app.active_document() {
-                        app.page_images.remove_document(document);
-                        app.thumbnail_images.remove_document(document);
-                        app.text_geometries.remove_document(document);
-                        app.clear_document_passwords(document);
-                    }
-                    if let Some(tab_id) = app.application.tabs.active_id() {
-                        for doc_id in collect_tab_document_ids(&app, tab_id.get()) {
-                            app.clear_document_passwords(doc_id);
+                    {
+                        let mut app = state.borrow_mut();
+                        if let Some(document) = app.active_document() {
+                            app.page_images.remove_document(document);
+                            app.thumbnail_images.remove_document(document);
+                            app.text_geometries.remove_document(document);
+                            app.clear_document_passwords(document);
                         }
+                        if let Some(tab_id) = app.application.tabs.active_id() {
+                            for doc_id in collect_tab_document_ids(&app, tab_id.get()) {
+                                app.clear_document_passwords(doc_id);
+                            }
+                        }
+                        app.application.fail_active_path(path);
+                        reset_empty_document(&mut app, window);
                     }
-                    DocumentController::fail_active_path(&mut app.application, path);
-                    reset_empty_document(&mut app, window);
                     show_banner(window, "This PDF no longer exists.", true);
                 }
             } else {
@@ -421,14 +409,14 @@ pub(crate) fn restore_active_view(app: &mut AppState, window: &AppWindow) {
     window.set_current_scroll_y(view.scroll_y);
     window.set_sidebar_visible(view.sidebar_visible);
     window.set_sidebar_tab(view.sidebar_tab.to_slint_index());
-    update_zoom_ui(window, app.zoom_mode, app.zoom_factor);
+    update_zoom_ui(window, app.zoom_mode(), app.zoom_factor());
 }
 
 pub(super) fn reset_empty_document(app: &mut AppState, window: &AppWindow) {
     app.stop_file_watcher();
-    app.current_page = 0;
+    app.set_current_page(PageIndex::zero());
     app.visible_page_indices.clear();
-    app.page_dimensions = Arc::new(Vec::new());
+    app.set_page_dimensions(Arc::new(Vec::new()));
     app.selection = None;
     app.tools.sidebar_thumbnail_window = None;
     app.tools.tool_thumbnail_window = None;
@@ -458,7 +446,7 @@ pub(crate) fn clear_document_transients(app: &mut AppState, window: &AppWindow) 
     close_print_preview(app, window);
     app.selection = None;
     app.is_selecting = false;
-    app.outline = Arc::new(Vec::new());
+    app.set_outline(Arc::new(Vec::new()));
     app.in_flight.set_outline_requested(false);
     app.expanded_outline.clear();
     app.flat_outline.clear();
@@ -478,7 +466,7 @@ pub(crate) fn clear_document_transients(app: &mut AppState, window: &AppWindow) 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::application::{DocumentState, OpenTab, ReadyDocument};
+    use crate::application::{OpenTab, PendingDocumentOpen, ReadyDocument};
     use crate::infrastructure::pdf_runtime::{OutlineNode, PdfBackend, PdfDocument, TextSpan};
     use barepdf_core::{
         PageCount, PageIndex, PageTextGeometry, PdfError, RawBitmap, Rotation, SecretPassword,
@@ -558,19 +546,19 @@ mod tests {
         else {
             panic!("expected created tab for {name}");
         };
-        let doc_id = DocumentId::new(tab_id.get());
+        let doc_id = DocumentId::new(tab_id.get()).expect("non-zero doc id");
         let mut app = state.borrow_mut();
         if let Some(tab) = app.application.tabs.active_mut() {
-            tab.document = Some(DocumentState::Ready(ReadyDocument::new(
+            tab.document.active = Some(ReadyDocument::new(
                 doc_id,
                 PathBuf::from(name),
                 PageCount::new(page_count).expect("valid page count"),
                 Instant::now(),
-            )));
+            ));
         }
         if let Some(dims) = dimensions {
-            app.first_page_dimensions = dims;
-            app.page_dimensions = Arc::new(vec![dims; page_count as usize]);
+            app.set_first_page_dimensions(dims);
+            app.set_page_dimensions(Arc::new(vec![dims; page_count as usize]));
         }
         (tab_id, doc_id)
     }
@@ -588,14 +576,13 @@ mod tests {
         else {
             panic!("expected {name} tab");
         };
-        let doc = DocumentId::new(tab.get());
+        let doc = DocumentId::new(tab.get()).expect("non-zero doc id");
         let mut app = state.borrow_mut();
         if let Some(tab_entry) = app.application.tabs.active_mut() {
-            tab_entry.document = Some(DocumentState::PasswordRequired {
+            tab_entry.document.pending = Some(PendingDocumentOpen::PasswordRequired {
                 id: doc,
                 path: PathBuf::from(name),
                 started_at: Instant::now(),
-                active: None,
             });
         }
         app.set_pending_document_password(doc, Some(SecretPassword::new(password.into())));
@@ -614,10 +601,10 @@ mod tests {
         crate::presentation::test_support::run_on_ui_thread(|| {
             let state = Rc::new(RefCell::new(AppState::new(UserPreferences::default())));
             let window = AppWindow::new().expect("slint window");
-            let scheduler = Rc::new(RenderScheduler::spawn(
-                MockBackend,
-                barepdf_core::MemoryBudget::new(1024 * 1024),
-            ));
+            let scheduler = Rc::new(
+                RenderScheduler::spawn(MockBackend, barepdf_core::MemoryBudget::new(1024 * 1024))
+                    .expect("scheduler spawns"),
+            );
             connect_tab_callbacks(&window, &state, &scheduler);
 
             let (tab1, doc1) = open_ready_tab(&state, "enc1.pdf", 1, None);
@@ -685,10 +672,10 @@ mod tests {
         crate::presentation::test_support::run_on_ui_thread(|| {
             let state = Rc::new(RefCell::new(AppState::new(UserPreferences::default())));
             let window = AppWindow::new().expect("slint window");
-            let scheduler = Rc::new(RenderScheduler::spawn(
-                MockBackend,
-                barepdf_core::MemoryBudget::new(1024 * 1024),
-            ));
+            let scheduler = Rc::new(
+                RenderScheduler::spawn(MockBackend, barepdf_core::MemoryBudget::new(1024 * 1024))
+                    .expect("scheduler spawns"),
+            );
             connect_tab_callbacks(&window, &state, &scheduler);
 
             let (tab1, _) = open_ready_tab(&state, "a.pdf", 3, Some((595.0, 842.0)));

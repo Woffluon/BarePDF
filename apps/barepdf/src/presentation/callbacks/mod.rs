@@ -17,7 +17,6 @@ pub(super) use self::tools::{
     handle_tool_event, refresh_merge_files, selected_tool_pages, set_tool_source, sync_tools_i18n,
 };
 
-use crate::application::DocumentController;
 use crate::diagnostics::{self, DiagnosticEvent};
 use crate::infrastructure::platform::{is_installed_build, open_url};
 use crate::infrastructure::UpdateCommand;
@@ -125,7 +124,10 @@ fn connect_password_callbacks(
             }
             return;
         };
-        let path = DocumentController::pending_path(&state_password.borrow().application)
+        let path = state_password
+            .borrow()
+            .application
+            .pending_path()
             .map(Path::to_path_buf);
         if let (Some(path), Some(window)) = (path, weak.upgrade()) {
             begin_open(
@@ -164,21 +166,31 @@ fn connect_language_callback(
             2 => Language::Turkish,
             _ => Language::System,
         };
-        let mut app = state_language.borrow_mut();
-        app.preferences.language = language;
         let window = weak.upgrade();
-        persist_preferences(
-            &app.preferences,
-            &preferences_path_language,
-            window.as_ref(),
-        );
+        let viewing_mode = {
+            let mut app = state_language.borrow_mut();
+            app.preferences.language = language;
+            persist_preferences(
+                &app.preferences,
+                &preferences_path_language,
+                window.as_ref(),
+            );
+            if let Some(ref window) = window {
+                refresh_thumbnail_model(&mut app, window);
+                refresh_custom_theme_models(&app, window, false);
+                let tools = window.global::<ToolsState>();
+                if !tools.get_tools_running_in_background()
+                    && tools.get_tools_background_output_path().is_empty()
+                {
+                    render_update_ui(window, &app);
+                }
+            }
+            app.viewing_mode
+        };
         if let Some(window) = window {
             let resolved = language.resolve();
             window.set_current_language(index);
-            window.set_view_mode_label(SharedString::from(view_mode_label(
-                app.viewing_mode,
-                resolved,
-            )));
+            window.set_view_mode_label(SharedString::from(view_mode_label(viewing_mode, resolved)));
             update_ui_strings(&window, resolved);
             sync_tools_i18n(&window, resolved);
             features::sync_onboarding_i18n(&window, resolved);
@@ -188,14 +200,6 @@ fn connect_language_callback(
                 resolved,
                 window.get_command_palette_query().as_str(),
             );
-            refresh_thumbnail_model(&mut app, &window);
-            refresh_custom_theme_models(&app, &window, false);
-            let tools = window.global::<ToolsState>();
-            if !tools.get_tools_running_in_background()
-                && tools.get_tools_background_output_path().is_empty()
-            {
-                render_update_ui(&window, &app);
-            }
         }
     });
 }
@@ -379,7 +383,10 @@ fn connect_misc_shell_callbacks(
     let state_retry = state.clone();
     let scheduler_retry = scheduler.clone();
     window.on_request_retry(move || {
-        let path = DocumentController::failed_path(&state_retry.borrow().application)
+        let path = state_retry
+            .borrow()
+            .application
+            .failed_path()
             .map(Path::to_path_buf);
         if let (Some(path), Some(window)) = (path, weak.upgrade()) {
             begin_open(path, None, &state_retry, &scheduler_retry, &window);
@@ -396,12 +403,14 @@ pub(super) fn window_language(window: &AppWindow) -> ResolvedLanguage {
 }
 
 pub(super) fn consume_ui_password(raw: &str) -> Result<SecretPassword, ()> {
-    let mut password = SecretPassword::new(raw.to_owned());
-    if password.expose().len() > MAX_PASSWORD_BYTES {
-        password.clear();
+    // Reject oversized inputs before allocating an intermediate String.
+    // Architectural boundary: Slint's `SharedString` is a refcounted immutable UTF-8 buffer
+    // without `Zeroize` support, so `clear_document_password_ui` / `clear_tool_password_ui`
+    // can only drop the UI property's handle reference.
+    if raw.len() > MAX_PASSWORD_BYTES {
         return Err(());
     }
-    Ok(password)
+    Ok(SecretPassword::new(raw.to_owned()))
 }
 
 pub(super) fn clear_document_password_ui(window: &AppWindow) {

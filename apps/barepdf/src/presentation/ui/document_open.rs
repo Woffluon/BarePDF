@@ -1,7 +1,7 @@
 use super::crop_preview::reset_crop_preview;
 use super::render_dispatch::send_render_command;
 use super::theme_i18n::{is_pdf_path, persist_preferences, show_banner};
-use crate::application::{DocumentController, OpenTab};
+use crate::application::OpenTab;
 use crate::infrastructure::{default_config_path, OutlineNode};
 use crate::presentation::callbacks::{
     clear_document_transients, restore_active_view, snapshot_active_view,
@@ -9,7 +9,7 @@ use crate::presentation::callbacks::{
 use crate::presentation::models::refresh_tab_model;
 use crate::presentation::state::{AppState, FlatOutlineEntry};
 use barepdf_core::{
-    DocumentId, DocumentSession, SecretPassword, MAX_OPEN_TABS, MAX_OUTLINE_DEPTH,
+    DocumentId, DocumentSession, PageIndex, SecretPassword, MAX_OPEN_TABS, MAX_OUTLINE_DEPTH,
     MAX_OUTLINE_ITEMS,
 };
 use barepdf_render::{OpenDocumentCommand, RenderCommand, RenderScheduler};
@@ -123,15 +123,17 @@ pub(crate) fn begin_open(
             }
             return;
         };
-        DocumentId::new(tab_id.get())
+        let Some(document_id) = DocumentId::new(tab_id.get()) else {
+            if let Some(ref mut secret) = password {
+                secret.clear();
+            }
+            return;
+        };
+        document_id
     };
     let mut app = state.borrow_mut();
-    DocumentController::begin_open(
-        &mut app.application,
-        document_id,
-        path.clone(),
-        Instant::now(),
-    );
+    app.application
+        .begin_open(document_id, path.clone(), Instant::now());
     app.set_pending_document_password(document_id, password.clone());
     window.set_status_text(SharedString::from("Opening document…"));
     window.set_password_error(SharedString::default());
@@ -144,7 +146,7 @@ pub(crate) fn begin_open(
             password,
         })),
     ) {
-        DocumentController::cancel_open(&mut app.application, document_id);
+        app.application.cancel_open(document_id);
         app.clear_pending_document_password(document_id);
         show_banner(window, "PDF work queue is unavailable. Try again.", true);
     }
@@ -199,7 +201,8 @@ pub(super) fn ensure_welcome_document() -> Option<PathBuf> {
 pub(crate) fn refresh_outline_model(app: &mut AppState, window: &AppWindow) {
     let mut items = Vec::new();
     let mut flat = Vec::new();
-    flatten_outline(&app.outline, &app.expanded_outline, &mut items, &mut flat);
+    let outline = std::sync::Arc::clone(app.outline());
+    flatten_outline(&outline, &app.expanded_outline, &mut items, &mut flat);
     app.flat_outline = flat;
     window.set_outline_items(ModelRc::new(VecModel::from(items)));
 }
@@ -252,7 +255,7 @@ pub(super) fn flatten_outline(
         });
         flat.push(FlatOutlineEntry {
             path: path.clone(),
-            page_index: node.page_index,
+            page_index: node.page_index.and_then(PageIndex::checked_new),
             has_children,
         });
         if is_expanded && path.len() < MAX_OUTLINE_DEPTH {

@@ -17,8 +17,8 @@ pub use cache::{BitmapCache, CacheKey};
 pub use error::RenderError;
 pub use memory_budget::SystemHardwareProfile;
 pub use protocol::{
-    OpenDocumentCommand, PageRange, Priority, RenderCommand, RenderErrorEvent, RenderEvent,
-    RenderJob, RenderKind, SearchDocumentCommand, SearchMatchRecord, SearchResultsEvent,
-    TextExtractedEvent, TextGeometryFetchedEvent,
+    OpenDocumentCommand, PageRange, PageRangeError, Priority, RenderCommand, RenderErrorEvent,
+    RenderEvent, RenderGeneration, RenderJob, RenderKind, RenderTarget, SearchDocumentCommand,
+    SearchMatchRecord, SearchResultsEvent, TextExtractedEvent, TextGeometryFetchedEvent,
 };
 pub use scheduler::RenderScheduler;

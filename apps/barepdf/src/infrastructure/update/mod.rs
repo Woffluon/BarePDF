@@ -8,15 +8,9 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::JoinHandle;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 pub(crate) use manifest::{check_not_rollback, VerifiedUpdate};
-
-impl crate::application::ports::UpdateService for VerifiedUpdate {
-    fn release_url(&self) -> &str {
-        Self::release_url(self)
-    }
-}
 
 pub const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
 #[cfg(test)]
@@ -64,11 +58,47 @@ pub(crate) enum UpdateFailure {
         #[source]
         source: barepdf_platform::PlatformError,
     },
+    #[error("Update server returned HTTP {status}")]
+    HttpStatus {
+        status: u16,
+        retry_after: Option<Duration>,
+    },
 }
 
 impl UpdateFailure {
-    pub(crate) fn is_network_error(&self) -> bool {
-        matches!(self, Self::Transport { .. } | Self::Io { .. })
+    /// Returns `true` when the failure is a transient network/IO condition, HTTP `429`
+    /// (Too Many Requests), or HTTP `5xx` server error that warrants exponential backoff retry.
+    /// Permanent `4xx` responses (`400`, `401`, `403`, `404`, `410`, etc.) are not retried.
+    pub(crate) fn is_retryable_error(&self) -> bool {
+        match self {
+            Self::Io { .. } => true,
+            Self::HttpStatus { status, .. } => *status == 429 || (500..=599).contains(status),
+            Self::Transport { source, .. } => match source.as_ref() {
+                ureq::Error::StatusCode(status) => *status == 429 || (500..=599).contains(status),
+                ureq::Error::Http(_)
+                | ureq::Error::BadUri(_)
+                | ureq::Error::RequireHttpsOnly(_)
+                | ureq::Error::InvalidProxyUrl => false,
+                _ => true,
+            },
+            Self::Cancelled
+            | Self::Rejected(_)
+            | Self::Manifest { .. }
+            | Self::Version { .. }
+            | Self::Platform { .. } => false,
+        }
+    }
+
+    fn retry_delay(&self, default_backoff: Duration) -> Duration {
+        match self {
+            Self::HttpStatus {
+                retry_after: Some(delay),
+                ..
+            } => (*delay)
+                .max(default_backoff)
+                .min(transport::MAX_RETRY_AFTER),
+            _ => default_backoff,
+        }
     }
 }
 
@@ -106,6 +136,7 @@ pub(crate) enum UpdateEvent {
 pub(crate) struct UpdateWorker {
     commands: Sender<UpdateCommand>,
     cancelled: Arc<AtomicBool>,
+    panicked: Arc<AtomicBool>,
     check_canceller: UpdateCheckCanceller,
     shutdown_tx: Option<Sender<()>>,
     completed: Receiver<()>,
@@ -142,6 +173,11 @@ impl UpdateCheckCanceller {
     }
 }
 
+/// Recovers a poisoned single-field mutex (`Option<Arc<AtomicBool>>`).
+///
+/// Soundness: `UpdateCheckCanceller` holds only a single `Option<Arc<AtomicBool>>` slot with no
+/// cross-field invariants, and callers only read or overwrite that slot without panicking work
+/// while the guard is held.
 fn lock_recovering_poison<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     match mutex.lock() {
         Ok(guard) => guard,
@@ -166,18 +202,35 @@ impl UpdateWorker {
         self.check_canceller.clone()
     }
 
-    fn shutdown_with_timeout(&mut self, timeout: Duration) -> Result<(), UpdateShutdownError> {
+    #[must_use]
+    pub(crate) fn is_panicked(&self) -> bool {
+        self.panicked.load(Ordering::Acquire)
+    }
+
+    /// Signals the worker to stop without blocking so multiple workers can shut down in parallel.
+    pub(crate) fn request_shutdown(&mut self) {
         self.cancelled.store(true, Ordering::Release);
         self.check_canceller.cancel_pending_check();
         drop(self.shutdown_tx.take());
         let _ = self.commands.try_send(UpdateCommand::Shutdown);
+    }
+
+    /// Signals shutdown if needed and waits up to `deadline` for the worker thread to stop.
+    pub(crate) fn shutdown_until(&mut self, deadline: Instant) -> Result<(), UpdateShutdownError> {
+        self.request_shutdown();
         if self.worker.is_none() {
             return Ok(());
         }
-        match self.completed.recv_timeout(timeout) {
+        let wait_timeout = deadline.saturating_duration_since(Instant::now());
+        match self.completed.recv_timeout(wait_timeout) {
             Ok(()) | Err(RecvTimeoutError::Disconnected) => {}
             Err(RecvTimeoutError::Timeout) => {
                 self.shutdown_timed_out = true;
+                tracing::warn!(
+                    worker = "barepdf-update",
+                    timeout_ms = wait_timeout.as_millis(),
+                    "Update worker did not exit before shutdown deadline"
+                );
                 return Err(UpdateShutdownError::TimedOut);
             }
         }
@@ -191,13 +244,14 @@ impl UpdateWorker {
     ///
     /// Note: synchronous `ureq::Agent::call` header waits cannot be force-interrupted
     /// by the atomic cancellation flag and remain bounded by `transport` timeouts.
+    #[cfg(test)]
     pub(crate) fn shutdown(&mut self) -> Result<(), UpdateShutdownError> {
         let timeout = if self.shutdown_timed_out {
             SHUTDOWN_DROP_TOTAL_BUDGET.saturating_sub(SHUTDOWN_JOIN_TIMEOUT)
         } else {
             SHUTDOWN_JOIN_TIMEOUT
         };
-        self.shutdown_with_timeout(timeout)
+        self.shutdown_until(Instant::now() + timeout)
     }
 }
 
@@ -208,11 +262,18 @@ impl Drop for UpdateWorker {
         } else {
             SHUTDOWN_DROP_TOTAL_BUDGET
         };
-        if let Err(UpdateShutdownError::TimedOut) = self.shutdown_with_timeout(timeout) {
+        if self.is_panicked() {
+            tracing::warn!(
+                worker = "barepdf-update",
+                "Update worker exited after panic"
+            );
+        }
+        if let Err(UpdateShutdownError::TimedOut) = self.shutdown_until(Instant::now() + timeout) {
             // Bounded shutdown budget reached (<= 400 ms): detach worker so app exit stays <= 500 ms.
             // Any in-flight synchronous `ureq` header wait exits once its transport timeout fires.
             let _detached = self.worker.take();
             tracing::warn!(
+                worker = "barepdf-update",
                 timeout_ms = timeout.as_millis(),
                 "Update worker did not exit within bounded drop deadline; detaching thread"
             );
@@ -220,27 +281,33 @@ impl Drop for UpdateWorker {
     }
 }
 
-pub(crate) fn start_worker() -> (UpdateWorker, Receiver<UpdateEvent>) {
+pub(crate) fn start_worker() -> Result<(UpdateWorker, Receiver<UpdateEvent>), std::io::Error> {
     let (command_sender, command_receiver) = bounded(COMMAND_CAPACITY);
     let (event_sender, event_receiver) = bounded(EVENT_CAPACITY);
     let (completed_sender, completed_receiver) = bounded(COMPLETION_CAPACITY);
     let (shutdown_tx, shutdown_rx) = bounded(1);
     let cancelled = Arc::new(AtomicBool::new(false));
+    let panicked = Arc::new(AtomicBool::new(false));
     let check_canceller = UpdateCheckCanceller::default();
     let worker_cancelled = cancelled.clone();
-    let worker = std::thread::spawn(move || {
-        let _completion = CompletionSignal(Some(completed_sender));
-        run_worker(
-            &command_receiver,
-            &event_sender,
-            &worker_cancelled,
-            &shutdown_rx,
-        );
-    });
-    (
+    let worker_panicked = panicked.clone();
+    let worker = std::thread::Builder::new()
+        .name("barepdf-update".into())
+        .spawn(move || {
+            let _completion = CompletionSignal(Some(completed_sender));
+            run_worker(
+                &command_receiver,
+                &event_sender,
+                &worker_cancelled,
+                &worker_panicked,
+                &shutdown_rx,
+            );
+        })?;
+    Ok((
         UpdateWorker {
             commands: command_sender,
             cancelled,
+            panicked,
             check_canceller,
             shutdown_tx: Some(shutdown_tx),
             completed: completed_receiver,
@@ -248,7 +315,7 @@ pub(crate) fn start_worker() -> (UpdateWorker, Receiver<UpdateEvent>) {
             shutdown_timed_out: false,
         },
         event_receiver,
-    )
+    ))
 }
 
 pub(crate) const CHECK_BACKOFF_SCHEDULE: [Duration; 3] = [
@@ -301,12 +368,12 @@ where
                 {
                     return Err(UpdateFailure::Cancelled);
                 }
-                if error.is_network_error() && attempt < backoff_schedule.len() {
+                if error.is_retryable_error() && attempt < backoff_schedule.len() {
                     crate::diagnostics::warn_redacted(
                         crate::diagnostics::DiagnosticEvent::Update,
                         &error,
                     );
-                    let backoff = backoff_schedule[attempt];
+                    let backoff = error.retry_delay(backoff_schedule[attempt]);
                     attempt += 1;
                     if !sleep_with_cancellation(
                         backoff,
@@ -324,8 +391,10 @@ where
     }
 }
 
-fn execute_command_catching_panic(f: impl FnOnce() -> UpdateEvent) -> UpdateEvent {
-    std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).unwrap_or_else(|_| {
+fn execute_command_catching_panic(
+    f: impl FnOnce() -> UpdateEvent,
+) -> Result<UpdateEvent, UpdateEvent> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).map_err(|_| {
         tracing::error!(
             event = "update_worker_panic",
             "Update worker panicked while handling command"
@@ -357,6 +426,7 @@ fn run_worker(
     commands: &Receiver<UpdateCommand>,
     events: &Sender<UpdateEvent>,
     cancelled: &AtomicBool,
+    panicked: &AtomicBool,
     shutdown_rx: &Receiver<()>,
 ) {
     let agent = transport::new_agent();
@@ -374,7 +444,7 @@ fn run_worker(
         if matches!(command, UpdateCommand::Shutdown) {
             break;
         }
-        let event = execute_command_catching_panic(|| match command {
+        let result = execute_command_catching_panic(|| match command {
             UpdateCommand::Check {
                 cancelled: check_cancelled,
                 last_seen_version,
@@ -429,8 +499,17 @@ fn run_worker(
         if cancelled.load(Ordering::Acquire) {
             break;
         }
-        if send_event_with_backpressure(events, event, cancelled, shutdown_rx).is_err() {
-            break;
+        match result {
+            Ok(event) => {
+                if send_event_with_backpressure(events, event, cancelled, shutdown_rx).is_err() {
+                    break;
+                }
+            }
+            Err(panic_event) => {
+                panicked.store(true, Ordering::Release);
+                let _ = send_event_with_backpressure(events, panic_event, cancelled, shutdown_rx);
+                break;
+            }
         }
     }
 }
@@ -477,7 +556,7 @@ mod tests {
 
     #[test]
     fn worker_shutdown_is_idempotent() {
-        let (mut worker, events) = start_worker();
+        let (mut worker, events) = start_worker().expect("update worker should start");
         drop(events);
 
         assert!(worker.shutdown().is_ok());
@@ -486,7 +565,7 @@ mod tests {
 
     #[test]
     fn shutdown_cancels_an_active_check_before_joining() {
-        let (mut worker, events) = start_worker();
+        let (mut worker, events) = start_worker().expect("update worker should start");
         drop(events);
         let cancellation = worker.check_canceller().begin_check();
 
@@ -511,6 +590,7 @@ mod tests {
         let mut worker = UpdateWorker {
             commands,
             cancelled,
+            panicked: Arc::new(AtomicBool::new(false)),
             check_canceller: UpdateCheckCanceller::default(),
             shutdown_tx: Some(shutdown_tx),
             completed,
@@ -545,6 +625,7 @@ mod tests {
         let mut worker = UpdateWorker {
             commands,
             cancelled,
+            panicked: Arc::new(AtomicBool::new(false)),
             check_canceller: UpdateCheckCanceller::default(),
             shutdown_tx: Some(shutdown_tx),
             completed,
@@ -585,6 +666,7 @@ mod tests {
         let (event_sender, event_receiver) = bounded(EVENT_CAPACITY);
         let (_shutdown_tx, shutdown_rx) = bounded(1);
         let cancelled = Arc::new(AtomicBool::new(false));
+        let panicked = Arc::new(AtomicBool::new(false));
         let check_cancelled = Arc::new(AtomicBool::new(true));
         assert!(command_sender
             .send(UpdateCommand::Check {
@@ -594,19 +676,27 @@ mod tests {
             .is_ok());
         assert!(command_sender.send(UpdateCommand::Shutdown).is_ok());
 
+        let worker_panicked = panicked.clone();
         let worker = std::thread::spawn(move || {
-            run_worker(&command_receiver, &event_sender, &cancelled, &shutdown_rx);
+            run_worker(
+                &command_receiver,
+                &event_sender,
+                &cancelled,
+                &worker_panicked,
+                &shutdown_rx,
+            );
         });
         assert!(matches!(
             event_receiver.recv_timeout(Duration::from_secs(1)),
             Ok(UpdateEvent::Error(UpdateFailure::Cancelled))
         ));
         assert!(worker.join().is_ok());
+        assert!(!panicked.load(Ordering::Acquire));
     }
 
     #[test]
     fn worker_drop_without_explicit_shutdown_joins_thread_cleanly() {
-        let (worker, _events) = start_worker();
+        let (worker, _events) = start_worker().expect("update worker should start");
         // Dropping worker must coordinate shutdown and join thread without leaving it orphaned
         drop(worker);
     }
@@ -626,6 +716,7 @@ mod tests {
         let worker = UpdateWorker {
             commands,
             cancelled,
+            panicked: Arc::new(AtomicBool::new(false)),
             check_canceller: UpdateCheckCanceller::default(),
             shutdown_tx: Some(shutdown_tx),
             completed,
@@ -690,18 +781,21 @@ mod tests {
         assert!(event_sender.try_send(UpdateEvent::UpToDate).is_ok());
 
         let worker_cancelled = cancelled.clone();
+        let worker_panicked = Arc::new(AtomicBool::new(false));
         let worker_thread = std::thread::spawn(move || {
             let _completion = CompletionSignal(Some(completed_sender));
             run_worker(
                 &command_receiver,
                 &event_sender,
                 &worker_cancelled,
+                &worker_panicked,
                 &shutdown_rx,
             );
         });
         let mut worker = UpdateWorker {
             commands: command_sender.clone(),
             cancelled,
+            panicked: Arc::new(AtomicBool::new(false)),
             check_canceller: UpdateCheckCanceller::default(),
             shutdown_tx: Some(shutdown_tx),
             completed: completed_receiver,
@@ -889,11 +983,135 @@ mod tests {
 
     #[test]
     fn panic_during_update_command_is_converted_to_error_event() {
-        let event = execute_command_catching_panic(|| panic!("simulated update panic"));
+        let result = execute_command_catching_panic(|| panic!("simulated update panic"));
         assert!(matches!(
-            event,
-            UpdateEvent::Error(UpdateFailure::Rejected("Update worker panicked"))
+            result,
+            Err(UpdateEvent::Error(UpdateFailure::Rejected(
+                "Update worker panicked"
+            )))
         ));
+    }
+
+    #[test]
+    fn is_retryable_error_excludes_permanent_4xx_and_retries_429_5xx_and_io() {
+        for status in [400_u16, 401, 403, 404, 410] {
+            let http_err = UpdateFailure::HttpStatus {
+                status,
+                retry_after: None,
+            };
+            assert!(
+                !http_err.is_retryable_error(),
+                "HTTP {status} must not be retried"
+            );
+            let transport_err = UpdateFailure::Transport {
+                operation: "test",
+                source: Box::new(ureq::Error::StatusCode(status)),
+            };
+            assert!(
+                !transport_err.is_retryable_error(),
+                "ureq StatusCode({status}) must not be retried"
+            );
+        }
+
+        for status in [429_u16, 500, 502, 503, 504] {
+            let http_err = UpdateFailure::HttpStatus {
+                status,
+                retry_after: Some(Duration::from_secs(2)),
+            };
+            assert!(
+                http_err.is_retryable_error(),
+                "HTTP {status} should be retried"
+            );
+            let transport_err = UpdateFailure::Transport {
+                operation: "test",
+                source: Box::new(ureq::Error::StatusCode(status)),
+            };
+            assert!(
+                transport_err.is_retryable_error(),
+                "ureq StatusCode({status}) should be retried"
+            );
+        }
+    }
+
+    #[test]
+    fn check_with_retry_does_not_retry_permanent_4xx_statuses() {
+        let check_cancelled = AtomicBool::new(false);
+        let worker_cancelled = AtomicBool::new(false);
+        let (_shutdown_tx, shutdown_rx) = bounded(1);
+        let schedule = [
+            Duration::from_millis(1),
+            Duration::from_millis(2),
+            Duration::from_millis(3),
+        ];
+
+        for status in [400_u16, 401, 403, 404, 410] {
+            let mut attempts = 0;
+            let result = check_with_retry(
+                || {
+                    attempts += 1;
+                    Err(UpdateFailure::HttpStatus {
+                        status,
+                        retry_after: None,
+                    })
+                },
+                &check_cancelled,
+                &worker_cancelled,
+                &shutdown_rx,
+                &schedule,
+            );
+            assert_eq!(attempts, 1, "HTTP {status} retried unexpectedly");
+            assert!(matches!(
+                result,
+                Err(UpdateFailure::HttpStatus { status: s, .. }) if s == status
+            ));
+        }
+    }
+
+    #[test]
+    fn check_with_retry_retries_429_and_5xx_and_respects_retry_after() {
+        let check_cancelled = AtomicBool::new(false);
+        let worker_cancelled = AtomicBool::new(false);
+        let (_shutdown_tx, shutdown_rx) = bounded(1);
+        let schedule = [Duration::from_millis(1), Duration::from_millis(2)];
+        let mut attempts = 0;
+
+        let start = Instant::now();
+        let result = check_with_retry(
+            || {
+                attempts += 1;
+                if attempts == 1 {
+                    Err(UpdateFailure::HttpStatus {
+                        status: 429,
+                        retry_after: Some(Duration::from_millis(40)),
+                    })
+                } else if attempts == 2 {
+                    Err(UpdateFailure::HttpStatus {
+                        status: 503,
+                        retry_after: None,
+                    })
+                } else {
+                    Ok(None)
+                }
+            },
+            &check_cancelled,
+            &worker_cancelled,
+            &shutdown_rx,
+            &schedule,
+        );
+        assert_eq!(attempts, 3);
+        assert!(matches!(result, Ok(None)));
+        assert!(start.elapsed() >= Duration::from_millis(30));
+    }
+
+    #[test]
+    fn update_worker_request_shutdown_and_shutdown_until_succeeds() {
+        let (mut worker, events) = start_worker().expect("update worker should start");
+        drop(events);
+        worker.request_shutdown();
+        assert!(worker
+            .shutdown_until(Instant::now() + Duration::from_millis(250))
+            .is_ok());
+        assert!(!worker.is_panicked());
     }
 
     #[test]

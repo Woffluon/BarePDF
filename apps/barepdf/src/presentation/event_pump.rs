@@ -14,14 +14,31 @@ use barepdf_ui::{AppWindow, ToolsState};
 use slint::{ComponentHandle, SharedString, Timer, TimerMode};
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 use std::time::{Duration, Instant};
 
 pub(super) const ACTIVE_INTERVAL: Duration = Duration::from_millis(16);
 const IDLE_INTERVAL: Duration = Duration::from_millis(250);
-const EVENTS_PER_TICK: usize = 4;
-const RENDER_EVENTS_PER_TICK: usize = 32;
+const TICK_BUDGET: Duration = Duration::from_millis(8);
 const MAX_DROP_INSTALL_ATTEMPTS: u8 = 5;
+
+thread_local! {
+    static TICK_TIMER: RefCell<Option<Weak<Timer>>> = const { RefCell::new(None) };
+}
+
+pub(super) fn register_tick_timer(timer: Option<&Rc<Timer>>) {
+    TICK_TIMER.with(|slot| {
+        *slot.borrow_mut() = timer.map(Rc::downgrade);
+    });
+}
+
+pub(crate) fn wake_tick_timer() {
+    TICK_TIMER.with(|slot| {
+        if let Some(timer) = slot.borrow().as_ref().and_then(Weak::upgrade) {
+            timer.set_interval(ACTIVE_INTERVAL);
+        }
+    });
+}
 
 fn should_attempt_drop_install(has_receiver: bool, attempts: &mut u8) -> bool {
     if has_receiver || *attempts >= MAX_DROP_INSTALL_ATTEMPTS {
@@ -34,19 +51,21 @@ fn should_attempt_drop_install(has_receiver: bool, attempts: &mut u8) -> bool {
 fn drain_file_changes_for_tick(
     mut try_recv: impl FnMut() -> Option<PathBuf>,
     active_path: Option<&Path>,
-) -> (bool, Option<PathBuf>) {
+    mut now: impl FnMut() -> Instant,
+    deadline: Instant,
+) -> (bool, Option<PathBuf>, bool) {
     let mut had_activity = false;
     let mut reload_target: Option<PathBuf> = None;
-    for _ in 0..EVENTS_PER_TICK {
+    while now() < deadline {
         let Some(changed_path) = try_recv() else {
-            break;
+            return (had_activity, reload_target, false);
         };
         had_activity = true;
         if active_path.is_some_and(|path| path == changed_path.as_path()) {
             reload_target = Some(changed_path);
         }
     }
-    (had_activity, reload_target)
+    (had_activity, reload_target, true)
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -111,11 +130,12 @@ fn process_native_drops(
     window: &AppWindow,
     state: &Rc<RefCell<AppState>>,
     scheduler: &Rc<RenderScheduler>,
-) -> bool {
+    deadline: Instant,
+) -> (bool, bool) {
     let mut had_activity = false;
-    for _ in 0..EVENTS_PER_TICK {
+    while Instant::now() < deadline {
         let Ok(paths) = receiver.try_recv() else {
-            break;
+            return (had_activity, false);
         };
         had_activity = true;
         let tools = window.global::<ToolsState>();
@@ -146,7 +166,7 @@ fn process_native_drops(
             }
         }
     }
-    had_activity
+    (had_activity, true)
 }
 
 fn process_worker_events(
@@ -156,25 +176,32 @@ fn process_worker_events(
     preferences_path: &Path,
     update_receiver: &crossbeam_channel::Receiver<crate::infrastructure::UpdateEvent>,
     print_controller: Option<&Rc<RefCell<crate::application::PrintController>>>,
-) -> bool {
+    deadline: Instant,
+) -> (bool, bool) {
     let mut had_activity = false;
-    for _ in 0..EVENTS_PER_TICK {
+    while Instant::now() < deadline {
         let Ok(event) = update_receiver.try_recv() else {
             break;
         };
         had_activity = true;
         handle_update_event(event, window, state, preferences_path);
     }
+    if Instant::now() >= deadline {
+        return (had_activity, true);
+    }
     if let Some(controller) = print_controller {
-        for _ in 0..EVENTS_PER_TICK {
+        while Instant::now() < deadline {
             let Some(event) = controller.borrow_mut().try_recv_event() else {
                 break;
             };
             had_activity = true;
             handle_print_event(event, window);
         }
+        if Instant::now() >= deadline {
+            return (had_activity, true);
+        }
     }
-    for _ in 0..EVENTS_PER_TICK {
+    while Instant::now() < deadline {
         let event = state.borrow().tool_controller.try_recv_event();
         let Some(event) = event else {
             break;
@@ -182,30 +209,37 @@ fn process_worker_events(
         had_activity = true;
         handle_tool_event(event, window, state, scheduler);
     }
-    for _ in 0..EVENTS_PER_TICK {
+    if Instant::now() >= deadline {
+        return (had_activity, true);
+    }
+    while Instant::now() < deadline {
         let Some(event) = state.borrow().try_recv_background_io() else {
-            break;
+            return (had_activity, false);
         };
         had_activity = true;
         handle_background_ui_event(event, window, state, scheduler);
     }
-    had_activity
+    (had_activity, true)
 }
 
-fn process_file_and_render_events(
+fn process_file_events(
     window: &AppWindow,
     state: &Rc<RefCell<AppState>>,
     scheduler: &Rc<RenderScheduler>,
-    preferences_path: &Path,
-    worker_terminated: &mut bool,
-) -> bool {
-    let (mut had_activity, reload_target) = {
+    deadline: Instant,
+) -> (bool, bool) {
+    let (had_activity, reload_target, more_pending) = {
         let app = state.borrow();
         let active_path = app
             .application
             .ready_document()
             .map(crate::application::ReadyDocument::path);
-        drain_file_changes_for_tick(|| app.try_recv_file_change(), active_path)
+        drain_file_changes_for_tick(
+            || app.try_recv_file_change(),
+            active_path,
+            Instant::now,
+            deadline,
+        )
     };
     if let Some(changed_path) = reload_target {
         snapshot_active_view(&mut state.borrow_mut(), window);
@@ -215,24 +249,33 @@ fn process_file_and_render_events(
         window.set_status_text(SharedString::from(status_msg));
         show_banner(window, status_msg, false);
     }
-    process_view_changes(window, state, scheduler);
-    if !*worker_terminated {
-        for _ in 0..RENDER_EVENTS_PER_TICK {
-            match scheduler.try_recv_event() {
-                Ok(Some(event)) => {
-                    had_activity = true;
-                    handle_render_event(event, window, state, scheduler, preferences_path);
-                }
-                Ok(None) => break,
-                Err(_) => {
-                    *worker_terminated = true;
-                    show_banner(window, "PDF worker stopped unexpectedly.", true);
-                    break;
-                }
+    (had_activity, more_pending)
+}
+
+fn process_render_events(
+    window: &AppWindow,
+    state: &Rc<RefCell<AppState>>,
+    scheduler: &Rc<RenderScheduler>,
+    preferences_path: &Path,
+    worker_terminated: &mut bool,
+    deadline: Instant,
+) -> (bool, bool) {
+    let mut had_activity = false;
+    while Instant::now() < deadline {
+        match scheduler.try_recv_event() {
+            Ok(Some(event)) => {
+                had_activity = true;
+                handle_render_event(event, window, state, scheduler, preferences_path);
+            }
+            Ok(None) => return (had_activity, false),
+            Err(_) => {
+                *worker_terminated = true;
+                show_banner(window, "PDF worker stopped unexpectedly.", true);
+                return (had_activity, false);
             }
         }
     }
-    had_activity
+    (had_activity, true)
 }
 
 pub(super) fn start(
@@ -252,6 +295,7 @@ pub(super) fn start(
     let state = state.clone();
     let scheduler = scheduler.clone();
     let preferences_path = preferences_path.to_path_buf();
+    register_tick_timer(Some(timer));
     let callback_timer = timer.clone();
     let mut worker_terminated = false;
     let mut drop_install_attempts: u8 = if native_drop_receiver.is_some() {
@@ -263,33 +307,55 @@ pub(super) fn start(
         let Some(window) = weak.upgrade() else {
             return;
         };
+        let _ = state.borrow().take_pump_wake_requested();
         if should_attempt_drop_install(native_drop_receiver.is_some(), &mut drop_install_attempts) {
             native_drop_receiver = install_native_file_drop(&window);
         }
-        let mut had_activity = native_drop_receiver
-            .as_ref()
-            .is_some_and(|rx| process_native_drops(rx, &window, &state, &scheduler));
-        had_activity |= process_worker_events(
+        let tick_deadline = Instant::now() + TICK_BUDGET;
+
+        // Prioritize UI input and view updates before background worker/render queues.
+        let (mut had_activity, mut work_pending) =
+            native_drop_receiver.as_ref().map_or((false, false), |rx| {
+                process_native_drops(rx, &window, &state, &scheduler, tick_deadline)
+            });
+        process_view_changes(&window, &state, &scheduler);
+
+        let (file_activity, more_files) =
+            process_file_events(&window, &state, &scheduler, tick_deadline);
+        had_activity |= file_activity;
+        work_pending |= more_files;
+
+        let (worker_activity, more_worker) = process_worker_events(
             &window,
             &state,
             &scheduler,
             &preferences_path,
             &update_receiver,
             print_controller.as_ref(),
+            tick_deadline,
         );
-        had_activity |= process_file_and_render_events(
-            &window,
-            &state,
-            &scheduler,
-            &preferences_path,
-            &mut worker_terminated,
-        );
+        had_activity |= worker_activity;
+        work_pending |= more_worker;
+
+        if !worker_terminated {
+            let (render_activity, more_render) = process_render_events(
+                &window,
+                &state,
+                &scheduler,
+                &preferences_path,
+                &mut worker_terminated,
+                tick_deadline,
+            );
+            had_activity |= render_activity;
+            work_pending |= more_render;
+        }
+
         let print_active = print_controller
             .as_ref()
             .is_some_and(|controller| controller.borrow().is_active());
         let mode = PumpMode::select(
             had_activity,
-            print_active || state.borrow().pump_requires_active(Instant::now()),
+            work_pending || print_active || state.borrow().pump_requires_active(Instant::now()),
         );
         callback_timer.set_interval(mode.interval());
     });
@@ -375,7 +441,7 @@ mod tests {
     }
 
     #[test]
-    fn drain_file_changes_caps_per_tick_and_coalesces_active_reload() {
+    fn drain_file_changes_respects_time_budget_and_coalesces_active_reload() {
         let active = PathBuf::from("active.pdf");
         let other = PathBuf::from("other.pdf");
         let mut queue = std::collections::VecDeque::from(vec![
@@ -387,15 +453,41 @@ mod tests {
             active.clone(),
         ]);
 
-        let (had_activity, reload_target) =
-            drain_file_changes_for_tick(|| queue.pop_front(), Some(active.as_path()));
+        let start = Instant::now();
+        let deadline = start + Duration::from_millis(8);
+        let mut step = 0u64;
+        let (had_activity, reload_target, more_pending) = drain_file_changes_for_tick(
+            || queue.pop_front(),
+            Some(active.as_path()),
+            || {
+                let current = start + Duration::from_millis(step * 3);
+                step += 1;
+                current
+            },
+            deadline,
+        );
         assert!(had_activity);
+        assert!(
+            more_pending,
+            "drain must report pending items when budget expires"
+        );
         assert_eq!(reload_target, Some(active.clone()));
         assert_eq!(
             queue.len(),
-            6 - EVENTS_PER_TICK,
-            "drain must stop at EVENTS_PER_TICK"
+            3,
+            "drain must stop once time budget is exhausted"
         );
+
+        let (had_rest, reload_rest, more_rest) = drain_file_changes_for_tick(
+            || queue.pop_front(),
+            Some(active.as_path()),
+            || start,
+            deadline,
+        );
+        assert!(had_rest);
+        assert_eq!(reload_rest, Some(active));
+        assert!(!more_rest, "draining to empty clears pending flag");
+        assert!(queue.is_empty());
     }
 
     #[test]

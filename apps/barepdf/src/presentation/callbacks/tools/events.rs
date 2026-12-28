@@ -390,7 +390,7 @@ pub(crate) fn handle_tool_event(
     let current = {
         let app = state.borrow();
         app.tool_controller.active_key().is_some_and(|active_key| {
-            active_key == key && key.is_current(app.generation, app.tools.tool_source_token)
+            active_key == key && key.is_current(app.generation.get(), app.tools.tool_source_token)
         })
     };
     if !current {

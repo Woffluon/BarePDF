@@ -2,7 +2,6 @@ use barepdf_core::{DocumentId, MemoryBudget, PageIndex, Rotation};
 use barepdf_pdf::RawBitmap;
 use lru::LruCache;
 use std::collections::HashMap;
-use std::num::NonZeroUsize;
 use std::sync::Arc;
 
 type PageVariantGroup = (DocumentId, PageIndex, Rotation, bool);
@@ -21,7 +20,7 @@ pub struct CacheKey {
 
 pub struct BitmapCache {
     cache: LruCache<CacheKey, Arc<RawBitmap>>,
-    variants: HashMap<PageVariantGroup, Vec<CacheKey>>,
+    variants: HashMap<PageVariantGroup, Vec<(u32, u32)>>,
     current_bytes: usize,
     budget_bytes: usize,
 }
@@ -30,8 +29,8 @@ impl BitmapCache {
     #[must_use]
     pub fn new(budget: MemoryBudget) -> Self {
         Self {
-            // High capacity bound; memory byte budget controls eviction
-            cache: LruCache::new(NonZeroUsize::new(1000).unwrap_or(NonZeroUsize::MIN)),
+            // Byte budget controls eviction; unbounded entry count avoids artificial 1000-entry caps.
+            cache: LruCache::unbounded(),
             variants: HashMap::with_capacity(INITIAL_VARIANT_CAPACITY),
             current_bytes: 0,
             budget_bytes: budget.get(),
@@ -48,19 +47,21 @@ impl BitmapCache {
     }
 
     fn index_key(&mut self, key: CacheKey) {
-        let keys = self.variants.entry(Self::variant_group(&key)).or_default();
-        if !keys.contains(&key) {
-            keys.push(key);
+        let dims = (key.target_width, key.target_height);
+        let variants = self.variants.entry(Self::variant_group(&key)).or_default();
+        if !variants.contains(&dims) {
+            variants.push(dims);
         }
     }
 
-    fn unindex_key_from(variants: &mut HashMap<PageVariantGroup, Vec<CacheKey>>, key: &CacheKey) {
+    fn unindex_key_from(variants: &mut HashMap<PageVariantGroup, Vec<(u32, u32)>>, key: &CacheKey) {
         let group = Self::variant_group(key);
-        if let Some(keys) = variants.get_mut(&group) {
-            if let Some(pos) = keys.iter().position(|existing| existing == key) {
-                keys.swap_remove(pos);
+        let dims = (key.target_width, key.target_height);
+        if let Some(entries) = variants.get_mut(&group) {
+            if let Some(pos) = entries.iter().position(|&existing| existing == dims) {
+                entries.swap_remove(pos);
             }
-            if keys.is_empty() {
+            if entries.is_empty() {
                 variants.remove(&group);
             }
         }
@@ -87,20 +88,25 @@ impl BitmapCache {
     pub fn insert(&mut self, key: CacheKey, bitmap: RawBitmap) -> Arc<RawBitmap> {
         let bitmap_bytes = bitmap.pixels().len();
         let arc_bitmap = Arc::new(bitmap);
-        if bitmap_bytes > self.budget_bytes {
+        // Zero-byte guard prevents unbounded entry growth even when budget is zero.
+        if bitmap_bytes == 0 || bitmap_bytes > self.budget_bytes {
             return arc_bitmap;
         }
-        if let Some(old) = self.cache.pop(&key) {
+        let had_existing = if let Some(old) = self.cache.pop(&key) {
             self.current_bytes = self.current_bytes.saturating_sub(old.pixels().len());
-            self.unindex_key(&key);
-        }
+            true
+        } else {
+            false
+        };
         self.evict_for(bitmap_bytes);
 
-        if let Some((evicted_key, old)) = self.cache.push(key, arc_bitmap.clone()) {
+        if let Some((evicted_key, old)) = self.cache.push(key, Arc::clone(&arc_bitmap)) {
             self.current_bytes = self.current_bytes.saturating_sub(old.pixels().len());
             self.unindex_key(&evicted_key);
         }
-        self.index_key(key);
+        if !had_existing {
+            self.index_key(key);
+        }
         self.current_bytes += bitmap_bytes;
         arc_bitmap
     }
@@ -193,17 +199,21 @@ impl BitmapCache {
         required_h: u32,
     ) -> Option<Arc<RawBitmap>> {
         let page_index = PageIndex::checked_new(page)?;
-        let keys = self.variants.get(&(doc, page_index, rotation, invert))?;
-        let best_key = keys
+        let variants = self.variants.get(&(doc, page_index, rotation, invert))?;
+        let (target_width, target_height) = variants
             .iter()
-            .filter_map(|key| {
-                let bmp = self.cache.peek(key)?;
-                (bmp.width() >= required_w && bmp.height() >= required_h)
-                    .then_some((*key, u64::from(bmp.width()) * u64::from(bmp.height())))
-            })
-            .min_by_key(|&(_, area)| area)
-            .map(|(key, _)| key)?;
-        self.cache.get(&best_key).cloned()
+            .copied()
+            .filter(|&(w, h)| w >= required_w && h >= required_h)
+            .min_by_key(|&(w, h)| u64::from(w) * u64::from(h))?;
+        let best_key = CacheKey {
+            document_id: doc,
+            page_index,
+            target_width,
+            target_height,
+            rotation,
+            invert_colors: invert,
+        };
+        self.cache.get(&best_key).map(Arc::clone)
     }
 }
 
@@ -212,9 +222,13 @@ impl BitmapCache {
 mod tests {
     use super::*;
 
+    fn doc_id(id: u64) -> DocumentId {
+        DocumentId::new(id).expect("non-zero test document id")
+    }
+
     fn key(page: u32) -> CacheKey {
         CacheKey {
-            document_id: DocumentId::new(1),
+            document_id: doc_id(1),
             page_index: PageIndex::from_raw(page),
             target_width: 1,
             target_height: 1,
@@ -261,11 +275,11 @@ mod tests {
         let weak_p1 = Arc::downgrade(&cache.insert(key(1), bitmap()));
         let weak_p2 = Arc::downgrade(&cache.insert(key(2), bitmap()));
         let mut key_doc2 = key(1);
-        key_doc2.document_id = DocumentId::new(2);
+        key_doc2.document_id = doc_id(2);
         let weak_doc2 = Arc::downgrade(&cache.insert(key_doc2, bitmap()));
 
         assert_eq!(cache.current_bytes(), 12);
-        cache.evict_document(DocumentId::new(1));
+        cache.evict_document(doc_id(1));
         assert_eq!(cache.current_bytes(), 4);
         assert!(cache.get(&key(1)).is_none());
         assert!(cache.get(&key(2)).is_none());
@@ -280,25 +294,25 @@ mod tests {
         let mut cache = BitmapCache::new(MemoryBudget::new(100));
         for i in 1..=5 {
             let mut k1 = key(i);
-            k1.document_id = DocumentId::new(10);
+            k1.document_id = doc_id(10);
             cache.insert(k1, bitmap());
 
             let mut k2 = key(i);
-            k2.document_id = DocumentId::new(20);
+            k2.document_id = doc_id(20);
             cache.insert(k2, bitmap());
         }
         assert_eq!(cache.current_bytes(), 40);
 
-        cache.evict_document(DocumentId::new(10));
+        cache.evict_document(doc_id(10));
         assert_eq!(cache.current_bytes(), 20);
 
         for i in 1..=5 {
             let mut k1 = key(i);
-            k1.document_id = DocumentId::new(10);
+            k1.document_id = doc_id(10);
             assert!(cache.get(&k1).is_none());
 
             let mut k2 = key(i);
-            k2.document_id = DocumentId::new(20);
+            k2.document_id = doc_id(20);
             assert!(cache.get(&k2).is_some());
         }
     }
@@ -392,7 +406,7 @@ mod tests {
     fn test_get_larger_compatible() {
         let mut cache = BitmapCache::new(MemoryBudget::new(4096));
         let key_10x10 = CacheKey {
-            document_id: DocumentId::new(1),
+            document_id: doc_id(1),
             page_index: PageIndex::from_raw(0),
             target_width: 10,
             target_height: 10,
@@ -403,8 +417,7 @@ mod tests {
         cache.insert(key_10x10, bmp_10x10);
 
         // Required 5x5: compatible larger bitmap exists
-        let hit =
-            cache.get_larger_compatible(DocumentId::new(1), 0, Rotation::Degrees0, false, 5, 5);
+        let hit = cache.get_larger_compatible(doc_id(1), 0, Rotation::Degrees0, false, 5, 5);
         assert!(hit.is_some());
         let hit_bmp = hit.unwrap();
         assert_eq!(hit_bmp.width(), 10);
@@ -412,41 +425,37 @@ mod tests {
 
         // Required 10x10: exact size is also compatible
         let hit_exact =
-            cache.get_larger_compatible(DocumentId::new(1), 0, Rotation::Degrees0, false, 10, 10);
+            cache.get_larger_compatible(doc_id(1), 0, Rotation::Degrees0, false, 10, 10);
         assert!(hit_exact.is_some());
 
         // Required 5x15 or 15x5: one axis exceeds cached 10x10, return None to avoid blurry upscale
         let miss_taller =
-            cache.get_larger_compatible(DocumentId::new(1), 0, Rotation::Degrees0, false, 5, 15);
+            cache.get_larger_compatible(doc_id(1), 0, Rotation::Degrees0, false, 5, 15);
         assert!(miss_taller.is_none());
 
         let miss_wider =
-            cache.get_larger_compatible(DocumentId::new(1), 0, Rotation::Degrees0, false, 15, 5);
+            cache.get_larger_compatible(doc_id(1), 0, Rotation::Degrees0, false, 15, 5);
         assert!(miss_wider.is_none());
 
         // Required 15x15: cache bitmap is smaller, return None
         let miss_too_large =
-            cache.get_larger_compatible(DocumentId::new(1), 0, Rotation::Degrees0, false, 15, 15);
+            cache.get_larger_compatible(doc_id(1), 0, Rotation::Degrees0, false, 15, 15);
         assert!(miss_too_large.is_none());
 
         // Different page: return None
-        let miss_page =
-            cache.get_larger_compatible(DocumentId::new(1), 1, Rotation::Degrees0, false, 5, 5);
+        let miss_page = cache.get_larger_compatible(doc_id(1), 1, Rotation::Degrees0, false, 5, 5);
         assert!(miss_page.is_none());
 
         // Different document: return None
-        let miss_doc =
-            cache.get_larger_compatible(DocumentId::new(2), 0, Rotation::Degrees0, false, 5, 5);
+        let miss_doc = cache.get_larger_compatible(doc_id(2), 0, Rotation::Degrees0, false, 5, 5);
         assert!(miss_doc.is_none());
 
         // Different rotation: return None
-        let miss_rot =
-            cache.get_larger_compatible(DocumentId::new(1), 0, Rotation::Degrees90, false, 5, 5);
+        let miss_rot = cache.get_larger_compatible(doc_id(1), 0, Rotation::Degrees90, false, 5, 5);
         assert!(miss_rot.is_none());
 
         // Different invert: return None
-        let miss_invert =
-            cache.get_larger_compatible(DocumentId::new(1), 0, Rotation::Degrees0, true, 5, 5);
+        let miss_invert = cache.get_larger_compatible(doc_id(1), 0, Rotation::Degrees0, true, 5, 5);
         assert!(miss_invert.is_none());
 
         // When multiple larger variants exist, select the smallest sufficient bitmap
@@ -459,13 +468,13 @@ mod tests {
         cache.insert(key_20x20, bmp_20x20);
 
         let smallest_hit = cache
-            .get_larger_compatible(DocumentId::new(1), 0, Rotation::Degrees0, false, 5, 5)
+            .get_larger_compatible(doc_id(1), 0, Rotation::Degrees0, false, 5, 5)
             .expect("compatible bitmap exists");
         assert_eq!(smallest_hit.width(), 10);
         assert_eq!(smallest_hit.height(), 10);
 
         let larger_hit = cache
-            .get_larger_compatible(DocumentId::new(1), 0, Rotation::Degrees0, false, 12, 12)
+            .get_larger_compatible(doc_id(1), 0, Rotation::Degrees0, false, 12, 12)
             .expect("20x20 bitmap covers 12x12");
         assert_eq!(larger_hit.width(), 20);
         assert_eq!(larger_hit.height(), 20);
@@ -505,18 +514,18 @@ mod tests {
             "empty variant group must be removed after pop_lru eviction"
         );
         assert!(cache
-            .get_larger_compatible(DocumentId::new(1), 0, Rotation::Degrees0, false, 1, 1)
+            .get_larger_compatible(doc_id(1), 0, Rotation::Degrees0, false, 1, 1)
             .is_none());
 
         // remove_matching via evict_outside_window must remove matching variant groups cleanly
-        let freed = cache.evict_outside_window(DocumentId::new(1), 2, 2);
+        let freed = cache.evict_outside_window(doc_id(1), 2, 2);
         assert_eq!(freed, 4);
         assert_eq!(cache.variants.len(), 1);
         assert!(cache
             .variants
             .contains_key(&BitmapCache::variant_group(&k_p2_1x1)));
         assert!(cache
-            .get_larger_compatible(DocumentId::new(1), 1, Rotation::Degrees0, false, 1, 1)
+            .get_larger_compatible(doc_id(1), 1, Rotation::Degrees0, false, 1, 1)
             .is_none());
 
         // clear must empty variants completely
@@ -532,12 +541,12 @@ mod tests {
             weak_pages.push(Arc::downgrade(&cache.insert(key(page), bitmap())));
         }
         let mut doc2_key = key(0);
-        doc2_key.document_id = DocumentId::new(2);
+        doc2_key.document_id = doc_id(2);
         let weak_doc2 = Arc::downgrade(&cache.insert(doc2_key, bitmap()));
         assert_eq!(cache.current_bytes(), 36);
 
         // Keep pages 3..=5 for document 1 (pages 0..=2 and 6..=7 are evicted)
-        let freed = cache.evict_outside_window(DocumentId::new(1), 3, 5);
+        let freed = cache.evict_outside_window(doc_id(1), 3, 5);
         assert_eq!(freed, 20);
         assert_eq!(cache.current_bytes(), 16);
 
@@ -561,13 +570,24 @@ mod tests {
         let mut cache = BitmapCache::new(MemoryBudget::new(100));
         let weak_active = Arc::downgrade(&cache.insert(key(2), bitmap()));
         let mut doc2_key = key(0);
-        doc2_key.document_id = DocumentId::new(2);
+        doc2_key.document_id = doc_id(2);
         let weak_other = Arc::downgrade(&cache.insert(doc2_key, bitmap()));
 
-        let freed = cache.evict_other_documents(DocumentId::new(1));
+        let freed = cache.evict_other_documents(doc_id(1));
         assert_eq!(freed, 4);
         assert_eq!(cache.current_bytes(), 4);
         assert!(weak_active.upgrade().is_some());
         assert!(weak_other.upgrade().is_none());
+    }
+
+    #[test]
+    fn cache_holds_more_than_1000_entries_when_byte_budget_allows() {
+        let mut cache = BitmapCache::new(MemoryBudget::new(1024 * 1024));
+        for page in 0..1200 {
+            cache.insert(key(page), bitmap());
+        }
+        assert_eq!(cache.current_bytes(), 1200 * 4);
+        assert!(cache.get(&key(0)).is_some());
+        assert!(cache.get(&key(1199)).is_some());
     }
 }

@@ -1,5 +1,3 @@
-#![allow(deprecated)]
-
 use super::document_open::{flatten_outline, should_open_welcome_document, snapshot_sessions};
 use super::render_dispatch::{
     apply_fetched_page_dimensions, evict_thumbnails_outside_active_windows, invert_rgba_pixels,
@@ -11,12 +9,13 @@ use super::theme_i18n::{
 };
 use super::viewport_layout::{update_viewport_from_sample, ViewportSample};
 use super::*;
-use crate::application::DocumentController;
 use crate::infrastructure::pdf_runtime::{OutlineNode, PdfBackend, PdfDocument, TextSpan};
 use crate::presentation::models::{
     refresh_bookmark_model, refresh_thumbnail_model, sync_current_page_bookmarked,
 };
-use crate::presentation::state::{fit_bitmap_to_budget, AppState, CROP_PREVIEW_REQUEST_MASK};
+use crate::presentation::state::{
+    fit_bitmap_to_budget, AppState, CacheTrimKey, CROP_PREVIEW_REQUEST_MASK,
+};
 use barepdf_core::{
     ContinuousLayout, DocumentId, DocumentSession, PageCount, PageIndex, PageTextGeometry,
     PdfError, RawBitmap, Rotation, SecretPassword, ThemeMode, UserPreferences, ViewingMode,
@@ -32,6 +31,14 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
+
+fn doc_id(raw: u64) -> DocumentId {
+    DocumentId::new(raw).expect("non-zero test document id")
+}
+
+fn page(raw: u32) -> PageIndex {
+    PageIndex::checked_new(raw).expect("valid test page index")
+}
 
 #[test]
 fn startup_opens_welcome_when_no_document_was_requested() {
@@ -191,22 +198,22 @@ fn bookmark_sync_and_theme_i18n_strings_update_window_properties() {
         let _ = app.application.tabs.open(path.clone(), "bookmarked".into());
         app.preferences.open_tabs = vec![DocumentSession {
             path,
-            page_index: PageIndex::from_raw(0),
+            page_index: page(0),
             scroll_y: 0.0,
             zoom_mode: ZoomMode::FitWidth,
             bookmarks: vec![BookmarkEntry {
-                page_index: PageIndex::from_raw(2),
+                page_index: page(2),
                 title: "Summary".into(),
                 created_unix: 0,
             }],
         }];
 
-        app.current_page = 0;
+        app.set_current_page(page(0));
         refresh_bookmark_model(&app, &window);
         assert_eq!(window.get_bookmark_items().row_count(), 1);
         assert!(!window.get_current_page_bookmarked());
 
-        app.current_page = 2;
+        app.set_current_page(page(2));
         sync_current_page_bookmarked(&app, &window);
         assert!(window.get_current_page_bookmarked());
     });
@@ -238,7 +245,7 @@ fn outline_flattens_nested_targets_and_respects_expansion() {
     flatten_outline(&outline, &expanded, &mut items, &mut flat);
     assert_eq!(items.len(), 2);
     assert_eq!(items[1].depth, 1);
-    assert_eq!(flat[1].page_index, Some(3));
+    assert_eq!(flat[1].page_index, Some(page(3)));
 }
 
 #[test]
@@ -347,13 +354,13 @@ fn snapshot_sessions_preserves_bookmarks_for_open_tabs() {
     let path = std::path::PathBuf::from("test_doc.pdf");
     let _ = app.application.tabs.open(path.clone(), "test_doc".into());
     let bookmark = BookmarkEntry {
-        page_index: PageIndex::from_raw(3),
+        page_index: page(3),
         title: "Important Section".into(),
         created_unix: 12_345_678,
     };
     app.preferences.open_tabs = vec![DocumentSession {
         path: path.clone(),
-        page_index: PageIndex::from_raw(2),
+        page_index: page(2),
         scroll_y: 100.0,
         zoom_mode: ZoomMode::FitWidth,
         bookmarks: vec![bookmark.clone()],
@@ -369,40 +376,42 @@ fn snapshot_sessions_preserves_bookmarks_for_open_tabs() {
 fn visible_page_indices_skips_prefetch_at_high_zoom() {
     crate::presentation::test_support::run_on_ui_thread(|| {
         let mut app = AppState::new(UserPreferences::default());
-        let doc_id = DocumentId::new(1);
-        DocumentController::begin_open(
-            &mut app.application,
-            doc_id,
-            PathBuf::from("test.pdf"),
-            Instant::now(),
-        );
-        let _ = DocumentController::opened(&mut app.application, doc_id, 10, 10_000);
+        let doc = doc_id(1);
+        app.application
+            .begin_open(doc, PathBuf::from("test.pdf"), Instant::now());
+        let _ = app.application.opened(doc, 10, 10_000);
 
-        app.page_dimensions = Arc::new(vec![(600.0, 800.0); 10]);
+        app.set_page_dimensions(Arc::new(vec![(600.0, 800.0); 10]));
         app.viewport_width = 800;
         app.viewport_height = 600;
-        app.layout =
-            ContinuousLayout::compute(&app.page_dimensions, 800, 600, ZoomMode::FitPage, 1.0, 10.0);
-        app.current_page = 4;
+        app.layout = ContinuousLayout::compute(
+            app.page_dimensions(),
+            800,
+            600,
+            ZoomMode::FitPage,
+            1.0,
+            10.0,
+        );
+        app.set_current_page(page(4));
         let window = AppWindow::new().unwrap();
         window.set_current_scroll_y(-app.layout.pages[4].y_offset);
 
         // At zoom < 3.0 (default 1.0), ±2 neighbors are included
-        app.zoom_factor = ZoomFactor::new(1.0);
+        app.set_zoom_factor(ZoomFactor::new(1.0));
         let normal_indices = visible_page_indices(&app, &window);
-        assert!(!normal_indices.contains(&1));
-        assert!(normal_indices.contains(&2));
-        assert!(normal_indices.contains(&3));
-        assert!(normal_indices.contains(&4));
-        assert!(normal_indices.contains(&5));
-        assert!(normal_indices.contains(&6));
-        assert!(!normal_indices.contains(&7));
+        assert!(!normal_indices.contains(&page(1)));
+        assert!(normal_indices.contains(&page(2)));
+        assert!(normal_indices.contains(&page(3)));
+        assert!(normal_indices.contains(&page(4)));
+        assert!(normal_indices.contains(&page(5)));
+        assert!(normal_indices.contains(&page(6)));
+        assert!(!normal_indices.contains(&page(7)));
 
         // At zoom >= 3.0, off-screen ±2 neighbors are skipped
-        app.zoom_factor = ZoomFactor::new(3.0);
+        app.set_zoom_factor(ZoomFactor::new(3.0));
         let high_zoom_indices = visible_page_indices(&app, &window);
         // Page 4 is visible; neighbors 2, 3, 5, and 6 are not prefetched if not in viewport
-        assert_eq!(high_zoom_indices, vec![4]);
+        assert_eq!(high_zoom_indices, vec![page(4)]);
     });
 }
 
@@ -482,7 +491,8 @@ fn kinetic_scroll_physics_decay_cutoff_and_boundary_clamping() {
     crate::presentation::test_support::run_on_ui_thread(|| {
         let window = AppWindow::new().unwrap();
         let state = Rc::new(RefCell::new(AppState::new(UserPreferences::default())));
-        let scheduler = RenderScheduler::spawn(MockBackend, barepdf_core::MemoryBudget::default());
+        let scheduler = RenderScheduler::spawn(MockBackend, barepdf_core::MemoryBudget::default())
+            .expect("render scheduler");
 
         // Configure document layout
         let total_height = 2000.0;
@@ -589,44 +599,58 @@ fn trim_caches_to_window_evicts_distant_pages_and_coalesces_worker_commands() {
     }
 
     let mut app = AppState::new(UserPreferences::default());
-    let doc1 = DocumentId::new(1);
-    let doc2 = DocumentId::new(2);
-    DocumentController::begin_open(
-        &mut app.application,
-        doc1,
-        PathBuf::from("doc1.pdf"),
-        Instant::now(),
-    );
-    let _ = DocumentController::opened(&mut app.application, doc1, 10, 10_000);
+    let doc1 = doc_id(1);
+    let doc2 = doc_id(2);
+    app.application
+        .begin_open(doc1, PathBuf::from("doc1.pdf"), Instant::now());
+    let _ = app.application.opened(doc1, 10, 10_000);
 
-    for page in 0..10 {
+    for p in 0..10 {
         app.page_images
-            .insert(doc1, page, RenderKind::Page, Image::default(), 1024);
+            .insert(doc1, p, RenderKind::Page, Image::default(), 1024);
     }
     app.page_images
         .insert(doc2, 0, RenderKind::Page, Image::default(), 1024);
     app.thumbnail_images
         .insert(doc2, 0, RenderKind::Thumbnail, Image::default(), 512);
 
-    let scheduler = RenderScheduler::spawn(MockBackend, barepdf_core::MemoryBudget::default());
-    trim_caches_to_window(&mut app, &scheduler, &[2, 3, 4, 5, 6], false);
+    let scheduler = RenderScheduler::spawn(MockBackend, barepdf_core::MemoryBudget::default())
+        .expect("render scheduler");
+    let keep_pages = [page(2), page(3), page(4), page(5), page(6)];
+    trim_caches_to_window(&mut app, &scheduler, &keep_pages, false);
 
-    for page in 0..10 {
+    for p in 0..10 {
         assert_eq!(
-            app.page_images.contains_key(doc1, page, RenderKind::Page),
-            (2..=6).contains(&page)
+            app.page_images.contains_key(doc1, p, RenderKind::Page),
+            (2..=6).contains(&p)
         );
     }
     assert!(app.page_images.contains_key(doc2, 0, RenderKind::Page));
-    assert_eq!(app.last_trimmed_cache, Some((doc1, 2, 6, false)));
+    assert_eq!(
+        app.last_trimmed_cache,
+        Some(CacheTrimKey {
+            document_id: doc1,
+            keep_start: 2,
+            keep_end: 6,
+            evict_inactive_documents: false,
+        })
+    );
 
     // Idle trim evicts inactive document UI caches too
-    trim_caches_to_window(&mut app, &scheduler, &[2, 3, 4, 5, 6], true);
+    trim_caches_to_window(&mut app, &scheduler, &keep_pages, true);
     assert!(!app.page_images.contains_key(doc2, 0, RenderKind::Page));
     assert!(!app
         .thumbnail_images
         .contains_key(doc2, 0, RenderKind::Thumbnail));
-    assert_eq!(app.last_trimmed_cache, Some((doc1, 2, 6, true)));
+    assert_eq!(
+        app.last_trimmed_cache,
+        Some(CacheTrimKey {
+            document_id: doc1,
+            keep_start: 2,
+            keep_end: 6,
+            evict_inactive_documents: true,
+        })
+    );
     let _ = scheduler.shutdown();
 }
 
@@ -705,7 +729,7 @@ impl PdfBackend for StubUiBackend {
 }
 
 fn active_doc_id(state: &Rc<RefCell<AppState>>) -> DocumentId {
-    DocumentId::new(
+    doc_id(
         state
             .borrow()
             .application
@@ -749,7 +773,7 @@ fn assert_failed_opens_clear_passwords(
     handle_render_event(
         RenderEvent::Error(Box::new(RenderErrorEvent {
             request_id: None,
-            document_id: doc2,
+            document_id: Some(doc2),
             generation: None,
             error: RenderError::Pdf(PdfError::InvalidPdfReason("corrupt".into())),
         })),
@@ -814,7 +838,8 @@ fn begin_open_and_render_events_manage_secret_password_lifecycle() {
         let scheduler = RenderScheduler::spawn(
             StubUiBackend::new(1, (600.0, 800.0)),
             barepdf_core::MemoryBudget::default(),
-        );
+        )
+        .expect("render scheduler");
 
         // 1. Incorrect password immediately clears pending password.
         begin_open(
@@ -837,7 +862,7 @@ fn begin_open_and_render_events_manage_secret_password_lifecycle() {
         handle_render_event(
             RenderEvent::Error(Box::new(RenderErrorEvent {
                 request_id: None,
-                document_id: doc1,
+                document_id: Some(doc1),
                 generation: None,
                 error: RenderError::Pdf(PdfError::IncorrectPassword),
             })),
@@ -950,18 +975,14 @@ fn viewport_sample_skips_minimized_and_zero_sized_frames() {
 fn delayed_resize_invalidate_layout_uses_prior_layout_viewport_height_for_anchor() {
     crate::presentation::test_support::run_on_ui_thread(|| {
         let mut app = AppState::new(UserPreferences::default());
-        let doc_id = DocumentId::new(91);
-        DocumentController::begin_open(
-            &mut app.application,
-            doc_id,
-            PathBuf::from("anchor.pdf"),
-            Instant::now(),
-        );
-        let _ = DocumentController::opened(&mut app.application, doc_id, 10, 10_000);
+        let doc = doc_id(91);
+        app.application
+            .begin_open(doc, PathBuf::from("anchor.pdf"), Instant::now());
+        let _ = app.application.opened(doc, 10, 10_000);
         app.viewing_mode = ViewingMode::ContinuousVertical;
-        app.zoom_mode = ZoomMode::FitPage;
-        app.first_page_dimensions = (612.0, 792.0);
-        app.page_dimensions = Arc::new(vec![(612.0, 792.0); 10]);
+        app.set_zoom_mode(ZoomMode::FitPage);
+        app.set_first_page_dimensions((612.0, 792.0));
+        app.set_page_dimensions(Arc::new(vec![(612.0, 792.0); 10]));
         app.viewport_width = 240;
         app.viewport_height = 240;
         ensure_layout(&mut app);
@@ -971,7 +992,8 @@ fn delayed_resize_invalidate_layout_uses_prior_layout_viewport_height_for_anchor
         let scheduler = RenderScheduler::spawn(
             StubUiBackend::new(10, (612.0, 792.0)),
             barepdf_core::MemoryBudget::default(),
-        );
+        )
+        .expect("render scheduler");
 
         // Delayed resize: viewport changes 100ms before invalidate_layout_and_render runs.
         // `app.layout` still corresponds to `layout_viewport_height == 240`.
@@ -1003,7 +1025,7 @@ fn delayed_resize_invalidate_layout_uses_prior_layout_viewport_height_for_anchor
         assert_eq!(
             app.layout
                 .primary_page((-window.get_current_scroll_y()).max(0.0), 240.0),
-            PageIndex::from_raw(4)
+            page(4)
         );
 
         app.viewport_width = 1280;
@@ -1013,7 +1035,7 @@ fn delayed_resize_invalidate_layout_uses_prior_layout_viewport_height_for_anchor
         assert_eq!(
             app.layout
                 .primary_page((-window.get_current_scroll_y()).max(0.0), 900.0),
-            PageIndex::from_raw(4)
+            page(4)
         );
 
         let _ = scheduler.shutdown();
@@ -1080,43 +1102,40 @@ fn tool_and_sidebar_thumbnail_windows_do_not_evict_each_other() {
     }
 
     let mut app = AppState::new(UserPreferences::default());
-    let doc_id = DocumentId::new(55);
-    DocumentController::begin_open(
-        &mut app.application,
-        doc_id,
-        PathBuf::from("big.pdf"),
-        Instant::now(),
-    );
-    let _ = DocumentController::opened(&mut app.application, doc_id, 200, 10_000);
-    app.first_page_dimensions = (600.0, 800.0);
-    app.page_dimensions = Arc::new(vec![(600.0, 800.0); 200]);
+    let doc = doc_id(55);
+    app.application
+        .begin_open(doc, PathBuf::from("big.pdf"), Instant::now());
+    let _ = app.application.opened(doc, 200, 10_000);
+    app.set_first_page_dimensions((600.0, 800.0));
+    app.set_page_dimensions(Arc::new(vec![(600.0, 800.0); 200]));
     app.tools.sidebar_thumbnail_window = Some((0, 5));
-    for page in 0..=5 {
+    for p in 0..=5 {
         app.thumbnail_images
-            .insert(doc_id, page, RenderKind::Thumbnail, Image::default(), 64);
+            .insert(doc, p, RenderKind::Thumbnail, Image::default(), 64);
     }
 
-    let scheduler = RenderScheduler::spawn(MockBackend, barepdf_core::MemoryBudget::default());
+    let scheduler = RenderScheduler::spawn(MockBackend, barepdf_core::MemoryBudget::default())
+        .expect("render scheduler");
 
     // Grid scroll in PDF Tools at pages 146..154 preserves sidebar 0..=5.
     request_visible_tool_thumbnails(&mut app, &scheduler, 146, 8);
     assert_eq!(app.tools.tool_thumbnail_window, Some((142, 157)));
-    for page in 0..=5 {
+    for p in 0..=5 {
         assert!(
             app.thumbnail_images
-                .contains_key(doc_id, page, RenderKind::Thumbnail),
-            "sidebar thumbnail {page} should remain cached"
+                .contains_key(doc, p, RenderKind::Thumbnail),
+            "sidebar thumbnail {p} should remain cached"
         );
     }
 
     // Single-page Crop preview request (visible_count == 1) updates window cleanly.
     request_visible_tool_thumbnails(&mut app, &scheduler, 100, 1);
     assert_eq!(app.tools.tool_thumbnail_window, Some((99, 101)));
-    for page in 0..=5 {
+    for p in 0..=5 {
         assert!(
             app.thumbnail_images
-                .contains_key(doc_id, page, RenderKind::Thumbnail),
-            "sidebar thumbnail {page} should remain cached during crop preview"
+                .contains_key(doc, p, RenderKind::Thumbnail),
+            "sidebar thumbnail {p} should remain cached during crop preview"
         );
     }
 
@@ -1126,43 +1145,39 @@ fn tool_and_sidebar_thumbnail_windows_do_not_evict_each_other() {
 #[test]
 fn evict_thumbnails_outside_active_windows_preserves_current_and_previous_page() {
     let mut app = AppState::new(UserPreferences::default());
-    let doc_id = DocumentId::new(56);
-    DocumentController::begin_open(
-        &mut app.application,
-        doc_id,
-        PathBuf::from("keep-selected.pdf"),
-        Instant::now(),
-    );
-    let _ = DocumentController::opened(&mut app.application, doc_id, 40, 10_000);
-    app.current_page = 2;
-    app.previous_page = Some(5);
+    let doc = doc_id(56);
+    app.application
+        .begin_open(doc, PathBuf::from("keep-selected.pdf"), Instant::now());
+    let _ = app.application.opened(doc, 40, 10_000);
+    app.set_current_page(page(2));
+    app.previous_page = Some(page(5));
     app.tools.sidebar_thumbnail_window = Some((20, 25));
     app.tools.tool_thumbnail_window = None;
 
-    for page in 0..=30 {
+    for p in 0..=30 {
         app.thumbnail_images
-            .insert(doc_id, page, RenderKind::Thumbnail, Image::default(), 64);
+            .insert(doc, p, RenderKind::Thumbnail, Image::default(), 64);
     }
 
-    evict_thumbnails_outside_active_windows(&mut app, doc_id);
+    evict_thumbnails_outside_active_windows(&mut app, doc);
 
     assert!(app
         .thumbnail_images
-        .contains_key(doc_id, 2, RenderKind::Thumbnail));
+        .contains_key(doc, 2, RenderKind::Thumbnail));
     assert!(app
         .thumbnail_images
-        .contains_key(doc_id, 5, RenderKind::Thumbnail));
-    for page in 20..=25 {
+        .contains_key(doc, 5, RenderKind::Thumbnail));
+    for p in 20..=25 {
         assert!(app
             .thumbnail_images
-            .contains_key(doc_id, page, RenderKind::Thumbnail));
+            .contains_key(doc, p, RenderKind::Thumbnail));
     }
     assert!(!app
         .thumbnail_images
-        .contains_key(doc_id, 0, RenderKind::Thumbnail));
+        .contains_key(doc, 0, RenderKind::Thumbnail));
     assert!(!app
         .thumbnail_images
-        .contains_key(doc_id, 10, RenderKind::Thumbnail));
+        .contains_key(doc, 10, RenderKind::Thumbnail));
 }
 
 #[test]
@@ -1170,37 +1185,33 @@ fn apply_fetched_page_dimensions_keeps_cache_on_subpixel_diff_and_row_bitmap_on_
     use slint::Model;
     crate::presentation::test_support::run_on_ui_thread(|| {
         let mut app = AppState::new(UserPreferences::default());
-        let doc_id = DocumentId::new(57);
-        DocumentController::begin_open(
-            &mut app.application,
-            doc_id,
-            PathBuf::from("dims.pdf"),
-            Instant::now(),
-        );
-        let _ = DocumentController::opened(&mut app.application, doc_id, 2, 10_000);
-        app.first_page_dimensions = (600.0, 800.0);
-        app.page_dimensions = Arc::new(vec![(600.0, 800.0), (600.0, 800.0)]);
+        let doc = doc_id(57);
+        app.application
+            .begin_open(doc, PathBuf::from("dims.pdf"), Instant::now());
+        let _ = app.application.opened(doc, 2, 10_000);
+        app.set_first_page_dimensions((600.0, 800.0));
+        app.set_page_dimensions(Arc::new(vec![(600.0, 800.0), (600.0, 800.0)]));
 
         let mut buf = SharedPixelBuffer::<Rgba8Pixel>::new(2, 2);
         buf.make_mut_bytes().fill(220);
         app.thumbnail_images
-            .insert(doc_id, 0, RenderKind::Thumbnail, Image::from_rgba8(buf), 16);
+            .insert(doc, 0, RenderKind::Thumbnail, Image::from_rgba8(buf), 16);
 
         let window = AppWindow::new().expect("slint app window");
         refresh_thumbnail_model(&mut app, &window);
 
         // Subpixel float difference that rounds to identical thumbnail pixels keeps cached entry.
-        apply_fetched_page_dimensions(&mut app, &window, doc_id, 0, &[(600.01, 800.01)]);
+        apply_fetched_page_dimensions(&mut app, &window, doc, 0, &[(600.01, 800.01)]);
         assert!(app
             .thumbnail_images
-            .contains_key(doc_id, 0, RenderKind::Thumbnail));
+            .contains_key(doc, 0, RenderKind::Thumbnail));
 
         // Significant aspect-ratio change clears stale cache for re-render,
         // yet existing UI row keeps its bitmap until the new bitmap arrives.
-        apply_fetched_page_dimensions(&mut app, &window, doc_id, 0, &[(1200.0, 600.0)]);
+        apply_fetched_page_dimensions(&mut app, &window, doc, 0, &[(1200.0, 600.0)]);
         assert!(!app
             .thumbnail_images
-            .contains_key(doc_id, 0, RenderKind::Thumbnail));
+            .contains_key(doc, 0, RenderKind::Thumbnail));
         let row = window.get_thumbnail_items().row_data(0).unwrap();
         assert!(row.has_bitmap);
         assert_eq!(row.bitmap.size().width, 2);
@@ -1213,16 +1224,12 @@ fn process_view_changes_tracks_tool_scroll_and_crop_preview_avoids_page_cache() 
         let temp_dir = tempfile::tempdir().expect("tempdir");
         let prefs_path = temp_dir.path().join("prefs.json");
         let mut app = AppState::new(UserPreferences::default());
-        let doc_id = DocumentId::new(58);
-        DocumentController::begin_open(
-            &mut app.application,
-            doc_id,
-            PathBuf::from("crop-tools.pdf"),
-            Instant::now(),
-        );
-        let _ = DocumentController::opened(&mut app.application, doc_id, 20, 10_000);
-        app.first_page_dimensions = (600.0, 800.0);
-        app.page_dimensions = Arc::new(vec![(600.0, 800.0); 20]);
+        let doc = doc_id(58);
+        app.application
+            .begin_open(doc, PathBuf::from("crop-tools.pdf"), Instant::now());
+        let _ = app.application.opened(doc, 20, 10_000);
+        app.set_first_page_dimensions((600.0, 800.0));
+        app.set_page_dimensions(Arc::new(vec![(600.0, 800.0); 20]));
 
         let window = AppWindow::new().expect("slint app window");
         window.global::<ToolsState>().set_tools_open(true);
@@ -1234,7 +1241,8 @@ fn process_view_changes_tracks_tool_scroll_and_crop_preview_avoids_page_cache() 
         let scheduler = RenderScheduler::spawn(
             StubUiBackend::new(20, (600.0, 800.0)),
             barepdf_core::MemoryBudget::default(),
-        );
+        )
+        .expect("render scheduler");
         let state = Rc::new(RefCell::new(app));
 
         process_view_changes(&window, &state, &scheduler);
@@ -1264,8 +1272,8 @@ fn process_view_changes_tracks_tool_scroll_and_crop_preview_avoids_page_cache() 
             RenderEvent::PageRendered {
                 request_id: req_id,
                 generation,
-                document_id: doc_id,
-                page_index: PageIndex::from_raw(3),
+                document_id: doc,
+                page_index: page(3),
                 kind: RenderKind::Page,
                 bitmap,
             },
@@ -1281,7 +1289,7 @@ fn process_view_changes_tracks_tool_scroll_and_crop_preview_avoids_page_cache() 
             !state
                 .borrow()
                 .page_images
-                .contains_key(doc_id, 3, RenderKind::Page),
+                .contains_key(doc, 3, RenderKind::Page),
             "crop preview render must not pollute main page cache"
         );
 

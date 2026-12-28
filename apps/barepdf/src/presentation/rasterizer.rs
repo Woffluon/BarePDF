@@ -45,52 +45,44 @@ pub(crate) fn compute_overlay_dimensions(page_w_pt: f32, page_height_pt: f32) ->
         h = (h * scale).floor().max(1.0);
     }
     let to_u32 = |val: f32| -> u32 {
-        let max_u32 = f32::from(u16::MAX);
-        let mut lo = 1_u32;
-        let mut hi = u32::from(u16::MAX);
-        let clamped = val.clamp(1.0, max_u32);
-        while lo < hi {
-            let mid = lo + (hi - lo).div_ceil(2);
-            if u32_to_f32_clamped(mid) <= clamped {
-                lo = mid;
-            } else {
-                hi = mid - 1;
-            }
+        if !val.is_finite() {
+            return 1;
         }
-        lo
+        #[allow(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            reason = "val is finite, rounded, and clamped to [1.0, u16::MAX as f32] which fits losslessly in u32"
+        )]
+        {
+            val.round().clamp(1.0, f32::from(u16::MAX)) as u32
+        }
     };
     (to_u32(w), to_u32(h))
 }
 
+#[allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "val is finite, rounded, and clamped to [0.0, min(max_val, u16::MAX) as f32] which fits losslessly in u32"
+)]
 fn clamped_f32_to_u32(val: f32, max_val: u32) -> u32 {
-    let clamped_hi = max_val.min(u32::from(u16::MAX));
-    let mut lo = 0_u32;
-    let mut hi = clamped_hi;
-    let rounded = val.round().max(0.0);
-    while lo < hi {
-        let mid = lo + (hi - lo).div_ceil(2);
-        if u32_to_f32_clamped(mid) <= rounded {
-            lo = mid;
-        } else {
-            hi = mid - 1;
-        }
+    if !val.is_finite() {
+        return 0;
     }
-    lo
+    let clamped_hi = max_val.min(u32::from(u16::MAX));
+    val.round().clamp(0.0, u32_to_f32_clamped(clamped_hi)) as u32
 }
 
+#[allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "val is finite, rounded, and clamped to [0.0, 255.0] which fits losslessly in u8"
+)]
 fn clamped_f32_to_u8(val: f32) -> u8 {
-    let rounded = val.round().clamp(0.0, 255.0);
-    let mut lo = 0_u8;
-    let mut hi = 255_u8;
-    while lo < hi {
-        let mid = lo + (hi - lo).div_ceil(2);
-        if f32::from(mid) <= rounded {
-            lo = mid;
-        } else {
-            hi = mid - 1;
-        }
+    if !val.is_finite() {
+        return 0;
     }
-    lo
+    val.round().clamp(0.0, 255.0) as u8
 }
 
 fn f32_to_i32_clamped(val: f32, limit: u32) -> i32 {
@@ -99,10 +91,10 @@ fn f32_to_i32_clamped(val: f32, limit: u32) -> i32 {
 
 pub(crate) fn overlay_dimensions_for_page(app: &AppState, page: u32) -> (u32, u32) {
     let (pw, ph) = app
-        .page_dimensions
+        .page_dimensions()
         .get(page as usize)
         .copied()
-        .unwrap_or(app.first_page_dimensions);
+        .unwrap_or_else(|| app.first_page_dimensions());
     compute_overlay_dimensions(pw, ph)
 }
 
@@ -113,20 +105,58 @@ pub(super) fn draw_highlights_on_overlay(
     annotations: &barepdf_core::DocumentAnnotations,
     page: u32,
 ) {
+    const HIGHLIGHT_RGBA: [u8; 4] = [250, 204, 21, 96];
+    const SA: f32 = 96.0 / 255.0;
+    const INV_SA: f32 = 1.0 - SA;
+
+    if width == 0 || height == 0 {
+        return;
+    }
     let wf = u32_to_f32_clamped(width);
     let hf = u32_to_f32_clamped(height);
+    let stride = (width as usize).saturating_mul(4);
+    if stride == 0 {
+        return;
+    }
     for h_rect in annotations
         .highlights
         .iter()
         .filter(|h_rect| h_rect.page.get() == page)
     {
-        let x0 = clamped_f32_to_u32(h_rect.x_norm * wf, width);
-        let y0 = clamped_f32_to_u32(h_rect.y_norm * hf, height);
-        let x1 = clamped_f32_to_u32((h_rect.x_norm + h_rect.w_norm) * wf, width);
-        let y1 = clamped_f32_to_u32((h_rect.y_norm + h_rect.h_norm) * hf, height);
+        let x0 = clamped_f32_to_u32(h_rect.x_norm * wf, width).min(width);
+        let y0 = clamped_f32_to_u32(h_rect.y_norm * hf, height).min(height);
+        let x1 = clamped_f32_to_u32((h_rect.x_norm + h_rect.w_norm) * wf, width).min(width);
+        let y1 = clamped_f32_to_u32((h_rect.y_norm + h_rect.h_norm) * hf, height).min(height);
+        if x0 >= x1 || y0 >= y1 {
+            continue;
+        }
+        let row_start = (x0 as usize).saturating_mul(4);
+        let row_end = (x1 as usize).saturating_mul(4);
         for y in y0..y1 {
-            for x in x0..x1 {
-                blend_pixel_safe(bytes, width, x, y, (250, 204, 21, 96));
+            let base = (y as usize).saturating_mul(stride);
+            let start = base.saturating_add(row_start);
+            if start >= bytes.len() {
+                break;
+            }
+            let end = base.saturating_add(row_end).min(bytes.len());
+            for px in bytes[start..end].as_chunks_mut::<4>().0 {
+                if px[3] == 0 {
+                    px.copy_from_slice(&HIGHLIGHT_RGBA);
+                } else {
+                    let da = f32::from(px[3]) / 255.0;
+                    let out_a = SA + da * INV_SA;
+                    if out_a > 0.0 {
+                        px[0] = clamped_f32_to_u8(
+                            (250.0 * SA + f32::from(px[0]) * da * INV_SA) / out_a,
+                        );
+                        px[1] = clamped_f32_to_u8(
+                            (204.0 * SA + f32::from(px[1]) * da * INV_SA) / out_a,
+                        );
+                        px[2] =
+                            clamped_f32_to_u8((21.0 * SA + f32::from(px[2]) * da * INV_SA) / out_a);
+                        px[3] = clamped_f32_to_u8(out_a * 255.0);
+                    }
+                }
             }
         }
     }
@@ -267,9 +297,9 @@ fn update_cached_active_stroke(
     let color = stroke.color.rgba();
     let radius = ink_stroke_radius(w, stroke.width_pts);
     let can_append = cached.rendered_stroke.as_ref().and_then(|prev| {
-        let same_stroke = !prev.is_dot
-            && prev.points_len >= 2
-            && stroke.points.len() >= prev.points_len
+        let prev_len = usize::try_from(prev.points_len).ok()?;
+        let same_stroke = prev_len >= 2
+            && stroke.points.len() >= prev_len
             && prev.page == page
             && prev.color == color
             && prev.width_pts_bits == stroke.width_pts.to_bits()
@@ -280,10 +310,10 @@ fn update_cached_active_stroke(
                 == Some(prev.first_point_bits)
             && stroke
                 .points
-                .get(prev.points_len - 1)
+                .get(prev_len - 1)
                 .map(|p| (p.0.to_bits(), p.1.to_bits()))
                 == Some(prev.last_point_bits);
-        same_stroke.then_some(prev.points_len)
+        same_stroke.then_some(prev_len)
     });
     if let Some(prev_len) = can_append {
         if stroke.points.len() > prev_len {
@@ -316,20 +346,20 @@ pub(crate) fn render_page_annotation_overlay(
 ) -> Image {
     let doc_id = app.active_document();
     let doc_annotations = doc_id.and_then(|doc| app.drawing.annotations.get(&doc));
-    let has_page_annotations = doc_annotations.is_some_and(|a| {
+    let has_committed_on_page = doc_annotations.is_some_and(|a| {
         a.highlights.iter().any(|h| h.page.get() == page)
             || a.strokes.iter().any(|s| s.page.get() == page)
             || a.signatures.iter().any(|s| s.page.get() == page)
-    }) || active_stroke.is_some_and(|s| s.page.get() == page);
+    });
+    let active_on_page = active_stroke.filter(|s| s.page.get() == page);
 
-    if !has_page_annotations {
+    if !has_committed_on_page && active_on_page.is_none() {
         return Image::default();
     }
 
     let (w, h) = overlay_dimensions_for_page(app, page);
-    let doc_id = doc_id.unwrap_or_else(|| barepdf_core::DocumentId::new(1));
 
-    if active_stroke.is_some() {
+    if let (Some(doc_id), Some(stroke)) = (doc_id, active_on_page) {
         let matches = app
             .drawing
             .committed_overlay_cache
@@ -339,7 +369,7 @@ pub(crate) fn render_page_annotation_overlay(
             });
         if matches {
             if let Some(cached) = app.drawing.committed_overlay_cache.as_mut() {
-                update_cached_active_stroke(cached, page, w, h, active_stroke);
+                update_cached_active_stroke(cached, page, w, h, Some(stroke));
                 return Image::from_rgba8(cached.working_buffer.clone());
             }
         }
@@ -348,25 +378,25 @@ pub(crate) fn render_page_annotation_overlay(
     let mut buffer = SharedPixelBuffer::<Rgba8Pixel>::new(w, h);
     let bytes = buffer.make_mut_bytes();
 
-    if let Some(annotations) = doc_annotations {
-        draw_highlights_on_overlay(bytes, w, h, annotations, page);
-        for stroke in annotations.strokes.iter().filter(|s| s.page.get() == page) {
-            draw_ink_stroke(bytes, w, h, stroke);
+    if has_committed_on_page {
+        if let Some(annotations) = doc_annotations {
+            draw_highlights_on_overlay(bytes, w, h, annotations, page);
+            for stroke in annotations.strokes.iter().filter(|s| s.page.get() == page) {
+                draw_ink_stroke(bytes, w, h, stroke);
+            }
+            draw_signatures_on_overlay(bytes, w, h, annotations, page);
         }
-        draw_signatures_on_overlay(bytes, w, h, annotations, page);
     }
 
-    if active_stroke.is_some() {
-        let committed_pixels = bytes.to_vec();
-        let (dirty_rect, rendered_stroke) =
-            if let Some(stroke) = active_stroke.filter(|s| s.page.get() == page) {
-                (
-                    draw_ink_stroke_with_bounds(bytes, w, h, stroke),
-                    active_stroke_stamp(page, stroke),
-                )
-            } else {
-                (None, None)
-            };
+    if let (Some(doc_id), Some(stroke)) = (doc_id, active_on_page) {
+        // Avoid an 8 MiB zero-filled snapshot when the page has no committed annotations.
+        let committed_pixels = if has_committed_on_page {
+            bytes.to_vec()
+        } else {
+            Vec::new()
+        };
+        let dirty_rect = draw_ink_stroke_with_bounds(bytes, w, h, stroke);
+        let rendered_stroke = active_stroke_stamp(page, stroke);
         app.drawing.committed_overlay_cache = Some(CommittedOverlayCache {
             document_id: doc_id,
             page,
@@ -377,6 +407,8 @@ pub(crate) fn render_page_annotation_overlay(
             dirty_rect,
             rendered_stroke,
         });
+    } else if let Some(stroke) = active_on_page {
+        draw_ink_stroke(bytes, w, h, stroke);
     }
 
     Image::from_rgba8(buffer)
@@ -447,8 +479,7 @@ fn active_stroke_stamp(page: u32, stroke: &InkStroke) -> Option<ActiveStrokeStam
         width_pts_bits: stroke.width_pts.to_bits(),
         first_point_bits: (first.0.to_bits(), first.1.to_bits()),
         last_point_bits: (last.0.to_bits(), last.1.to_bits()),
-        points_len: stroke.points.len(),
-        is_dot: stroke.points.len() == 1,
+        points_len: u32::try_from(stroke.points.len()).unwrap_or(u32::MAX),
     })
 }
 
@@ -473,8 +504,12 @@ fn restore_dirty_rect(dst: &mut [u8], src: &[u8], w: u32, rect: (u32, u32, u32, 
         let base = (y as usize) * stride;
         let start = base + row_start_byte;
         let end = base + row_end_byte;
-        if end <= dst.len() && end <= src.len() {
-            dst[start..end].copy_from_slice(&src[start..end]);
+        if end <= dst.len() {
+            if src.is_empty() {
+                dst[start..end].fill(0);
+            } else if end <= src.len() {
+                dst[start..end].copy_from_slice(&src[start..end]);
+            }
         }
     }
 }

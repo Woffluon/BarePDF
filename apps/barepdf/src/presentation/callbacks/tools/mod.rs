@@ -7,6 +7,7 @@ mod tests;
 pub(crate) use events::handle_tool_event;
 pub(crate) use i18n::sync_tools_i18n;
 
+use crate::application::ToolControllerError;
 use crate::infrastructure::platform::{open_url, PlatformFileDialogs};
 use crate::infrastructure::{ConversionDpi, ConversionFormat, ToolJobKey, ToolOperation};
 use barepdf_core::{page_range::PageRangeSelection, CompressionMode, PageCount, Rotation};
@@ -141,7 +142,7 @@ pub(super) fn toggle_tool_page_selection(
 fn next_tool_job_key(app: &mut AppState) -> ToolJobKey {
     let id = app.tools.next_tool_job_id;
     app.tools.next_tool_job_id = app.tools.next_tool_job_id.wrapping_add(1).max(1);
-    ToolJobKey::new(id, app.generation, app.tools.tool_source_token)
+    ToolJobKey::new(id, app.generation.get(), app.tools.tool_source_token)
 }
 
 fn queue_tool_operation(
@@ -156,13 +157,14 @@ fn queue_tool_operation(
             Err(barepdf_i18n::t(language, "tools.error.busy").to_owned())
         } else {
             let key = next_tool_job_key(&mut app);
-            app.tool_controller.submit(key, operation).map_err(|err| {
-                if err == "busy" {
-                    barepdf_i18n::t(language, "tools.error.busy").to_owned()
-                } else {
-                    err
-                }
-            })?;
+            app.tool_controller
+                .submit(key, operation)
+                .map_err(|err| match err {
+                    ToolControllerError::Busy => {
+                        barepdf_i18n::t(language, "tools.error.busy").to_owned()
+                    }
+                    other => crate::infrastructure::format_error_with_source(&other),
+                })?;
             app.tools.tool_password_source = None;
             app.wake_pump();
             Ok(language)
@@ -250,14 +252,19 @@ fn connect_tool_visibility_callbacks(
     let state_hide = state.clone();
     window.on_request_hide_tools_to_background(move || {
         if let Some(window) = weak.upgrade() {
-            let mut app = state_hide.borrow_mut();
-            app.tools.tool_thumbnail_window = None;
-            app.tools.last_tool_thumbnail_visible = None;
-            reset_crop_preview(&mut app, &window);
-            let lang = app.preferences.language.resolve();
+            let (lang, is_busy) = {
+                let mut app = state_hide.borrow_mut();
+                app.tools.tool_thumbnail_window = None;
+                app.tools.last_tool_thumbnail_visible = None;
+                reset_crop_preview(&mut app, &window);
+                (
+                    app.preferences.language.resolve(),
+                    app.tool_controller.is_busy(),
+                )
+            };
             let tools = window.global::<ToolsState>();
             tools.set_tools_open(false);
-            if app.tool_controller.is_busy() {
+            if is_busy {
                 tools.set_tools_running_in_background(true);
                 let status = tools.get_tools_progress_status().to_string();
                 let msg = if status.is_empty() {
@@ -273,7 +280,7 @@ fn connect_tool_visibility_callbacks(
                     tools.get_tools_progress(),
                 );
             }
-            refresh_thumbnail_model(&mut app, &window);
+            refresh_thumbnail_model(&mut state_hide.borrow_mut(), &window);
         }
     });
 
@@ -433,13 +440,21 @@ fn connect_merge_list_callbacks(
     window.on_request_merge_add_files(move || {
         let picked = dialogs_merge_add.pick_multiple_files();
         if !picked.is_empty() {
-            let mut app = state_merge_add.borrow_mut();
-            app.tools.tools_merge_files.extend(picked);
             if let Some(window) = weak.upgrade() {
-                refresh_merge_files(&window, &mut app);
+                {
+                    let mut app = state_merge_add.borrow_mut();
+                    app.tools.tools_merge_files.extend(picked);
+                    refresh_merge_files(&window, &mut app);
+                }
                 window
                     .global::<ToolsState>()
                     .set_tools_error(SharedString::new());
+            } else {
+                state_merge_add
+                    .borrow_mut()
+                    .tools
+                    .tools_merge_files
+                    .extend(picked);
             }
         }
     });
@@ -460,13 +475,22 @@ fn connect_merge_list_callbacks(
         if idx == 0 {
             return;
         }
-        let mut app = state_move_up.borrow_mut();
-        if idx < app.tools.tools_merge_files.len() {
-            app.tools.tools_merge_files.swap(idx, idx - 1);
-            if let Some(window) = weak.upgrade() {
-                refresh_merge_files(&window, &mut app);
-                window.set_selected_merge_index(i32::try_from(idx - 1).unwrap_or(0));
+        let moved = {
+            let mut app = state_move_up.borrow_mut();
+            if idx < app.tools.tools_merge_files.len() {
+                app.tools.tools_merge_files.swap(idx, idx - 1);
+                if let Some(window) = weak.upgrade() {
+                    refresh_merge_files(&window, &mut app);
+                    Some((window, i32::try_from(idx - 1).unwrap_or(0)))
+                } else {
+                    None
+                }
+            } else {
+                None
             }
+        };
+        if let Some((window, new_idx)) = moved {
+            window.set_selected_merge_index(new_idx);
         }
     });
 
@@ -476,13 +500,22 @@ fn connect_merge_list_callbacks(
         let Ok(idx) = usize::try_from(idx) else {
             return;
         };
-        let mut app = state_move_down.borrow_mut();
-        if idx + 1 < app.tools.tools_merge_files.len() {
-            app.tools.tools_merge_files.swap(idx, idx + 1);
-            if let Some(window) = weak.upgrade() {
-                refresh_merge_files(&window, &mut app);
-                window.set_selected_merge_index(i32::try_from(idx + 1).unwrap_or(i32::MAX));
+        let moved = {
+            let mut app = state_move_down.borrow_mut();
+            if idx + 1 < app.tools.tools_merge_files.len() {
+                app.tools.tools_merge_files.swap(idx, idx + 1);
+                if let Some(window) = weak.upgrade() {
+                    refresh_merge_files(&window, &mut app);
+                    Some((window, i32::try_from(idx + 1).unwrap_or(i32::MAX)))
+                } else {
+                    None
+                }
+            } else {
+                None
             }
+        };
+        if let Some((window, new_idx)) = moved {
+            window.set_selected_merge_index(new_idx);
         }
     });
 
@@ -492,30 +525,41 @@ fn connect_merge_list_callbacks(
         let Ok(idx) = usize::try_from(idx) else {
             return;
         };
-        let mut app = state_remove.borrow_mut();
-        if idx < app.tools.tools_merge_files.len() {
-            app.tools.tools_merge_files.remove(idx);
-            let new_selected = if app.tools.tools_merge_files.is_empty() {
-                -1
-            } else if idx >= app.tools.tools_merge_files.len() {
-                i32::try_from(app.tools.tools_merge_files.len() - 1).unwrap_or(0)
+        let removed = {
+            let mut app = state_remove.borrow_mut();
+            if idx < app.tools.tools_merge_files.len() {
+                app.tools.tools_merge_files.remove(idx);
+                let new_selected = if app.tools.tools_merge_files.is_empty() {
+                    -1
+                } else if idx >= app.tools.tools_merge_files.len() {
+                    i32::try_from(app.tools.tools_merge_files.len() - 1).unwrap_or(0)
+                } else {
+                    i32::try_from(idx).unwrap_or(0)
+                };
+                weak.upgrade().map(|window| {
+                    refresh_merge_files(&window, &mut app);
+                    (window, new_selected)
+                })
             } else {
-                i32::try_from(idx).unwrap_or(0)
-            };
-            if let Some(window) = weak.upgrade() {
-                refresh_merge_files(&window, &mut app);
-                window.set_selected_merge_index(new_selected);
+                None
             }
+        };
+        if let Some((window, new_selected)) = removed {
+            window.set_selected_merge_index(new_selected);
         }
     });
 
     let weak = window.as_weak();
     let state_clear = state.clone();
     window.on_request_merge_clear(move || {
-        let mut app = state_clear.borrow_mut();
-        app.tools.tools_merge_files.clear();
-        if let Some(window) = weak.upgrade() {
-            refresh_merge_files(&window, &mut app);
+        let window = {
+            let mut app = state_clear.borrow_mut();
+            app.tools.tools_merge_files.clear();
+            weak.upgrade().inspect(|window| {
+                refresh_merge_files(window, &mut app);
+            })
+        };
+        if let Some(window) = window {
             window.set_selected_merge_index(-1);
         }
     });
@@ -564,17 +608,21 @@ fn connect_merge_order_and_execute_callbacks(
         let (Ok(from), Ok(to)) = (usize::try_from(from), usize::try_from(to)) else {
             return;
         };
-        let mut app = state_reorder.borrow_mut();
-        if from >= app.tools.tools_merge_files.len()
-            || to >= app.tools.tools_merge_files.len()
-            || from == to
-        {
-            return;
-        }
-        let moved = app.tools.tools_merge_files.remove(from);
-        app.tools.tools_merge_files.insert(to, moved);
-        if let Some(window) = weak.upgrade() {
-            refresh_merge_files(&window, &mut app);
+        let window = {
+            let mut app = state_reorder.borrow_mut();
+            if from >= app.tools.tools_merge_files.len()
+                || to >= app.tools.tools_merge_files.len()
+                || from == to
+            {
+                return;
+            }
+            let moved = app.tools.tools_merge_files.remove(from);
+            app.tools.tools_merge_files.insert(to, moved);
+            weak.upgrade().inspect(|window| {
+                refresh_merge_files(window, &mut app);
+            })
+        };
+        if let Some(window) = window {
             window.set_selected_merge_index(i32::try_from(to).unwrap_or(0));
         }
     });
@@ -867,8 +915,8 @@ fn connect_crop_execute_callback(
                 (
                     source,
                     app.page_count(),
-                    app.page_dimensions.clone(),
-                    app.first_page_dimensions,
+                    app.page_dimensions().clone(),
+                    app.first_page_dimensions(),
                     lang,
                 )
             };
@@ -1127,42 +1175,48 @@ fn connect_tool_drop_callback(
                 )));
             return;
         }
-        let mut app = state_drop.borrow_mut();
-        if app.tool_controller.is_busy() {
+        let error_key = {
+            let mut app = state_drop.borrow_mut();
+            if app.tool_controller.is_busy() {
+                Some("tools.error.busy")
+            } else {
+                match ToolKind::from_slint_id(tool_id) {
+                    ToolKind::Merge => {
+                        app.tools.tools_merge_files.extend(paths);
+                        refresh_merge_files(&window, &mut app);
+                        None
+                    }
+                    ToolKind::SingleSource => {
+                        if let [source] = paths.as_slice() {
+                            set_tool_source(&mut app, source.clone());
+                            sync_crop_preview_after_source_change(
+                                &mut app,
+                                &scheduler_drop,
+                                &window,
+                            );
+                            refresh_compress_source_size(&window, &mut app);
+                            None
+                        } else {
+                            Some("tools.error.single_source")
+                        }
+                    }
+                }
+            }
+        };
+        if let Some(key) = error_key {
             window
                 .global::<ToolsState>()
                 .set_tools_error(SharedString::from(barepdf_i18n::t(
                     window_language(&window),
-                    "tools.error.busy",
+                    key,
                 )));
-            return;
-        }
-        match ToolKind::from_slint_id(tool_id) {
-            ToolKind::Merge => {
-                app.tools.tools_merge_files.extend(paths);
-                refresh_merge_files(&window, &mut app);
-                window
-                    .global::<ToolsState>()
-                    .set_tools_error(SharedString::default());
+        } else {
+            if matches!(ToolKind::from_slint_id(tool_id), ToolKind::SingleSource) {
+                window.set_compress_has_result(false);
             }
-            ToolKind::SingleSource => {
-                if let [source] = paths.as_slice() {
-                    set_tool_source(&mut app, source.clone());
-                    sync_crop_preview_after_source_change(&mut app, &scheduler_drop, &window);
-                    refresh_compress_source_size(&window, &mut app);
-                    window.set_compress_has_result(false);
-                    window
-                        .global::<ToolsState>()
-                        .set_tools_error(SharedString::default());
-                } else {
-                    window
-                        .global::<ToolsState>()
-                        .set_tools_error(SharedString::from(barepdf_i18n::t(
-                            window_language(&window),
-                            "tools.error.single_source",
-                        )));
-                }
-            }
+            window
+                .global::<ToolsState>()
+                .set_tools_error(SharedString::default());
         }
     });
 }
@@ -1179,9 +1233,8 @@ fn connect_tool_page_selection_callbacks(
         let Some(window) = weak.upgrade() else {
             return;
         };
-        let mut app = state_selection.borrow_mut();
         let page = u32::try_from(page).unwrap_or(0).saturating_add(1);
-        let total = app.page_count();
+        let total = state_selection.borrow().page_count();
         if page == 0 || page > total {
             return;
         }
@@ -1189,6 +1242,7 @@ fn connect_tool_page_selection_callbacks(
         let existing = tools.get_tools_page_range().to_string();
         let range = toggle_tool_page_selection(&existing, page, total, shift);
         tools.set_tools_page_range(SharedString::from(range.clone()));
+        let mut app = state_selection.borrow_mut();
         app.tools.last_tools_page_range.clone_from(&range);
         refresh_tool_thumbnails(&window, &mut app, &range);
         if window.get_current_tool() == 5 {
@@ -1205,8 +1259,7 @@ fn connect_tool_page_selection_callbacks(
         let Some(window) = weak.upgrade() else {
             return;
         };
-        let mut app = state_select_all.borrow_mut();
-        let count = app.page_count();
+        let count = state_select_all.borrow().page_count();
         if count > 0 {
             let range = if count == 1 {
                 "1".to_string()
@@ -1216,6 +1269,7 @@ fn connect_tool_page_selection_callbacks(
             window
                 .global::<ToolsState>()
                 .set_tools_page_range(SharedString::from(range.clone()));
+            let mut app = state_select_all.borrow_mut();
             app.tools.last_tools_page_range.clone_from(&range);
             refresh_tool_thumbnails(&window, &mut app, &range);
             if window.get_current_tool() == 5 {
@@ -1233,10 +1287,10 @@ fn connect_tool_page_selection_callbacks(
         let Some(window) = weak.upgrade() else {
             return;
         };
-        let mut app = state_clear_pages.borrow_mut();
         window
             .global::<ToolsState>()
             .set_tools_page_range(SharedString::default());
+        let mut app = state_clear_pages.borrow_mut();
         app.tools.last_tools_page_range.clear();
         refresh_tool_thumbnails(&window, &mut app, "");
         if window.get_current_tool() == 5 {
@@ -1441,7 +1495,9 @@ fn connect_tool_password_callbacks(window: &AppWindow, state: &Rc<RefCell<AppSta
                 state_password.borrow_mut().wake_pump();
             }
             Ok(false) => {}
-            Err(error) => window.set_tool_password_error(SharedString::from(error)),
+            Err(error) => window.set_tool_password_error(SharedString::from(
+                crate::infrastructure::format_error_with_source(&error),
+            )),
         }
     });
 

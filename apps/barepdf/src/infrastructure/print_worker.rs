@@ -6,7 +6,7 @@ use crossbeam_channel::{bounded, Receiver, RecvTimeoutError, Sender, TryRecvErro
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::thread::JoinHandle;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const COMMAND_CAPACITY: usize = 1;
 const EVENT_CAPACITY: usize = 16;
@@ -31,6 +31,7 @@ pub(crate) struct PrintWorker {
     command_sender: Option<Sender<PrintCommand>>,
     progress_receiver: Receiver<PrintEvent>,
     terminal_receiver: Receiver<PrintEvent>,
+    panicked: Arc<AtomicBool>,
     shutdown: Arc<AtomicBool>,
     shutdown_tx: Option<Sender<()>>,
     done_receiver: Receiver<()>,
@@ -40,19 +41,21 @@ pub(crate) struct PrintWorker {
 
 impl PrintWorker {
     pub(crate) fn spawn() -> Result<Self, PrintWorkerError> {
-        Self::spawn_with_factory(|| PdfiumEngine::new().map_err(|error| error.to_string()))
+        Self::spawn_with_factory(PdfiumEngine::new)
     }
 
     fn spawn_with_factory<B, F>(factory: F) -> Result<Self, PrintWorkerError>
     where
         B: PdfBackend + 'static,
-        F: FnMut() -> Result<B, String> + Send + 'static,
+        F: FnMut() -> Result<B, PdfError> + Send + 'static,
     {
         let (command_sender, command_receiver) = bounded(COMMAND_CAPACITY);
         let (progress_sender, progress_receiver) = bounded(EVENT_CAPACITY);
         let (terminal_sender, terminal_receiver) = bounded(EVENT_CAPACITY);
         let (done_sender, done_receiver) = bounded(1);
         let (shutdown_tx, shutdown_rx) = bounded(1);
+        let panicked = Arc::new(AtomicBool::new(false));
+        let worker_panicked = panicked.clone();
         let shutdown = Arc::new(AtomicBool::new(false));
         let worker_shutdown = shutdown.clone();
         let handle = std::thread::Builder::new()
@@ -63,6 +66,7 @@ impl PrintWorker {
                     &command_receiver,
                     &progress_sender,
                     &terminal_sender,
+                    &worker_panicked,
                     &worker_shutdown,
                     &shutdown_rx,
                 );
@@ -73,6 +77,7 @@ impl PrintWorker {
             command_sender: Some(command_sender),
             progress_receiver,
             terminal_receiver,
+            panicked,
             shutdown,
             shutdown_tx: Some(shutdown_tx),
             done_receiver,
@@ -81,7 +86,15 @@ impl PrintWorker {
         })
     }
 
+    #[must_use]
+    pub(crate) fn is_panicked(&self) -> bool {
+        self.panicked.load(Ordering::Acquire)
+    }
+
     pub(crate) fn submit(&self, request: PrintRequest) -> Result<(), PrintWorkerError> {
+        if self.is_panicked() {
+            return Err(PrintWorkerError::Panicked);
+        }
         let sender = self
             .command_sender
             .as_ref()
@@ -90,7 +103,13 @@ impl PrintWorker {
             .try_send(PrintCommand::Start(request))
             .map_err(|error| match error {
                 TrySendError::Full(_) => PrintWorkerError::Busy,
-                TrySendError::Disconnected(_) => PrintWorkerError::Disconnected,
+                TrySendError::Disconnected(_) => {
+                    if self.panicked.load(Ordering::Acquire) {
+                        PrintWorkerError::Panicked
+                    } else {
+                        PrintWorkerError::Disconnected
+                    }
+                }
             })
     }
 
@@ -102,13 +121,8 @@ impl PrintWorker {
         self.progress_receiver.try_recv().ok()
     }
 
-    /// Signals the worker to stop and waits for a bounded duration (250 ms on the first call,
-    /// 1 s on retry). If the worker remains blocked inside a native `PDFium` or spooler call,
-    /// [`PrintWorkerError::ShutdownTimeout`] is returned and dropping the worker detaches its thread.
-    pub(crate) fn shutdown(&mut self) -> Result<(), PrintWorkerError> {
-        let Some(_) = self.handle.as_ref() else {
-            return Ok(());
-        };
+    /// Signals the worker to stop without blocking so multiple workers can shut down in parallel.
+    pub(crate) fn request_shutdown(&mut self) {
         self.shutdown.store(true, Ordering::Release);
         drop(self.shutdown_tx.take());
         if let Some(sender) = self.command_sender.take() {
@@ -116,11 +130,15 @@ impl PrintWorker {
         }
         while self.terminal_receiver.try_recv().is_ok() {}
         while self.progress_receiver.try_recv().is_ok() {}
-        let wait_timeout = if self.shutdown_timed_out {
-            SHUTDOWN_RETRY_TIMEOUT
-        } else {
-            SHUTDOWN_TIMEOUT
-        };
+    }
+
+    /// Signals shutdown if needed and waits up to `deadline` for the worker thread to finish.
+    pub(crate) fn shutdown_until(&mut self, deadline: Instant) -> Result<(), PrintWorkerError> {
+        if self.handle.is_none() {
+            return Ok(());
+        }
+        self.request_shutdown();
+        let wait_timeout = deadline.saturating_duration_since(Instant::now());
         match self.done_receiver.recv_timeout(wait_timeout) {
             Ok(()) => self
                 .handle
@@ -132,6 +150,11 @@ impl PrintWorker {
                 while self.terminal_receiver.try_recv().is_ok() {}
                 while self.progress_receiver.try_recv().is_ok() {}
                 self.shutdown_timed_out = true;
+                tracing::warn!(
+                    worker = "barepdf-print",
+                    timeout_ms = wait_timeout.as_millis(),
+                    "Print worker did not stop before shutdown deadline"
+                );
                 Err(PrintWorkerError::ShutdownTimeout)
             }
             Err(RecvTimeoutError::Disconnected) => {
@@ -143,10 +166,23 @@ impl PrintWorker {
         }
     }
 
+    /// Signals the worker to stop and waits for a bounded duration (250 ms on the first call,
+    /// 1 s on retry). If the worker remains blocked inside a native `PDFium` or spooler call,
+    /// [`PrintWorkerError::ShutdownTimeout`] is returned and dropping the worker detaches its thread.
+    #[cfg(test)]
+    pub(crate) fn shutdown(&mut self) -> Result<(), PrintWorkerError> {
+        let wait_timeout = if self.shutdown_timed_out {
+            SHUTDOWN_RETRY_TIMEOUT
+        } else {
+            SHUTDOWN_TIMEOUT
+        };
+        self.shutdown_until(Instant::now() + wait_timeout)
+    }
+
     #[cfg(test)]
     pub(crate) fn spawn_fake_idle() -> Result<Self, PrintWorkerError> {
-        Self::spawn_with_factory(|| -> Result<PdfiumEngine, String> {
-            Err("unused fake backend".into())
+        Self::spawn_with_factory(|| -> Result<PdfiumEngine, PdfError> {
+            Err(PdfError::InvalidPdfReason("unused fake backend".into()))
         })
     }
 }
@@ -160,6 +196,15 @@ impl PrintService for PrintWorker {
         Self::try_recv_event(self)
     }
 
+    fn request_shutdown(&mut self) {
+        Self::request_shutdown(self);
+    }
+
+    fn shutdown_until(&mut self, deadline: Instant) -> Result<(), PrintWorkerError> {
+        Self::shutdown_until(self, deadline)
+    }
+
+    #[cfg(test)]
     fn shutdown(&mut self) -> Result<(), PrintWorkerError> {
         Self::shutdown(self)
     }
@@ -167,8 +212,18 @@ impl PrintService for PrintWorker {
 
 impl Drop for PrintWorker {
     fn drop(&mut self) {
-        if let Err(error) = self.shutdown() {
-            tracing::warn!(%error, "Print worker did not stop cleanly on drop; thread may remain detached");
+        let wait_timeout = if self.shutdown_timed_out {
+            SHUTDOWN_RETRY_TIMEOUT
+        } else {
+            SHUTDOWN_TIMEOUT
+        };
+        if let Err(error) = self.shutdown_until(Instant::now() + wait_timeout) {
+            tracing::warn!(
+                worker = "barepdf-print",
+                timeout_ms = wait_timeout.as_millis(),
+                %error,
+                "Print worker did not stop cleanly on drop; thread may remain detached"
+            );
         }
     }
 }
@@ -201,11 +256,12 @@ fn worker_loop<B, F>(
     commands: &Receiver<PrintCommand>,
     progress: &Sender<PrintEvent>,
     terminal: &Sender<PrintEvent>,
+    panicked: &AtomicBool,
     shutdown: &AtomicBool,
     shutdown_rx: &Receiver<()>,
 ) where
     B: PdfBackend,
-    F: FnMut() -> Result<B, String>,
+    F: FnMut() -> Result<B, PdfError>,
 {
     let mut backend: Option<B> = None;
     while !shutdown.load(Ordering::Acquire) {
@@ -231,7 +287,8 @@ fn worker_loop<B, F>(
                                 let active = backend.insert(created_backend);
                                 run_job(active, request, progress, shutdown)
                             }
-                            Err(message) => {
+                            Err(error) => {
+                                let message = format_error_with_source(&error);
                                 let redacted = crate::diagnostics::redact_sensitive_info(&message);
                                 tracing::error!(
                                     job_id = %job_id.get(),
@@ -243,20 +300,28 @@ fn worker_loop<B, F>(
                         }
                     }
                 }));
-                let event = if let Ok(event) = outcome {
-                    event
+                if let Ok(event) = outcome {
+                    send_terminal_event(terminal, event, shutdown, shutdown_rx);
                 } else {
-                    // Drop the potentially corrupted backend so the next job recreates it.
+                    // Fail-fast: mark panicked, emit failure, and exit the loop so the caller
+                    // can spawn a clean worker for subsequent jobs.
                     backend = None;
+                    drop(backend);
+                    panicked.store(true, Ordering::Release);
                     let message = "print worker panicked during execution".to_string();
                     tracing::error!(
                         job_id = %job_id.get(),
                         error = %message,
                         "Print job failed"
                     );
-                    PrintEvent::Failed { job_id, message }
-                };
-                send_terminal_event(terminal, event, shutdown, shutdown_rx);
+                    send_terminal_event(
+                        terminal,
+                        PrintEvent::Failed { job_id, message },
+                        shutdown,
+                        shutdown_rx,
+                    );
+                    break;
+                }
             }
             PrintCommand::Shutdown => break,
         }
@@ -270,12 +335,12 @@ enum JobFailure {
 
 fn run_job<B: PdfBackend>(
     backend: &B,
-    mut request: PrintRequest,
+    request: PrintRequest,
     progress: &Sender<PrintEvent>,
     shutdown: &AtomicBool,
 ) -> PrintEvent {
     let job_id = request.id;
-    match execute_job(backend, &mut request, progress, shutdown) {
+    match execute_job(backend, request, progress, shutdown) {
         Ok(()) => {
             tracing::info!(job_id = %job_id.get(), "Print job completed successfully");
             PrintEvent::Finished { job_id }
@@ -294,7 +359,7 @@ fn run_job<B: PdfBackend>(
 
 fn execute_job<B: PdfBackend>(
     backend: &B,
-    request: &mut PrintRequest,
+    request: PrintRequest,
     progress: &Sender<PrintEvent>,
     shutdown: &AtomicBool,
 ) -> Result<(), JobFailure> {
@@ -356,14 +421,10 @@ fn render_print_page_pixels(
     Ok((width, height, pixels))
 }
 
-fn execute_job_with_cache_budget<B: PdfBackend>(
+fn open_and_clear_password<B: PdfBackend>(
     backend: &B,
     request: &mut PrintRequest,
-    progress: &Sender<PrintEvent>,
-    shutdown: &AtomicBool,
-    cache_budget_bytes: usize,
-) -> Result<(), JobFailure> {
-    check_cancel(request, shutdown)?;
+) -> Result<Box<dyn barepdf_pdf::PdfDocument>, JobFailure> {
     let open_result = backend.open_path(
         &request.path,
         request.password.as_ref().map(SecretPassword::expose),
@@ -371,7 +432,18 @@ fn execute_job_with_cache_budget<B: PdfBackend>(
     if let Some(mut password) = request.password.take() {
         password.clear();
     }
-    let document = open_result.map_err(|error| pdf_failure(&error))?;
+    open_result.map_err(|error| pdf_failure(&error))
+}
+
+fn execute_job_with_cache_budget<B: PdfBackend>(
+    backend: &B,
+    mut request: PrintRequest,
+    progress: &Sender<PrintEvent>,
+    shutdown: &AtomicBool,
+    cache_budget_bytes: usize,
+) -> Result<(), JobFailure> {
+    check_cancel(&request.cancel, shutdown)?;
+    let document = open_and_clear_password(backend, &mut request)?;
     let page_count = document.page_count().map_err(|error| pdf_failure(&error))?;
     if request.range.is_empty()
         || request
@@ -387,30 +459,31 @@ fn execute_job_with_cache_budget<B: PdfBackend>(
         .checked_mul(u32::from(request.copies.get()))
         .ok_or_else(|| JobFailure::Failed("print page count overflow".into()))?;
 
+    let job_id = request.id;
+    let copies = request.copies.get();
+    let range = request.range.clone();
+    let title = std::mem::take(&mut request.title);
+    let cancel = request.cancel.clone();
+
     tracing::info!(
-        job_id = %request.id.get(),
+        job_id = %job_id.get(),
         path = "[redacted]",
-        copies = request.copies.get(),
+        copies,
         total_pages = total,
         "Starting print job"
     );
 
-    let mut sink = request
-        .sink
-        .take()
-        .ok_or_else(|| JobFailure::Failed("print sink is unavailable".into()))?;
+    let mut sink = request.into_sink();
     let dpi = sink.target_dpi();
     if dpi == 0 || dpi > MAX_TARGET_DPI {
         return Err(print_failure(&PrintError::InvalidDpi(dpi)));
     }
-    sink.begin(&request.title)
-        .map_err(|error| print_failure(&error))?;
+    sink.begin(&title).map_err(|error| print_failure(&error))?;
 
-    let copies = request.copies.get();
     let cache_enabled = copies > 1 && cache_budget_bytes > 0;
     let mut page_cache: Vec<Option<(u32, u32, Vec<u8>)>> = if cache_enabled {
-        let mut cache = Vec::with_capacity(request.range.len());
-        cache.resize_with(request.range.len(), || None);
+        let mut cache = Vec::with_capacity(range.len());
+        cache.resize_with(range.len(), || None);
         cache
     } else {
         Vec::new()
@@ -420,22 +493,22 @@ fn execute_job_with_cache_budget<B: PdfBackend>(
     let mut completed = 0_u32;
     for copy_index in 0..copies {
         let is_last_copy = copy_index + 1 == copies;
-        for (slot, page_index) in request.range.pages().enumerate() {
-            check_cancel(request, shutdown)?;
+        for (slot, page_index) in range.pages().enumerate() {
+            check_cancel(&cancel, shutdown)?;
 
             if cache_enabled && page_cache[slot].is_some() {
                 if is_last_copy {
                     if let Some((width, height, pixels)) = page_cache[slot].take() {
                         cached_bytes = cached_bytes.saturating_sub(pixels.len());
-                        spool_page(&mut *sink, request.id, page_index, width, height, &pixels)?;
+                        spool_page(&mut *sink, job_id, page_index, width, height, &pixels)?;
                     }
                 } else if let Some((width, height, pixels)) = page_cache[slot].as_ref() {
-                    spool_page(&mut *sink, request.id, page_index, *width, *height, pixels)?;
+                    spool_page(&mut *sink, job_id, page_index, *width, *height, pixels)?;
                 }
             } else {
                 let (width, height, pixels) =
-                    render_print_page_pixels(&*document, request.id, page_index, dpi)?;
-                spool_page(&mut *sink, request.id, page_index, width, height, &pixels)?;
+                    render_print_page_pixels(&*document, job_id, page_index, dpi)?;
+                spool_page(&mut *sink, job_id, page_index, width, height, &pixels)?;
 
                 if cache_enabled
                     && !is_last_copy
@@ -450,18 +523,18 @@ fn execute_job_with_cache_budget<B: PdfBackend>(
 
             completed = completed.saturating_add(1);
             let _ = progress.try_send(PrintEvent::Progress {
-                job_id: request.id,
+                job_id,
                 completed,
                 total,
             });
-            check_cancel(request, shutdown)?;
+            check_cancel(&cancel, shutdown)?;
         }
     }
     sink.finish().map_err(|error| print_failure(&error))
 }
 
-fn check_cancel(request: &PrintRequest, shutdown: &AtomicBool) -> Result<(), JobFailure> {
-    if request.cancel.load(Ordering::Acquire) || shutdown.load(Ordering::Acquire) {
+fn check_cancel(cancel: &AtomicBool, shutdown: &AtomicBool) -> Result<(), JobFailure> {
+    if cancel.load(Ordering::Acquire) || shutdown.load(Ordering::Acquire) {
         Err(JobFailure::Cancelled)
     } else {
         Ok(())
@@ -698,13 +771,13 @@ mod tests {
             title: "fake".into(),
             range,
             copies,
-            sink: Some(Box::new(FakeSink {
+            sink: Box::new(FakeSink {
                 id: id(),
                 dpi: 300,
                 state,
                 fail_begin: false,
                 cancel_after_write: None,
-            })),
+            }),
             cancel,
         }
     }
@@ -718,7 +791,7 @@ mod tests {
         };
         let range = PrintRange::new(PageIndex::from_raw(1), PageIndex::from_raw(2), count(3))
             .expect("valid range");
-        let mut request = request(
+        let request = request(
             state.clone(),
             range,
             Copies::new(2).expect("valid copies"),
@@ -726,13 +799,7 @@ mod tests {
         );
         let (progress_sender, progress_receiver) = bounded(8);
 
-        assert!(execute_job(
-            &backend,
-            &mut request,
-            &progress_sender,
-            &AtomicBool::new(false)
-        )
-        .is_ok());
+        assert!(execute_job(&backend, request, &progress_sender, &AtomicBool::new(false)).is_ok());
         let state = state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -768,7 +835,7 @@ mod tests {
             state: state.clone(),
             page_count: count(2),
         };
-        let mut request = request(
+        let request = request(
             state.clone(),
             PrintRange::all(count(2)),
             Copies::new(3).expect("valid copies"),
@@ -776,13 +843,7 @@ mod tests {
         );
         let (progress_sender, progress_receiver) = bounded(8);
 
-        assert!(execute_job(
-            &backend,
-            &mut request,
-            &progress_sender,
-            &AtomicBool::new(false)
-        )
-        .is_ok());
+        assert!(execute_job(&backend, request, &progress_sender, &AtomicBool::new(false)).is_ok());
         let state = state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -820,7 +881,7 @@ mod tests {
             state: state.clone(),
             page_count: count(2),
         };
-        let mut request = request(
+        let request = request(
             state.clone(),
             PrintRange::all(count(2)),
             Copies::new(3).expect("valid copies"),
@@ -831,7 +892,7 @@ mod tests {
         // Each 1x1 fake RGBA page is 4 bytes; budget of 4 caches only page 0.
         assert!(execute_job_with_cache_budget(
             &backend,
-            &mut request,
+            request,
             &progress_sender,
             &AtomicBool::new(false),
             4,
@@ -854,7 +915,7 @@ mod tests {
             state: state.clone(),
             page_count: count(2),
         };
-        let mut request = request(
+        let request = request(
             state.clone(),
             PrintRange::all(count(2)),
             Copies::new(3).expect("valid copies"),
@@ -864,7 +925,7 @@ mod tests {
 
         assert!(execute_job_with_cache_budget(
             &backend,
-            &mut request,
+            request,
             &progress_sender,
             &AtomicBool::new(false),
             0,
@@ -893,35 +954,30 @@ mod tests {
             Copies::default(),
             cancel.clone(),
         );
-        invalid.sink = Some(Box::new(FakeSink {
+        invalid.sink = Box::new(FakeSink {
             id: id(),
             dpi: 601,
             state: state.clone(),
             fail_begin: false,
             cancel_after_write: None,
-        }));
+        });
         assert!(matches!(
-            execute_job(
-                &backend,
-                &mut invalid,
-                &progress_sender,
-                &AtomicBool::new(false)
-            ),
+            execute_job(&backend, invalid, &progress_sender, &AtomicBool::new(false)),
             Err(JobFailure::Failed(_))
         ));
 
         let mut start_failure = request(state.clone(), range, Copies::default(), cancel);
-        start_failure.sink = Some(Box::new(FakeSink {
+        start_failure.sink = Box::new(FakeSink {
             id: id(),
             dpi: 300,
             state: state.clone(),
             fail_begin: true,
             cancel_after_write: None,
-        }));
+        });
         assert!(matches!(
             execute_job(
                 &backend,
-                &mut start_failure,
+                start_failure,
                 &progress_sender,
                 &AtomicBool::new(false)
             ),
@@ -950,22 +1006,17 @@ mod tests {
             Copies::default(),
             cancel.clone(),
         );
-        request.sink = Some(Box::new(FakeSink {
+        request.sink = Box::new(FakeSink {
             id: id(),
             dpi: 300,
             state: state.clone(),
             fail_begin: false,
             cancel_after_write: Some(cancel),
-        }));
+        });
         let (progress_sender, _progress_receiver) = bounded(2);
 
         assert!(matches!(
-            execute_job(
-                &backend,
-                &mut request,
-                &progress_sender,
-                &AtomicBool::new(false)
-            ),
+            execute_job(&backend, request, &progress_sender, &AtomicBool::new(false)),
             Err(JobFailure::Cancelled)
         ));
         let state = state
@@ -1027,10 +1078,10 @@ mod tests {
             title: "fake".into(),
             range: PrintRange::all(count(1)),
             copies: Copies::default(),
-            sink: Some(Box::new(BlockingSink {
+            sink: Box::new(BlockingSink {
                 id: id(),
                 entered: Some(entered_sender),
-            })),
+            }),
             cancel,
         };
         worker.submit(request).expect("job should queue");
@@ -1053,7 +1104,7 @@ mod tests {
         let calls = factory_calls.clone();
         let mut worker = PrintWorker::spawn_with_factory(move || {
             calls.fetch_add(1, Ordering::AcqRel);
-            Err::<FakeBackend, _>("unused fake backend".into())
+            Err::<FakeBackend, _>(PdfError::InvalidPdfReason("unused fake backend".into()))
         })
         .expect("test worker should start");
 
@@ -1063,7 +1114,7 @@ mod tests {
     }
 
     #[test]
-    fn print_worker_recovers_from_panic_and_accepts_next_job() {
+    fn print_worker_fails_fast_on_panic_and_new_worker_succeeds() {
         use std::sync::atomic::AtomicUsize;
 
         struct PanickingBackend {
@@ -1116,13 +1167,13 @@ mod tests {
             title: "job1".into(),
             range: PrintRange::all(count(1)),
             copies: Copies::default(),
-            sink: Some(Box::new(FakeSink {
+            sink: Box::new(FakeSink {
                 id: job1_id,
                 dpi: 300,
                 state: state.clone(),
                 fail_begin: false,
                 cancel_after_write: None,
-            })),
+            }),
             cancel: Arc::new(AtomicBool::new(false)),
         };
         worker.submit(request1).expect("first job queues");
@@ -1136,7 +1187,10 @@ mod tests {
                 if job_id == job1_id && message.contains("panicked")
         ));
 
-        // Submit second job to prove worker is not dead/zombie and can process subsequent jobs
+        // Wait for the fail-fast worker loop to exit and reject further submissions.
+        while !worker.is_panicked() {
+            std::thread::yield_now();
+        }
         let job2_id = PrintJobId::new(11).unwrap();
         let request2 = PrintRequest {
             id: job2_id,
@@ -1145,26 +1199,58 @@ mod tests {
             title: "job2".into(),
             range: PrintRange::all(count(1)),
             copies: Copies::default(),
-            sink: Some(Box::new(FakeSink {
+            sink: Box::new(FakeSink {
                 id: job2_id,
                 dpi: 300,
                 state: state.clone(),
                 fail_begin: false,
                 cancel_after_write: None,
-            })),
+            }),
             cancel: Arc::new(AtomicBool::new(false)),
         };
-        worker.submit(request2).expect("second job queues");
-        let event2 = worker
+        assert!(matches!(
+            worker.submit(request2),
+            Err(PrintWorkerError::Panicked)
+        ));
+        assert!(worker.shutdown().is_ok());
+
+        // A freshly spawned worker processes the next job cleanly.
+        let fresh_state = state.clone();
+        let fresh_panics = panic_count.clone();
+        let mut fresh_worker = PrintWorker::spawn_with_factory(move || {
+            Ok(PanickingBackend {
+                state: fresh_state.clone(),
+                panics: fresh_panics.clone(),
+            })
+        })
+        .expect("fresh worker should start");
+        let job3_id = PrintJobId::new(12).unwrap();
+        let request3 = PrintRequest {
+            id: job3_id,
+            path: PathBuf::from("job3.pdf"),
+            password: None,
+            title: "job3".into(),
+            range: PrintRange::all(count(1)),
+            copies: Copies::default(),
+            sink: Box::new(FakeSink {
+                id: job3_id,
+                dpi: 300,
+                state,
+                fail_begin: false,
+                cancel_after_write: None,
+            }),
+            cancel: Arc::new(AtomicBool::new(false)),
+        };
+        fresh_worker.submit(request3).expect("fresh job queues");
+        let event3 = fresh_worker
             .terminal_receiver
             .recv_timeout(Duration::from_secs(1))
             .expect("event received");
         assert!(matches!(
-            event2,
-            PrintEvent::Finished { job_id } if job_id == job2_id
+            event3,
+            PrintEvent::Finished { job_id } if job_id == job3_id
         ));
-
-        assert!(worker.shutdown().is_ok());
+        assert!(fresh_worker.shutdown().is_ok());
     }
 
     #[test]
@@ -1187,13 +1273,13 @@ mod tests {
             title: "protected".into(),
             range: PrintRange::all(count(1)),
             copies: Copies::default(),
-            sink: Some(Box::new(FakeSink {
+            sink: Box::new(FakeSink {
                 id: job_id,
                 dpi: 300,
                 state: state.clone(),
                 fail_begin: false,
                 cancel_after_write: None,
-            })),
+            }),
             cancel: Arc::new(AtomicBool::new(false)),
         };
         worker.submit(request).expect("job queues");
@@ -1234,13 +1320,13 @@ mod tests {
             title: "unconsumed".into(),
             range: PrintRange::all(count(1)),
             copies: Copies::default(),
-            sink: Some(Box::new(FakeSink {
+            sink: Box::new(FakeSink {
                 id: job_id,
                 dpi: 300,
                 state: state.clone(),
                 fail_begin: false,
                 cancel_after_write: None,
-            })),
+            }),
             cancel: Arc::new(AtomicBool::new(false)),
         };
         worker.submit(request).expect("job queues");
@@ -1301,13 +1387,13 @@ mod tests {
                 title: "full".into(),
                 range: PrintRange::all(count(1)),
                 copies: Copies::default(),
-                sink: Some(Box::new(FakeSink {
+                sink: Box::new(FakeSink {
                     id: job_id,
                     dpi: 300,
                     state: state.clone(),
                     fail_begin: false,
                     cancel_after_write: None,
-                })),
+                }),
                 cancel: Arc::new(AtomicBool::new(false)),
             };
             worker.submit(req).expect("job queues");
@@ -1350,15 +1436,8 @@ mod tests {
             Arc::new(AtomicBool::new(false)),
         );
         req.password = Some(SecretPassword::new("print-secret".into()));
-        let (progress_sender, _progress_receiver) = bounded(4);
 
-        assert!(execute_job(
-            &backend,
-            &mut req,
-            &progress_sender,
-            &AtomicBool::new(false)
-        )
-        .is_ok());
+        assert!(open_and_clear_password(&backend, &mut req).is_ok());
         assert!(req.password.is_none());
         assert_eq!(
             state
@@ -1368,6 +1447,9 @@ mod tests {
                 .as_deref(),
             Some("print-secret")
         );
+
+        let (progress_sender, _progress_receiver) = bounded(4);
+        assert!(execute_job(&backend, req, &progress_sender, &AtomicBool::new(false)).is_ok());
     }
 
     #[derive(Clone, Default)]
@@ -1418,13 +1500,7 @@ mod tests {
             .finish();
 
         tracing::subscriber::with_default(subscriber, || {
-            assert!(execute_job(
-                &backend,
-                &mut req,
-                &progress_sender,
-                &AtomicBool::new(false)
-            )
-            .is_ok());
+            assert!(execute_job(&backend, req, &progress_sender, &AtomicBool::new(false)).is_ok());
         });
 
         let logs = String::from_utf8(
@@ -1450,96 +1526,15 @@ mod tests {
     }
 
     #[test]
-    fn print_worker_resets_backend_after_panic() {
-        use std::sync::atomic::AtomicUsize;
-
-        struct PanicOnceBackend {
-            attempt: usize,
-            state: Arc<Mutex<FakeState>>,
-        }
-        impl PdfBackend for PanicOnceBackend {
-            fn open_path(
-                &self,
-                _path: &Path,
-                _password: Option<&str>,
-            ) -> Result<Box<dyn PdfDocument>, PdfError> {
-                assert_ne!(self.attempt, 0, "first backend panics");
-                Ok(Box::new(FakeDocument {
-                    state: self.state.clone(),
-                    page_count: count(1),
-                }))
-            }
-            fn open_bytes(
-                &self,
-                _bytes: Vec<u8>,
-                _password: Option<&str>,
-            ) -> Result<Box<dyn PdfDocument>, PdfError> {
-                Err(PdfError::InvalidPdfReason("unused".into()))
-            }
-        }
-
-        let factory_calls = Arc::new(AtomicUsize::new(0));
-        let calls_for_factory = factory_calls.clone();
-        let state = Arc::new(Mutex::new(FakeState::default()));
-        let state_for_factory = state.clone();
-
-        let worker = PrintWorker::spawn_with_factory(move || {
-            let attempt = calls_for_factory.fetch_add(1, Ordering::AcqRel);
-            Ok(PanicOnceBackend {
-                attempt,
-                state: state_for_factory.clone(),
-            })
-        })
-        .expect("worker starts");
-
-        let job1 = PrintJobId::new(201).expect("job1 id");
-        worker
-            .submit(PrintRequest {
-                id: job1,
-                path: PathBuf::from("a.pdf"),
-                password: None,
-                title: "a".into(),
-                range: PrintRange::all(count(1)),
-                copies: Copies::default(),
-                sink: Some(Box::new(FakeSink {
-                    id: job1,
-                    dpi: 300,
-                    state: state.clone(),
-                    fail_begin: false,
-                    cancel_after_write: None,
-                })),
-                cancel: Arc::new(AtomicBool::new(false)),
-            })
-            .expect("submit job1");
-        assert!(matches!(
-            worker.terminal_receiver.recv_timeout(Duration::from_secs(1)),
-            Ok(PrintEvent::Failed { job_id, .. }) if job_id == job1
-        ));
-
-        let job2 = PrintJobId::new(202).expect("job2 id");
-        worker
-            .submit(PrintRequest {
-                id: job2,
-                path: PathBuf::from("b.pdf"),
-                password: None,
-                title: "b".into(),
-                range: PrintRange::all(count(1)),
-                copies: Copies::default(),
-                sink: Some(Box::new(FakeSink {
-                    id: job2,
-                    dpi: 300,
-                    state,
-                    fail_begin: false,
-                    cancel_after_write: None,
-                })),
-                cancel: Arc::new(AtomicBool::new(false)),
-            })
-            .expect("submit job2");
-        assert!(matches!(
-            worker.terminal_receiver.recv_timeout(Duration::from_secs(1)),
-            Ok(PrintEvent::Finished { job_id }) if job_id == job2
-        ));
-        assert_eq!(factory_calls.load(Ordering::Acquire), 2);
+    fn print_worker_request_shutdown_and_shutdown_until_respects_deadline() {
+        let mut worker = PrintWorker::spawn_fake_idle().expect("worker starts");
+        worker.request_shutdown();
+        assert!(worker
+            .shutdown_until(Instant::now() + Duration::from_millis(250))
+            .is_ok());
+        assert!(worker
+            .shutdown_until(Instant::now() + Duration::from_millis(10))
+            .is_ok());
     }
 
     #[test]

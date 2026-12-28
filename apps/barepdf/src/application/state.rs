@@ -49,24 +49,71 @@ impl ReadyDocument {
 }
 
 #[derive(Debug, Clone)]
-pub(crate) enum DocumentState {
+pub(crate) enum PendingDocumentOpen {
     Opening {
         id: DocumentId,
         path: PathBuf,
         started_at: Instant,
-        active: Option<ReadyDocument>,
     },
     PasswordRequired {
         id: DocumentId,
         path: PathBuf,
         started_at: Instant,
-        active: Option<ReadyDocument>,
     },
-    Ready(ReadyDocument),
     Failed {
         path: PathBuf,
-        active: Option<ReadyDocument>,
     },
+}
+
+#[derive(Debug, Clone, Default)]
+pub(crate) struct TabDocumentSlot {
+    pub(crate) active: Option<ReadyDocument>,
+    pub(crate) pending: Option<PendingDocumentOpen>,
+}
+
+impl TabDocumentSlot {
+    #[must_use]
+    pub(crate) const fn is_loading(&self) -> bool {
+        matches!(
+            self.pending,
+            Some(
+                PendingDocumentOpen::Opening { .. } | PendingDocumentOpen::PasswordRequired { .. }
+            )
+        )
+    }
+
+    #[must_use]
+    pub(crate) const fn pending_id(&self) -> Option<DocumentId> {
+        match &self.pending {
+            Some(
+                PendingDocumentOpen::Opening { id, .. }
+                | PendingDocumentOpen::PasswordRequired { id, .. },
+            ) => Some(*id),
+            Some(PendingDocumentOpen::Failed { .. }) | None => None,
+        }
+    }
+
+    #[must_use]
+    pub(crate) fn pending_path(&self) -> Option<&Path> {
+        match &self.pending {
+            Some(
+                PendingDocumentOpen::Opening { path, .. }
+                | PendingDocumentOpen::PasswordRequired { path, .. },
+            ) => Some(path),
+            Some(PendingDocumentOpen::Failed { .. }) | None => None,
+        }
+    }
+
+    #[must_use]
+    pub(crate) fn failed_path(&self) -> Option<&Path> {
+        match &self.pending {
+            Some(PendingDocumentOpen::Failed { path }) => Some(path),
+            Some(
+                PendingDocumentOpen::Opening { .. } | PendingDocumentOpen::PasswordRequired { .. },
+            )
+            | None => None,
+        }
+    }
 }
 
 #[derive(Debug, Default)]
@@ -77,14 +124,6 @@ pub(crate) struct Application {
 impl Application {
     #[must_use]
     pub(crate) fn ready_document(&self) -> Option<&ReadyDocument> {
-        match self.tabs.active()?.document.as_ref() {
-            Some(DocumentState::Ready(document)) => Some(document),
-            Some(
-                DocumentState::Opening { active, .. }
-                | DocumentState::PasswordRequired { active, .. }
-                | DocumentState::Failed { active, .. },
-            ) => active.as_ref(),
-            None => None,
-        }
+        self.tabs.active()?.document.active.as_ref()
     }
 }

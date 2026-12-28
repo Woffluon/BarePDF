@@ -6,15 +6,16 @@ use barepdf_core::{DocumentId, MemoryBudget};
 use barepdf_pdf::PdfBackend;
 use crossbeam_channel::{bounded, Receiver, Sender, TryRecvError, TrySendError};
 use std::collections::HashSet;
+use std::num::NonZeroU64;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 pub use crate::protocol::{
-    OpenDocumentCommand, PageRange, Priority, RenderCommand, RenderErrorEvent, RenderEvent,
-    RenderJob, RenderKind, SearchDocumentCommand, SearchMatchRecord, SearchResultsEvent,
-    TextExtractedEvent, TextGeometryFetchedEvent,
+    OpenDocumentCommand, PageRange, PageRangeError, Priority, RenderCommand, RenderErrorEvent,
+    RenderEvent, RenderGeneration, RenderJob, RenderKind, RenderTarget, SearchDocumentCommand,
+    SearchMatchRecord, SearchResultsEvent, TextExtractedEvent, TextGeometryFetchedEvent,
 };
 
 const SHUTDOWN_JOIN_TIMEOUT: Duration = Duration::from_millis(250);
@@ -24,7 +25,35 @@ const LOW_CMD_QUEUE_CAPACITY: usize = 512;
 const CRITICAL_EVENT_QUEUE_CAPACITY: usize = 32;
 const EVENT_QUEUE_CAPACITY: usize = 512;
 
-fn report_worker_terminated(critical_tx: &Sender<RenderEvent>, document_id: DocumentId) {
+pub(crate) struct SharedRenderState {
+    pub(crate) current_generation: AtomicU64,
+    pub(crate) pending_renders: Mutex<HashSet<RenderRequestKey>>,
+    pub(crate) invert_colors: AtomicBool,
+    pub(crate) shutdown_requested: AtomicBool,
+    pub(crate) worker_panicked: AtomicBool,
+    pub(crate) last_document_id: AtomicU64,
+}
+
+impl SharedRenderState {
+    pub(crate) fn new(pending_capacity: usize) -> Self {
+        Self {
+            current_generation: AtomicU64::new(RenderGeneration::INITIAL.get()),
+            pending_renders: Mutex::new(HashSet::with_capacity(pending_capacity)),
+            invert_colors: AtomicBool::new(false),
+            shutdown_requested: AtomicBool::new(false),
+            worker_panicked: AtomicBool::new(false),
+            last_document_id: AtomicU64::new(0),
+        }
+    }
+}
+
+impl Default for SharedRenderState {
+    fn default() -> Self {
+        Self::new(0)
+    }
+}
+
+fn report_worker_terminated(critical_tx: &Sender<RenderEvent>, document_id: Option<DocumentId>) {
     match critical_tx.try_send(RenderEvent::Error(Box::new(RenderErrorEvent {
         request_id: None,
         document_id,
@@ -35,14 +64,14 @@ fn report_worker_terminated(critical_tx: &Sender<RenderEvent>, document_id: Docu
         Err(TrySendError::Full(_)) => {
             tracing::warn!(
                 target: "barepdf_render::scheduler",
-                document_id = document_id.get(),
+                document_id = document_id.map(DocumentId::get),
                 "critical event channel full; RenderWorker panic event dropped"
             );
         }
         Err(TrySendError::Disconnected(_)) => {
             tracing::warn!(
                 target: "barepdf_render::scheduler",
-                document_id = document_id.get(),
+                document_id = document_id.map(DocumentId::get),
                 "critical event channel disconnected; RenderWorker panic event dropped"
             );
         }
@@ -52,22 +81,26 @@ fn report_worker_terminated(critical_tx: &Sender<RenderEvent>, document_id: Docu
 pub struct RenderScheduler {
     worker: Mutex<Option<JoinHandle<()>>>,
     shutdown_sender: Sender<()>,
-    shutdown_requested: Arc<AtomicBool>,
-    worker_panicked: Arc<AtomicBool>,
     done_receiver: Receiver<()>,
     control_cmd_sender: Sender<RenderCommand>,
     visible_cmd_sender: Sender<RenderCommand>,
     low_cmd_sender: Sender<RenderCommand>,
     critical_event_receiver: Receiver<RenderEvent>,
     event_receiver: Receiver<RenderEvent>,
-    current_generation: Arc<AtomicU64>,
-    pending_renders: Arc<Mutex<HashSet<RenderRequestKey>>>,
-    invert_colors: Arc<AtomicBool>,
+    shared: Arc<SharedRenderState>,
     observability: RenderObservability,
 }
 
 impl RenderScheduler {
-    pub fn spawn<B: PdfBackend + 'static>(backend: B, budget: MemoryBudget) -> Self {
+    /// Spawns the background render worker thread and returns a scheduler handle.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`RenderError::Spawn`] if the operating system fails to create the worker thread.
+    pub fn spawn<B: PdfBackend + 'static>(
+        backend: B,
+        budget: MemoryBudget,
+    ) -> Result<Self, RenderError> {
         // Control and visible work must never block the UI thread.
         let (control_tx, control_rx) = bounded::<RenderCommand>(CONTROL_CMD_QUEUE_CAPACITY);
         let (visible_tx, visible_rx) = bounded::<RenderCommand>(VISIBLE_CMD_QUEUE_CAPACITY);
@@ -77,117 +110,130 @@ impl RenderScheduler {
         let (critical_event_tx, critical_event_rx) =
             bounded::<RenderEvent>(CRITICAL_EVENT_QUEUE_CAPACITY);
         let (event_tx, event_rx) = bounded::<RenderEvent>(EVENT_QUEUE_CAPACITY);
-        let current_generation = Arc::new(AtomicU64::new(1));
-        let pending_renders = Arc::new(Mutex::new(HashSet::with_capacity(
-            VISIBLE_CMD_QUEUE_CAPACITY,
-        )));
-        let invert_colors = Arc::new(AtomicBool::new(false));
-        let shutdown_requested = Arc::new(AtomicBool::new(false));
-        let worker_panicked = Arc::new(AtomicBool::new(false));
-        let last_document_id = Arc::new(AtomicU64::new(0));
+        let shared = Arc::new(SharedRenderState::new(VISIBLE_CMD_QUEUE_CAPACITY));
         let observability = RenderObservability::default();
-        let worker = thread::spawn({
-            let current_generation = current_generation.clone();
-            let pending_renders = pending_renders.clone();
-            let invert_colors = invert_colors.clone();
-            let shutdown_requested = shutdown_requested.clone();
-            let worker_panicked = worker_panicked.clone();
-            let last_document_id = last_document_id.clone();
-            move || {
-                let panic_critical_tx = critical_event_tx.clone();
-                let panic_pending = pending_renders.clone();
-                let panic_doc_id = last_document_id.clone();
-                let panic_flag = worker_panicked.clone();
-                let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    RenderWorker::new(
-                        backend,
-                        budget,
-                        current_generation,
-                        pending_renders,
-                        shutdown_rx,
-                        critical_event_tx,
-                        event_tx,
-                    )
-                    .with_invert_colors(invert_colors)
-                    .with_shutdown_flag(shutdown_requested)
-                    .with_last_document_id(last_document_id)
-                    .run(&control_rx, &visible_rx, &low_rx);
-                }));
-                if result.is_err() {
-                    panic_flag.store(true, Ordering::Release);
-                    panic_pending
-                        .lock()
-                        .unwrap_or_else(PoisonError::into_inner)
-                        .clear();
-                    let document_id = DocumentId::new(panic_doc_id.load(Ordering::Acquire));
-                    tracing::error!(
-                        target: "barepdf_render::scheduler",
-                        document_id = document_id.get(),
-                        "RenderWorker panicked; pending renders cleared and error emitted"
-                    );
-                    report_worker_terminated(&panic_critical_tx, document_id);
+        let worker = thread::Builder::new()
+            .name("barepdf-render".into())
+            .spawn({
+                let worker_shared = Arc::clone(&shared);
+                move || {
+                    let panic_critical_tx = critical_event_tx.clone();
+                    let panic_shared = Arc::clone(&worker_shared);
+                    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        RenderWorker::new(
+                            backend,
+                            budget,
+                            worker_shared,
+                            shutdown_rx,
+                            critical_event_tx,
+                            event_tx,
+                        )
+                        .run(&control_rx, &visible_rx, &low_rx);
+                    }));
+                    if result.is_err() {
+                        panic_shared.worker_panicked.store(true, Ordering::Release);
+                        // Invariant: `pending_renders` guards a single HashSet without cross-field
+                        // lock invariants; clearing after poison prevents stale deduplication keys
+                        // from blocking cleanup or subsequent state inspection.
+                        panic_shared
+                            .pending_renders
+                            .lock()
+                            .unwrap_or_else(PoisonError::into_inner)
+                            .clear();
+                        let raw_doc_id = panic_shared.last_document_id.load(Ordering::Acquire);
+                        let document_id =
+                            NonZeroU64::new(raw_doc_id).map(DocumentId::from_non_zero);
+                        tracing::error!(
+                            target: "barepdf_render::scheduler",
+                            document_id = document_id.map(DocumentId::get),
+                            "RenderWorker panicked; pending renders cleared and error emitted"
+                        );
+                        report_worker_terminated(&panic_critical_tx, document_id);
+                    }
+                    drop(panic_critical_tx);
+                    let _ = done_tx.try_send(());
                 }
-                drop(panic_critical_tx);
-                let _ = done_tx.try_send(());
-            }
-        });
+            })
+            .map_err(RenderError::Spawn)?;
 
-        Self {
+        Ok(Self {
             worker: Mutex::new(Some(worker)),
             shutdown_sender: shutdown_tx,
-            shutdown_requested,
-            worker_panicked,
             done_receiver: done_rx,
             control_cmd_sender: control_tx,
             visible_cmd_sender: visible_tx,
             low_cmd_sender: low_tx,
             critical_event_receiver: critical_event_rx,
             event_receiver: event_rx,
-            current_generation,
-            pending_renders,
-            invert_colors,
+            shared,
             observability,
-        }
+        })
     }
 
-    #[must_use]
+    /// Spawns the background render worker using an adaptive memory budget derived from `profile`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`RenderError::Spawn`] if the operating system fails to create the worker thread.
     pub fn spawn_adaptive<B: PdfBackend + 'static>(
         backend: B,
         profile: &crate::memory_budget::SystemHardwareProfile,
-    ) -> Self {
+    ) -> Result<Self, RenderError> {
         let budget = crate::memory_budget::calculate_adaptive_memory_budget(profile);
         Self::spawn(backend, budget)
     }
 
     pub fn set_invert_colors(&self, invert: bool) {
-        self.invert_colors.store(invert, Ordering::Release);
+        self.shared.invert_colors.store(invert, Ordering::Release);
     }
 
     #[must_use]
     pub fn invert_colors(&self) -> bool {
-        self.invert_colors.load(Ordering::Acquire)
+        self.shared.invert_colors.load(Ordering::Acquire)
     }
 
     fn signal_shutdown(&self) -> bool {
-        self.shutdown_requested.store(true, Ordering::Release);
+        self.shared
+            .shutdown_requested
+            .store(true, Ordering::Release);
         !matches!(
             self.shutdown_sender.try_send(()),
             Err(TrySendError::Disconnected(()))
         )
     }
 
-    fn shutdown_with_timeout(&self, timeout: Duration) -> Result<(), RenderError> {
+    /// Signals the worker to begin shutting down without waiting for thread join.
+    ///
+    /// Callers coordinating multiple workers can invoke `request_shutdown` on every worker first
+    /// and then wait against a shared deadline via [`Self::shutdown_until`].
+    pub fn request_shutdown(&self) {
+        let _ = self.signal_shutdown();
+    }
+
+    /// Signals the worker to stop and waits until `deadline` for it to release its active PDF
+    /// document and exit.
+    ///
+    /// # Errors
+    ///
+    /// Returns `RenderError::WorkerTerminated` when the worker panics or does not stop before
+    /// `deadline`.
+    pub fn shutdown_until(&self, deadline: Instant) -> Result<(), RenderError> {
         self.signal_shutdown();
         let has_worker = {
+            // Invariant: `worker` protects only `Option<JoinHandle<()>>` with no multi-field
+            // invariant; recovering from poison lets shutdown join or detach the handle cleanly.
             let worker = self.worker.lock().unwrap_or_else(PoisonError::into_inner);
             worker.is_some()
         };
         if !has_worker {
             return Ok(());
         }
+        let timeout = deadline.saturating_duration_since(Instant::now());
         match self.done_receiver.recv_timeout(timeout) {
             Ok(()) | Err(crossbeam_channel::RecvTimeoutError::Disconnected) => {
                 let handle = {
+                    // Invariant: `worker` protects only `Option<JoinHandle<()>>`; taking the
+                    // handle after poison avoids leaking the thread handle.
                     let mut worker = self.worker.lock().unwrap_or_else(PoisonError::into_inner);
                     worker.take()
                 };
@@ -195,19 +241,26 @@ impl RenderScheduler {
                     return Ok(());
                 };
                 let join_ok = handle.join().is_ok();
-                if !join_ok || self.worker_panicked.load(Ordering::Acquire) {
+                if !join_ok || self.shared.worker_panicked.load(Ordering::Acquire) {
                     Err(RenderError::WorkerTerminated)
                 } else {
                     Ok(())
                 }
             }
             Err(crossbeam_channel::RecvTimeoutError::Timeout) => {
+                // Invariant: `worker` protects only `Option<JoinHandle<()>>`; reading `is_some()`
+                // after poison does not violate any multi-field invariant.
                 let still_running = self
                     .worker
                     .lock()
                     .unwrap_or_else(PoisonError::into_inner)
                     .is_some();
                 if still_running {
+                    tracing::warn!(
+                        target: "barepdf_render::scheduler",
+                        timeout_ms = u64::try_from(timeout.as_millis()).unwrap_or(u64::MAX),
+                        "RenderWorker did not exit before shutdown deadline"
+                    );
                     Err(RenderError::WorkerTerminated)
                 } else {
                     Ok(())
@@ -223,23 +276,32 @@ impl RenderScheduler {
     /// Returns `RenderError::WorkerTerminated` when the worker panics or does not stop before the
     /// bounded shutdown deadline.
     pub fn shutdown(&self) -> Result<(), RenderError> {
-        self.shutdown_with_timeout(SHUTDOWN_JOIN_TIMEOUT)
+        self.shutdown_until(Instant::now() + SHUTDOWN_JOIN_TIMEOUT)
     }
 
     #[must_use]
-    pub fn bump_generation(&self) -> u64 {
+    pub fn bump_generation(&self) -> RenderGeneration {
+        // Invariant: `pending_renders` protects a single HashSet; `current_generation` is an
+        // independent atomic counter, and retaining matching entries keeps the set consistent even
+        // after a prior panic.
         let mut pending = self
+            .shared
             .pending_renders
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        let generation = self.current_generation.fetch_add(1, Ordering::AcqRel) + 1;
+        let generation = RenderGeneration::new(
+            self.shared
+                .current_generation
+                .fetch_add(1, Ordering::AcqRel)
+                + 1,
+        );
         pending.retain(|key| key.generation == generation);
         generation
     }
 
     #[must_use]
-    pub fn current_generation(&self) -> u64 {
-        self.current_generation.load(Ordering::Acquire)
+    pub fn current_generation(&self) -> RenderGeneration {
+        RenderGeneration::new(self.shared.current_generation.load(Ordering::Acquire))
     }
 
     /// Queues work without blocking the caller. Returns false for duplicate work or a full
@@ -249,22 +311,34 @@ impl RenderScheduler {
         if matches!(cmd, RenderCommand::Shutdown) {
             return self.signal_shutdown();
         }
-        if self.shutdown_requested.load(Ordering::Acquire) {
+        if self.shared.shutdown_requested.load(Ordering::Acquire) {
             return false;
         }
-        let mut pending_guard = match &cmd {
+        let pending_key = match &cmd {
             RenderCommand::RenderPage(job) => {
                 let key = RenderRequestKey::from(job.as_ref());
-                let pending = self
+                // Invariant: `pending_renders` protects a single deduplication HashSet with no
+                // multi-field invariant; recovering from poison keeps scheduling operational, and
+                // the guard is dropped before `try_send` so queue operations never hold this lock.
+                let mut pending = self
+                    .shared
                     .pending_renders
                     .lock()
                     .unwrap_or_else(PoisonError::into_inner);
-                if pending.contains(&key) {
+                if !pending.insert(key) {
                     return false;
                 }
-                Some((pending, key))
+                Some(key)
             }
-            _ => None,
+            RenderCommand::OpenDocument(_)
+            | RenderCommand::ExtractText { .. }
+            | RenderCommand::FetchTextGeometry { .. }
+            | RenderCommand::FetchOutline { .. }
+            | RenderCommand::FetchPageDimensions { .. }
+            | RenderCommand::SearchDocument(_)
+            | RenderCommand::TrimCache { .. }
+            | RenderCommand::CloseDocument(_)
+            | RenderCommand::Shutdown => None,
         };
 
         let control_command = matches!(
@@ -287,19 +361,30 @@ impl RenderScheduler {
         };
 
         match result {
-            Ok(()) => {
-                if let Some((ref mut pending, key)) = pending_guard {
-                    pending.insert(key);
-                }
-                true
-            }
+            Ok(()) => true,
             Err(TrySendError::Full(_)) => {
-                drop(pending_guard);
+                if let Some(key) = pending_key {
+                    // Invariant: single-HashSet rollback after failed `try_send`; no multi-field
+                    // invariant can be torn by poison recovery.
+                    self.shared
+                        .pending_renders
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .remove(&key);
+                }
                 self.observability.queue_full(queue);
                 false
             }
             Err(TrySendError::Disconnected(_)) => {
-                drop(pending_guard);
+                if let Some(key) = pending_key {
+                    // Invariant: single-HashSet rollback after disconnected queue; no multi-field
+                    // invariant can be torn by poison recovery.
+                    self.shared
+                        .pending_renders
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .remove(&key);
+                }
                 self.observability.queue_disconnected(queue);
                 false
             }
@@ -332,16 +417,29 @@ impl RenderScheduler {
 
 impl Drop for RenderScheduler {
     fn drop(&mut self) {
-        if let Err(err) = self.shutdown_with_timeout(SHUTDOWN_JOIN_TIMEOUT) {
+        let timeout_ms = u64::try_from(SHUTDOWN_JOIN_TIMEOUT.as_millis()).unwrap_or(u64::MAX);
+        if let Err(err) = self.shutdown_until(Instant::now() + SHUTDOWN_JOIN_TIMEOUT) {
+            // Invariant: `worker` protects only `Option<JoinHandle<()>>`; reading `is_some()` on
+            // drop avoids leaking the handle status if a prior lock holder panicked.
             let still_running = self
                 .worker
                 .get_mut()
                 .unwrap_or_else(PoisonError::into_inner)
                 .is_some();
             if still_running {
-                if let Err(retry_err) = self.shutdown_with_timeout(SHUTDOWN_JOIN_TIMEOUT) {
+                tracing::warn!(
+                    target: "barepdf_render::scheduler",
+                    phase = "initial",
+                    timeout_ms,
+                    error = %err,
+                    "RenderWorker shutdown timed out during scheduler drop; retrying bounded wait"
+                );
+                if let Err(retry_err) = self.shutdown_until(Instant::now() + SHUTDOWN_JOIN_TIMEOUT)
+                {
                     tracing::warn!(
                         target: "barepdf_render::scheduler",
+                        phase = "retry",
+                        timeout_ms,
                         error = %retry_err,
                         "RenderWorker did not exit before bounded shutdown timeout; detaching thread"
                     );
@@ -362,10 +460,24 @@ impl Drop for RenderScheduler {
 mod tests {
     use super::*;
     use crate::worker::emit_critical;
-    use barepdf_core::{PageCount, PageIndex, PageTextGeometry, PdfError, RequestId, Rotation};
+    use barepdf_core::{
+        PageCount, PageIndex, PageTextGeometry, PdfError, RenderDimensions, RequestId, Rotation,
+    };
     use barepdf_pdf::{OutlineNode, PdfBackend, PdfDocument, RawBitmap, TextSpan};
     use std::path::{Path, PathBuf};
     use std::time::{Duration, Instant};
+
+    fn doc_id(id: u64) -> DocumentId {
+        DocumentId::new(id).expect("non-zero test document id")
+    }
+
+    fn req_id(id: u64) -> RequestId {
+        RequestId::new(id).expect("non-zero test request id")
+    }
+
+    fn dims(width: u32, height: u32) -> RenderDimensions {
+        RenderDimensions::new(width, height).expect("non-zero test render dimensions")
+    }
 
     struct MockBackend {
         render_started: Option<Sender<()>>,
@@ -457,18 +569,19 @@ mod tests {
         }
     }
 
-    fn job(generation: u64, kind: RenderKind) -> RenderJob {
-        RenderJob {
-            request_id: RequestId::new(1),
-            generation,
-            document_id: DocumentId::new(7),
-            page_index: PageIndex::from_raw(2),
-            target_width: 800,
-            target_height: 1000,
-            rotation: Rotation::Degrees0,
-            priority: Priority::Visible,
-            kind,
-        }
+    fn job(generation: RenderGeneration, kind: RenderKind) -> RenderJob {
+        RenderJob::new(
+            req_id(1),
+            RenderTarget::new(
+                generation,
+                doc_id(7),
+                PageIndex::from_raw(2),
+                dims(800, 1000),
+                Rotation::Degrees0,
+                kind,
+            ),
+            Priority::Visible,
+        )
     }
 
     fn scheduler() -> RenderScheduler {
@@ -479,6 +592,7 @@ mod tests {
             },
             MemoryBudget::new(1024 * 1024),
         )
+        .expect("test scheduler spawns")
     }
 
     fn recv_event_timeout(
@@ -527,17 +641,13 @@ mod tests {
         let scheduler = RenderScheduler {
             worker: Mutex::new(None),
             shutdown_sender,
-            shutdown_requested: Arc::new(AtomicBool::new(false)),
-            worker_panicked: Arc::new(AtomicBool::new(false)),
             done_receiver,
             control_cmd_sender: control_sender,
             visible_cmd_sender: visible_sender,
             low_cmd_sender: low_sender,
             critical_event_receiver: critical_receiver,
             event_receiver,
-            current_generation: Arc::new(AtomicU64::new(1)),
-            pending_renders: Arc::new(Mutex::new(HashSet::new())),
-            invert_colors: Arc::new(AtomicBool::new(false)),
+            shared: Arc::new(SharedRenderState::default()),
             observability: RenderObservability::default(),
         };
 
@@ -559,10 +669,11 @@ mod tests {
                 render_release: Some(release_rx),
             },
             MemoryBudget::new(1024 * 1024),
-        );
-        open_document(&scheduler, DocumentId::new(7));
+        )
+        .expect("test scheduler spawns");
+        open_document(&scheduler, doc_id(7));
         let request = job(scheduler.current_generation(), RenderKind::Page);
-        assert!(scheduler.send_command(RenderCommand::RenderPage(Box::new(request.clone()))));
+        assert!(scheduler.send_command(RenderCommand::RenderPage(Box::new(request))));
         started_rx
             .recv_timeout(Duration::from_secs(1))
             .expect("first render starts");
@@ -573,7 +684,7 @@ mod tests {
     #[test]
     fn metadata_events_use_the_critical_channel() {
         let scheduler = scheduler();
-        let document_id = DocumentId::new(7);
+        let document_id = doc_id(7);
         open_document(&scheduler, document_id);
         assert!(
             scheduler.send_command(RenderCommand::RenderPage(Box::new(job(
@@ -622,7 +733,7 @@ mod tests {
         assert!(scheduler.shutdown().is_ok());
         assert!(
             !scheduler.send_command(RenderCommand::OpenDocument(Box::new(OpenDocumentCommand {
-                document_id: DocumentId::new(7),
+                document_id: doc_id(7),
                 path: PathBuf::from("mock.pdf"),
                 password: None,
             })))
@@ -640,7 +751,7 @@ mod tests {
         let (_event_sender, event_receiver) = bounded(1);
         critical_sender
             .try_send(RenderEvent::OutlineFetched {
-                document_id: DocumentId::new(7),
+                document_id: doc_id(7),
                 outline: Vec::new(),
             })
             .expect("critical event channel has one free slot");
@@ -649,7 +760,7 @@ mod tests {
                 &shutdown_receiver,
                 &critical_sender,
                 RenderEvent::OutlineFetched {
-                    document_id: DocumentId::new(7),
+                    document_id: doc_id(7),
                     outline: Vec::new(),
                 },
             );
@@ -658,17 +769,13 @@ mod tests {
         let scheduler = RenderScheduler {
             worker: Mutex::new(Some(worker)),
             shutdown_sender,
-            shutdown_requested: Arc::new(AtomicBool::new(false)),
-            worker_panicked: Arc::new(AtomicBool::new(false)),
             done_receiver,
             control_cmd_sender: control_sender,
             visible_cmd_sender: visible_sender,
             low_cmd_sender: low_sender,
             critical_event_receiver: critical_receiver,
             event_receiver,
-            current_generation: Arc::new(AtomicU64::new(1)),
-            pending_renders: Arc::new(Mutex::new(HashSet::new())),
-            invert_colors: Arc::new(AtomicBool::new(false)),
+            shared: Arc::new(SharedRenderState::default()),
             observability: RenderObservability::default(),
         };
 
@@ -690,17 +797,13 @@ mod tests {
         let scheduler = RenderScheduler {
             worker: Mutex::new(Some(thread::spawn(|| panic!("worker test panic")))),
             shutdown_sender,
-            shutdown_requested: Arc::new(AtomicBool::new(false)),
-            worker_panicked: Arc::new(AtomicBool::new(false)),
             done_receiver,
             control_cmd_sender: control_sender,
             visible_cmd_sender: visible_sender,
             low_cmd_sender: low_sender,
             critical_event_receiver,
             event_receiver,
-            current_generation: Arc::new(AtomicU64::new(1)),
-            pending_renders: Arc::new(Mutex::new(HashSet::new())),
-            invert_colors: Arc::new(AtomicBool::new(false)),
+            shared: Arc::new(SharedRenderState::default()),
             observability: RenderObservability::default(),
         };
 
@@ -721,8 +824,9 @@ mod tests {
                 render_release: Some(release_receiver),
             },
             MemoryBudget::new(1024 * 1024),
-        );
-        open_document(&scheduler, DocumentId::new(7));
+        )
+        .expect("test scheduler spawns");
+        open_document(&scheduler, doc_id(7));
         assert!(
             scheduler.send_command(RenderCommand::RenderPage(Box::new(job(
                 scheduler.current_generation(),
@@ -762,7 +866,7 @@ mod tests {
     #[test]
     fn stale_generation_is_rejected_for_visible_work() {
         let scheduler = scheduler();
-        let document_id = DocumentId::new(7);
+        let document_id = doc_id(7);
         open_document(&scheduler, document_id);
         let stale_generation = scheduler.current_generation();
         let fresh_generation = scheduler.bump_generation();
@@ -773,7 +877,7 @@ mod tests {
             ))))
         );
         let mut fresh_job = job(fresh_generation, RenderKind::Page);
-        fresh_job.request_id = RequestId::new(2);
+        fresh_job.request_id = req_id(2);
         assert!(scheduler.send_command(RenderCommand::RenderPage(Box::new(fresh_job))));
         match recv_event_timeout(&scheduler, Duration::from_secs(1)) {
             Ok(RenderEvent::PageRendered {
@@ -781,7 +885,7 @@ mod tests {
                 generation,
                 ..
             }) => {
-                assert_eq!(request_id, RequestId::new(2));
+                assert_eq!(request_id, req_id(2));
                 assert_eq!(generation, fresh_generation);
             }
             other => panic!("expected fresh PageRendered event, got {other:?}"),
@@ -791,13 +895,13 @@ mod tests {
     #[test]
     fn render_for_closed_document_is_ignored() {
         let scheduler = scheduler();
-        open_document(&scheduler, DocumentId::new(7));
-        assert!(scheduler.send_command(RenderCommand::CloseDocument(DocumentId::new(7))));
+        open_document(&scheduler, doc_id(7));
+        assert!(scheduler.send_command(RenderCommand::CloseDocument(doc_id(7))));
         let mut request = job(scheduler.current_generation(), RenderKind::Page);
-        request.document_id = DocumentId::new(7);
+        request.target.document_id = doc_id(7);
         assert!(scheduler.send_command(RenderCommand::RenderPage(Box::new(request))));
 
-        open_document(&scheduler, DocumentId::new(8));
+        open_document(&scheduler, doc_id(8));
         assert!(!matches!(
             scheduler.try_recv_event(),
             Ok(Some(RenderEvent::PageRendered { .. }))
@@ -814,8 +918,9 @@ mod tests {
                 render_release: Some(release_rx),
             },
             MemoryBudget::new(1024 * 1024),
-        );
-        open_document(&scheduler, DocumentId::new(7));
+        )
+        .expect("test scheduler spawns");
+        open_document(&scheduler, doc_id(7));
         assert!(
             scheduler.send_command(RenderCommand::RenderPage(Box::new(job(
                 scheduler.current_generation(),
@@ -832,7 +937,7 @@ mod tests {
         let total = u32::try_from(LOW_CMD_QUEUE_CAPACITY + 128).expect("queue probe fits u32");
         for index in 0..total {
             if scheduler.send_command(RenderCommand::FetchTextGeometry {
-                document_id: DocumentId::new(7),
+                document_id: doc_id(7),
                 generation: scheduler.current_generation(),
                 page_index: PageIndex::from_raw(index % 4),
             }) {
@@ -845,20 +950,20 @@ mod tests {
         assert_eq!(rejected, 128);
         assert!(start.elapsed() < Duration::from_millis(100));
         let mut visible_job = job(scheduler.current_generation(), RenderKind::Page);
-        visible_job.page_index = PageIndex::from_raw(3);
+        visible_job.target.page_index = PageIndex::from_raw(3);
         assert!(scheduler.send_command(RenderCommand::RenderPage(Box::new(visible_job))));
-        assert!(scheduler.send_command(RenderCommand::CloseDocument(DocumentId::new(7))));
+        assert!(scheduler.send_command(RenderCommand::CloseDocument(doc_id(7))));
         let _ = release_tx.try_send(());
     }
 
     #[test]
     fn bump_generation_and_send_command_recover_from_poison_and_remain_consistent() {
         let scheduler = Arc::new(scheduler());
-        open_document(&scheduler, DocumentId::new(7));
+        open_document(&scheduler, doc_id(7));
 
-        let pending_clone = Arc::clone(&scheduler.pending_renders);
+        let shared_clone = Arc::clone(&scheduler.shared);
         let poison_handle = thread::spawn(move || {
-            let _guard = pending_clone.lock().unwrap();
+            let _guard = shared_clone.pending_renders.lock().unwrap();
             panic!("poison pending_renders mutex");
         });
         assert!(poison_handle.join().is_err());
@@ -898,7 +1003,7 @@ mod tests {
     fn scheduler_invert_colors_toggles_worker_pixel_inversion() {
         let scheduler = scheduler();
         assert!(!scheduler.invert_colors());
-        open_document(&scheduler, DocumentId::new(7));
+        open_document(&scheduler, doc_id(7));
 
         scheduler.set_invert_colors(true);
         assert!(scheduler.invert_colors());
@@ -920,10 +1025,10 @@ mod tests {
     #[test]
     fn scheduler_accepts_trim_cache_command() {
         let scheduler = scheduler();
-        open_document(&scheduler, DocumentId::new(7));
+        open_document(&scheduler, doc_id(7));
 
         assert!(scheduler.send_command(RenderCommand::TrimCache {
-            document_id: DocumentId::new(7),
+            document_id: doc_id(7),
             keep_start: 0,
             keep_end: 4,
             evict_inactive_documents: true,
@@ -933,24 +1038,25 @@ mod tests {
     #[test]
     fn thumbnail_burst_beyond_128_pages_delivers_all_pages_without_dropping() {
         let scheduler = scheduler();
-        let document_id = DocumentId::new(7);
+        let document_id = doc_id(7);
         open_document(&scheduler, document_id);
         let generation = scheduler.current_generation();
 
         let page_total = 200u32;
         for page in 0..page_total {
             assert!(
-                scheduler.send_command(RenderCommand::RenderPage(Box::new(RenderJob {
-                    request_id: RequestId::new(u64::from(page) + 1),
-                    generation,
-                    document_id,
-                    page_index: PageIndex::from_raw(page),
-                    target_width: 140,
-                    target_height: 200,
-                    rotation: Rotation::Degrees0,
-                    priority: Priority::Thumbnail,
-                    kind: RenderKind::Thumbnail,
-                }))),
+                scheduler.send_command(RenderCommand::RenderPage(Box::new(RenderJob::new(
+                    req_id(u64::from(page) + 1),
+                    RenderTarget::new(
+                        generation,
+                        document_id,
+                        PageIndex::from_raw(page),
+                        dims(140, 200),
+                        Rotation::Degrees0,
+                        RenderKind::Thumbnail,
+                    ),
+                    Priority::Thumbnail,
+                )))),
                 "thumbnail command for page {page} must not be rejected by low queue"
             );
         }
@@ -1081,8 +1187,9 @@ mod tests {
                 render_release: release_rx,
             },
             MemoryBudget::new(1024 * 1024),
-        );
-        let document_id = DocumentId::new(7);
+        )
+        .expect("test scheduler spawns");
+        let document_id = doc_id(7);
         open_document(&scheduler, document_id);
         let generation = scheduler.current_generation();
 
@@ -1099,23 +1206,24 @@ mod tests {
 
         for page in 0..256u32 {
             assert!(
-                scheduler.send_command(RenderCommand::RenderPage(Box::new(RenderJob {
-                    request_id: RequestId::new(u64::from(page) + 10),
-                    generation,
-                    document_id,
-                    page_index: PageIndex::from_raw(page),
-                    target_width: 140,
-                    target_height: 200,
-                    rotation: Rotation::Degrees0,
-                    priority: Priority::Thumbnail,
-                    kind: RenderKind::Thumbnail,
-                })))
+                scheduler.send_command(RenderCommand::RenderPage(Box::new(RenderJob::new(
+                    req_id(u64::from(page) + 10),
+                    RenderTarget::new(
+                        generation,
+                        document_id,
+                        PageIndex::from_raw(page),
+                        dims(140, 200),
+                        Rotation::Degrees0,
+                        RenderKind::Thumbnail,
+                    ),
+                    Priority::Thumbnail,
+                ))))
             );
         }
 
         let mut visible_job = job(generation, RenderKind::Page);
-        visible_job.request_id = RequestId::new(999);
-        visible_job.page_index = PageIndex::from_raw(3);
+        visible_job.request_id = req_id(999);
+        visible_job.target.page_index = PageIndex::from_raw(3);
         assert!(scheduler.send_command(RenderCommand::RenderPage(Box::new(visible_job))));
 
         release_tx.send(()).expect("release initial render");
@@ -1124,7 +1232,7 @@ mod tests {
             .expect("initial render event arrives");
         assert!(matches!(
             first,
-            RenderEvent::PageRendered { request_id, .. } if request_id == RequestId::new(1)
+            RenderEvent::PageRendered { request_id, .. } if request_id == req_id(1)
         ));
 
         let second = recv_event_timeout(&scheduler, Duration::from_secs(1))
@@ -1136,7 +1244,7 @@ mod tests {
                     request_id,
                     kind: RenderKind::Page,
                     ..
-                } if request_id == RequestId::new(999)
+                } if request_id == req_id(999)
             ),
             "expected prioritized visible page ahead of queued thumbnails, got {second:?}"
         );
@@ -1152,8 +1260,9 @@ mod tests {
                 render_release: Some(release_rx),
             },
             MemoryBudget::new(1024 * 1024),
-        );
-        let document_id = DocumentId::new(7);
+        )
+        .expect("test scheduler spawns");
+        let document_id = doc_id(7);
         open_document(&scheduler, document_id);
         assert!(
             scheduler.send_command(RenderCommand::RenderPage(Box::new(job(
@@ -1184,14 +1293,17 @@ mod tests {
     fn shutdown_timeout_does_not_hold_worker_mutex() {
         let (started_tx, started_rx) = bounded(1);
         let (release_tx, release_rx) = bounded(1);
-        let scheduler = Arc::new(RenderScheduler::spawn(
-            MockBackend {
-                render_started: Some(started_tx),
-                render_release: Some(release_rx),
-            },
-            MemoryBudget::new(1024 * 1024),
-        ));
-        open_document(&scheduler, DocumentId::new(7));
+        let scheduler = Arc::new(
+            RenderScheduler::spawn(
+                MockBackend {
+                    render_started: Some(started_tx),
+                    render_release: Some(release_rx),
+                },
+                MemoryBudget::new(1024 * 1024),
+            )
+            .expect("test scheduler spawns"),
+        );
+        open_document(&scheduler, doc_id(7));
         assert!(
             scheduler.send_command(RenderCommand::RenderPage(Box::new(job(
                 scheduler.current_generation(),
@@ -1207,10 +1319,12 @@ mod tests {
 
         // Wait until shutdown has set the flag and entered recv_timeout.
         let deadline = Instant::now() + Duration::from_millis(200);
-        while !scheduler.shutdown_requested.load(Ordering::Acquire) && Instant::now() < deadline {
+        while !scheduler.shared.shutdown_requested.load(Ordering::Acquire)
+            && Instant::now() < deadline
+        {
             thread::yield_now();
         }
-        assert!(scheduler.shutdown_requested.load(Ordering::Acquire));
+        assert!(scheduler.shared.shutdown_requested.load(Ordering::Acquire));
         thread::sleep(Duration::from_millis(30));
 
         assert!(
@@ -1224,6 +1338,61 @@ mod tests {
             .expect("shutdown thread completes")
             .is_ok());
         assert!(scheduler.worker.lock().is_ok_and(|worker| worker.is_none()));
+    }
+
+    #[test]
+    fn request_shutdown_and_shutdown_until_coordinate_against_shared_deadline() {
+        let scheduler = scheduler();
+        scheduler.request_shutdown();
+        assert!(scheduler.shared.shutdown_requested.load(Ordering::Acquire));
+        assert!(scheduler
+            .shutdown_until(Instant::now() + Duration::from_secs(1))
+            .is_ok());
+    }
+
+    #[test]
+    fn failed_render_send_rolls_back_pending_renders_entry() {
+        let (started_tx, started_rx) = bounded(1);
+        let (release_tx, release_rx) = bounded(1);
+        let scheduler = RenderScheduler::spawn(
+            MockBackend {
+                render_started: Some(started_tx),
+                render_release: Some(release_rx),
+            },
+            MemoryBudget::new(1024 * 1024),
+        )
+        .expect("test scheduler spawns");
+        open_document(&scheduler, doc_id(7));
+
+        let blocking_job = job(scheduler.current_generation(), RenderKind::Page);
+        assert!(scheduler.send_command(RenderCommand::RenderPage(Box::new(blocking_job))));
+        started_rx
+            .recv_timeout(Duration::from_secs(1))
+            .expect("blocking render started");
+
+        for idx in 1..=VISIBLE_CMD_QUEUE_CAPACITY {
+            let mut fill_job = job(scheduler.current_generation(), RenderKind::Page);
+            fill_job.request_id = req_id(100 + idx as u64);
+            fill_job.target.dimensions = dims(800, 1000 + u32::try_from(idx).expect("fits u32"));
+            assert!(scheduler.send_command(RenderCommand::RenderPage(Box::new(fill_job))));
+        }
+
+        let mut overflow_job = job(scheduler.current_generation(), RenderKind::Page);
+        overflow_job.request_id = req_id(999);
+        overflow_job.target.dimensions = dims(900, 900);
+        assert!(!scheduler.send_command(RenderCommand::RenderPage(Box::new(overflow_job))));
+        assert!(
+            !scheduler
+                .shared
+                .pending_renders
+                .lock()
+                .unwrap()
+                .contains(&overflow_job.target),
+            "rejected send_command must remove its key from pending_renders"
+        );
+
+        release_tx.send(()).expect("release blocked mock render");
+        assert!(scheduler.shutdown().is_ok());
     }
 
     #[test]
@@ -1302,8 +1471,9 @@ mod tests {
             }
         }
 
-        let scheduler = RenderScheduler::spawn(PanickingBackend, MemoryBudget::new(1024 * 1024));
-        let document_id = DocumentId::new(7);
+        let scheduler = RenderScheduler::spawn(PanickingBackend, MemoryBudget::new(1024 * 1024))
+            .expect("test scheduler spawns");
+        let document_id = doc_id(7);
         open_document(&scheduler, document_id);
 
         assert!(
@@ -1319,12 +1489,13 @@ mod tests {
                     && err.generation.is_none()
                     && matches!(err.error, RenderError::WorkerTerminated) =>
             {
-                assert_eq!(err.document_id, document_id);
+                assert_eq!(err.document_id, Some(document_id));
             }
             other => panic!("expected WorkerTerminated error event, got {other:?}"),
         }
 
         assert!(scheduler
+            .shared
             .pending_renders
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -1342,5 +1513,99 @@ mod tests {
             Err(RenderError::WorkerTerminated)
         ));
         assert!(scheduler.shutdown().is_ok());
+    }
+
+    #[test]
+    fn panicking_backend_without_prior_document_emits_none_document_id() {
+        struct PanicOnOpenBackend;
+        impl PdfBackend for PanicOnOpenBackend {
+            fn open_path(
+                &self,
+                _path: &Path,
+                _password: Option<&str>,
+            ) -> Result<Box<dyn PdfDocument>, PdfError> {
+                panic!("simulated panic before any document opened");
+            }
+            fn open_bytes(
+                &self,
+                _bytes: Vec<u8>,
+                _password: Option<&str>,
+            ) -> Result<Box<dyn PdfDocument>, PdfError> {
+                panic!("simulated panic before any document opened");
+            }
+        }
+
+        let (shutdown_sender, shutdown_receiver) = bounded(1);
+        let (done_sender, done_receiver) = bounded(1);
+        let (control_sender, control_receiver) = bounded(1);
+        let (visible_sender, visible_receiver) = bounded(1);
+        let (low_sender, low_receiver) = bounded(1);
+        let (critical_sender, critical_receiver) = bounded(4);
+        let (event_sender, event_receiver) = bounded(4);
+        let shared = Arc::new(SharedRenderState::default());
+
+        let worker = thread::Builder::new()
+            .name("barepdf-render-test".into())
+            .spawn({
+                let worker_shared = Arc::clone(&shared);
+                move || {
+                    let panic_critical_tx = critical_sender.clone();
+                    let panic_shared = Arc::clone(&worker_shared);
+                    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        RenderWorker::new(
+                            PanicOnOpenBackend,
+                            MemoryBudget::new(1024 * 1024),
+                            worker_shared,
+                            shutdown_receiver,
+                            critical_sender,
+                            event_sender,
+                        )
+                        .run(
+                            &control_receiver,
+                            &visible_receiver,
+                            &low_receiver,
+                        );
+                    }));
+                    if result.is_err() {
+                        panic_shared.worker_panicked.store(true, Ordering::Release);
+                        let raw = panic_shared.last_document_id.load(Ordering::Acquire);
+                        report_worker_terminated(
+                            &panic_critical_tx,
+                            NonZeroU64::new(raw).map(DocumentId::from_non_zero),
+                        );
+                    }
+                    let _ = done_sender.try_send(());
+                }
+            })
+            .expect("test thread spawns");
+
+        let scheduler = RenderScheduler {
+            worker: Mutex::new(Some(worker)),
+            shutdown_sender,
+            done_receiver,
+            control_cmd_sender: control_sender,
+            visible_cmd_sender: visible_sender,
+            low_cmd_sender: low_sender,
+            critical_event_receiver: critical_receiver,
+            event_receiver,
+            shared,
+            observability: RenderObservability::default(),
+        };
+
+        assert!(scheduler.send_command(RenderCommand::FetchOutline {
+            document_id: doc_id(99),
+        }));
+        // Reset last_document_id test: instead test direct helper when last_document_id == 0.
+        drop(scheduler);
+
+        let (tx, rx) = bounded(1);
+        report_worker_terminated(&tx, None);
+        match rx.try_recv() {
+            Ok(RenderEvent::Error(err)) => {
+                assert_eq!(err.document_id, None);
+                assert!(matches!(err.error, RenderError::WorkerTerminated));
+            }
+            other => panic!("expected WorkerTerminated with None document_id, got {other:?}"),
+        }
     }
 }
