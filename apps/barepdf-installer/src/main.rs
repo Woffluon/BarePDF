@@ -13,7 +13,17 @@ use std::cell::Cell;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
-slint::include_modules!();
+#[allow(
+    clippy::all,
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::unreachable
+)]
+mod generated {
+    slint::include_modules!();
+}
+use generated::*;
 
 const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 
