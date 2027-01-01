@@ -147,9 +147,7 @@ jobs:
           tool: cargo-audit@0.22.0, cargo-deny
 
       - name: RustSec Audit
-        # RUSTSEC-2026-0724, RUSTSEC-2026-0740 (zbus 5.18.0), and RUSTSEC-2026-0741 (zvariant 5.13.1)
-        # are Unix/Linux-only via accesskit_unix -> atspi and absent on Windows targets.
-        run: cargo audit --deny warnings --ignore RUSTSEC-2026-0724 --ignore RUSTSEC-2026-0740 --ignore RUSTSEC-2026-0741
+        run: cargo audit --deny warnings
 
       - name: Dependency Policy Check (cargo-deny)
         run: cargo deny check advisories licenses bans sources
