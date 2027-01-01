@@ -23,31 +23,31 @@ const localizedDescription = {
 }[description] ?? description;
 ---
 
-<div class="download-card">
+<article class="download-card" data-reveal>
   <div class="card-header">
-    <div class="card-icon">
+    <div class="card-icon" aria-hidden="true">
       {iconType === 'installer' && (
-        <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
           <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
           <polyline points="7 10 12 15 17 10"></polyline>
           <line x1="12" y1="15" x2="12" y2="3"></line>
         </svg>
       )}
       {iconType === 'portable' && (
-        <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
           <polyline points="21 8 21 21 3 21 3 8"></polyline>
           <rect x="1" y="3" width="22" height="5"></rect>
           <line x1="10" y1="12" x2="14" y2="12"></line>
         </svg>
       )}
       {iconType === 'checksum' && (
-        <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
           <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"></path>
         </svg>
       )}
     </div>
-    
-    <div>
+
+    <div class="card-copy">
       <div class="title-row">
         <h3 class="card-title" data-i18n data-en={title} data-tr={localizedTitle}>{title}</h3>
         {badge && <span class="badge" data-i18n data-en={badge} data-tr={badge === 'Recommended' ? 'Önerilen' : badge === 'Portable' ? 'Taşınabilir' : 'Doğrulama'}>{badge}</span>}
@@ -58,41 +58,45 @@ const localizedDescription = {
 
   <div class="card-footer">
     <div class="asset-meta">
-      <span class="filename">{asset.name}</span>
-      <span class="filesize">{formatBytes(asset.size)}</span>
+      <span class="filename tabular">{asset.name}</span>
+      <span class="filesize tabular">{formatBytes(asset.size)}</span>
     </div>
 
-    <a href={asset.downloadUrl} rel="noopener noreferrer" class="btn btn-primary btn-download">
+    <a
+      href={asset.downloadUrl}
+      rel="noopener noreferrer"
+      class:list={['btn', iconType === 'installer' ? 'btn-primary' : 'btn-secondary', 'btn-download']}
+    >
       <span data-i18n data-en="Download" data-tr="İndir">Download</span>
-      <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+      <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
         <line x1="12" y1="5" x2="12" y2="19"></line>
         <polyline points="19 12 12 19 5 12"></polyline>
       </svg>
     </a>
   </div>
-</div>
+</article>
 
 <style>
   .download-card {
     background-color: var(--color-surface);
-    border: 1px solid var(--color-border);
-    border-radius: var(--radius-lg);
+    border: 1px solid var(--color-rule);
+    border-radius: var(--radius-sm);
     padding: 1.5rem;
     display: flex;
     flex-direction: column;
     justify-content: space-between;
     gap: 1.5rem;
-    transition: border-color var(--transition-fast), transform var(--transition-fast);
+    transition: border-color var(--transition-fast);
   }
 
   .download-card:hover {
-    border-color: var(--color-accent-border);
-    transform: translateY(-2px);
+    border-color: var(--color-rule-strong);
   }
 
   .card-header {
     display: flex;
-    gap: 1rem;
+    gap: 0.9rem;
+    align-items: flex-start;
   }
 
   .card-icon {
@@ -100,23 +104,29 @@ const localizedDescription = {
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    width: 44px;
-    height: 44px;
-    border-radius: var(--radius-md);
-    background-color: var(--color-accent-subtle);
-    color: var(--color-accent);
+    width: 36px;
+    height: 36px;
+    border-radius: var(--radius-sm);
+    background-color: var(--color-surface-subtle);
+    border: 1px solid var(--color-rule);
+    color: var(--color-accent-mark);
+  }
+
+  .card-copy {
+    min-width: 0;
   }
 
   .title-row {
     display: flex;
     align-items: center;
+    flex-wrap: wrap;
     gap: 0.5rem;
-    margin-bottom: 0.25rem;
+    margin-bottom: 0.35rem;
   }
 
   .card-title {
-    font-size: 1.15rem;
-    font-weight: 700;
+    font-size: 1.075rem;
+    font-weight: 600;
     color: var(--color-text);
     margin: 0;
   }
@@ -125,7 +135,7 @@ const localizedDescription = {
     font-size: 0.875rem;
     color: var(--color-text-muted);
     margin: 0;
-    line-height: 1.4;
+    line-height: 1.5;
   }
 
   .card-footer {
@@ -133,19 +143,19 @@ const localizedDescription = {
     align-items: center;
     justify-content: space-between;
     padding-top: 1rem;
-    border-top: 1px solid var(--color-border);
+    border-top: 1px solid var(--color-rule);
     gap: 1rem;
   }
 
   .asset-meta {
     display: flex;
     flex-direction: column;
+    gap: 0.15rem;
     overflow: hidden;
   }
 
   .filename {
-    font-family: var(--font-mono);
-    font-size: 0.8125rem;
+    font-size: 0.78rem;
     color: var(--color-text-dim);
     white-space: nowrap;
     overflow: hidden;
@@ -155,12 +165,13 @@ const localizedDescription = {
   .filesize {
     font-size: 0.75rem;
     font-weight: 600;
-    color: var(--color-text-muted);
+    color: var(--color-text);
   }
 
   .btn-download {
     flex-shrink: 0;
-    padding: 0.5rem 1rem;
-    font-size: 0.875rem;
+    padding: 0.5rem 0.95rem;
+    font-size: 0.84rem;
+    border-radius: var(--radius-sm);
   }
 </style>

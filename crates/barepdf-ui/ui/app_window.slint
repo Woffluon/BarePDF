@@ -270,6 +270,10 @@ export component AppWindow inherits Window {
     in property <string> text-recent: "Recent files";
     in property <string> text-retry: "Retry";
     in property <string> text-dismiss: "Dismiss";
+    in property <string> text-toast-title-update: "Update available";
+    in property <string> text-toast-title-error: "Error";
+    in property <string> text-toast-title-success: "Success";
+    in property <string> text-toast-title-info: "Info";
     in property <string> text-loading: "Loading";
     in property <string> text-updates: "Updates";
     in property <string> text-update-enabled: "Enabled";
@@ -3455,8 +3459,13 @@ export component AppWindow inherits Window {
         x: root.width - self.width - 16px;
         target-y: (root.print-active || root.print-status != "") ? 132px : 48px;
         is-open: root.toast-visible || root.banner-visible;
+        default-update-title: root.text-toast-title-update;
+        default-error-title: root.text-toast-title-error;
+        default-success-title: root.text-toast-title-success;
+        default-info-title: root.text-toast-title-info;
+        close-label: root.text-dismiss;
         title: root.toast-visible ? root.toast-title
-            : (root.banner-update-action ? "Güncelleme Mevcut" : "");
+            : (root.banner-update-action ? root.text-toast-title-update : "");
         message: root.toast-visible ? root.toast-message : root.banner-text;
         kind: root.toast-visible ? root.toast-kind
             : (root.banner-update-action ? 1 : (root.banner-can-retry ? 2 : 0));

@@ -15,21 +15,25 @@ const hasReleaseMetadata = release.state === 'published';
   description="Published GitHub release notes and default-branch commit history for BarePDF."
   currentPath={`${baseUrl}/changelog`}
 >
-  <section class="changelog-header">
-    <div class="container header-container">
-      <span class="badge badge-accent">
-        <span data-i18n data-en="Development Stream" data-tr="Geliştirme Akışı">Development Stream</span>
-      </span>
-      <h1 class="page-title" data-i18n data-en="Changelog & Activity" data-tr="Değişiklikler ve Hareketler">Changelog & Activity</h1>
+  <section class="changelog-header" data-section="changelog-hero">
+    <div class="container">
+      <div class="header-meta-bar rule-hairline" data-reveal>
+        <span class="index-label tabular" data-i18n data-en="Development Stream" data-tr="Geliştirme Akışı">
+          Development Stream
+        </span>
+      </div>
+      <h1 class="page-title" data-i18n data-en="Changelog & Activity" data-tr="Değişiklikler ve Hareketler" data-reveal>Changelog &amp; Activity</h1>
       <p class="page-subtitle" data-i18n
         data-en="Track published releases, feature implementations, and default-branch commit history."
-        data-tr="Yayımlanan sürümleri, özellik geliştirmelerini ve varsayılan dalın commit geçmişini takip edin.">
+        data-tr="Yayımlanan sürümleri, özellik geliştirmelerini ve varsayılan dalın commit geçmişini takip edin."
+        data-reveal
+      >
         Track published releases, feature implementations, and default-branch commit history.
       </p>
     </div>
   </section>
 
-  <section class="changelog-body">
+  <section class="changelog-body" data-section="changelog-stream">
     <div class="container">
       <div class="section-block">
         <div class="block-header">
@@ -42,10 +46,10 @@ const hasReleaseMetadata = release.state === 'published';
         <ReleaseCard release={release} />
       </div>
 
-      <div class="section-block">
-        <div class="block-header">
+      <div class="section-block rule-strong">
+        <div class="block-header block-header-spaced">
           <h2 class="block-heading" data-i18n data-en="Recent Git Commits" data-tr="Son Git Kayıtları">Recent Git Commits</h2>
-          <span class="commit-count-badge">{commits.length} Recent Commits</span>
+          <span class="commit-count-badge tabular">{commits.length} Recent Commits</span>
         </div>
 
         <CommitList commits={commits} />
@@ -56,65 +60,67 @@ const hasReleaseMetadata = release.state === 'published';
 
 <style>
   .changelog-header {
-    padding: 3.5rem 0 2rem;
-    text-align: center;
-    background-color: var(--color-surface);
-    border-bottom: 1px solid var(--color-border);
+    padding: 2.25rem 0 2rem;
   }
 
-  .header-container {
-    max-width: 680px;
-    display: flex;
-    flex-direction: column;
-    align-items: center;
+  .header-meta-bar {
+    padding-top: 0.85rem;
+    padding-bottom: 1.5rem;
+  }
+
+  .index-label {
+    font-size: 0.72rem;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.08em;
+    color: var(--color-accent-text);
   }
 
   .page-title {
-    font-size: clamp(2.2rem, 5vw, 3rem);
-    font-weight: 800;
-    margin-top: 0.75rem;
-    margin-bottom: 0.75rem;
-    letter-spacing: -0.03em;
+    font-size: clamp(2.35rem, 5vw, 3.5rem);
+    font-weight: 450;
+    margin: 0 0 0.75rem;
+    letter-spacing: -0.035em;
   }
 
   .page-subtitle {
-    font-size: 1.1rem;
+    font-size: var(--text-lead);
     color: var(--color-text-muted);
     margin: 0;
+    max-width: 60ch;
     line-height: 1.55;
   }
 
   .changelog-body {
-    padding: 3.5rem 0 5rem;
+    padding: 0 0 5rem;
   }
 
   .section-block {
-    margin-bottom: 3.5rem;
+    margin-bottom: 3rem;
   }
 
   .block-header {
     display: flex;
-    align-items: center;
+    align-items: baseline;
     justify-content: space-between;
     margin-bottom: 1.25rem;
     gap: 1rem;
   }
 
+  .block-header-spaced {
+    padding-top: 1.75rem;
+  }
+
   .block-heading {
     font-size: 1.5rem;
-    font-weight: 800;
+    font-weight: 500;
     margin: 0;
-    letter-spacing: -0.02em;
+    letter-spacing: -0.025em;
   }
 
   .commit-count-badge {
-    font-size: 0.8125rem;
-    font-weight: 600;
+    font-size: 0.76rem;
+    font-weight: 500;
     color: var(--color-text-dim);
-    padding: 0.2rem 0.6rem;
-    background-color: var(--color-surface-subtle);
-    border: 1px solid var(--color-border);
-    border-radius: var(--radius-md);
-    font-family: var(--font-mono);
   }
 </style>

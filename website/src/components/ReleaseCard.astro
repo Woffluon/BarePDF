@@ -10,15 +10,15 @@ const { release } = Astro.props;
 const hasReleaseMetadata = release.state === 'published';
 ---
 
-<article class="release-card">
+<article class="release-card rule-strong" data-reveal>
   <div class="release-header">
     <div class="release-title-group">
-      <h2 class="release-tag">{release.tag}</h2>
+      <h2 class="release-tag tabular">{release.tag}</h2>
       <span class="badge badge-success">
         {hasReleaseMetadata ? 'Latest Non-Draft Release' : 'Build Metadata Fallback'}
       </span>
     </div>
-    <time class="release-date">{hasReleaseMetadata ? formatDate(release.publishedAt) : 'Release metadata unavailable'}</time>
+    <time class="release-date tabular">{hasReleaseMetadata ? formatDate(release.publishedAt) : 'Release metadata unavailable'}</time>
   </div>
 
   <div class="release-notes">{release.notes || 'Official release of BarePDF.'}</div>
@@ -33,13 +33,13 @@ const hasReleaseMetadata = release.state === 'published';
 <style>
   .release-card {
     background-color: var(--color-surface);
-    border: 1px solid var(--color-border);
-    border-radius: var(--radius-lg);
-    padding: 2rem;
+    border-right: 1px solid var(--color-rule);
+    border-bottom: 1px solid var(--color-rule);
+    border-left: 1px solid var(--color-rule);
+    padding: 1.75rem 2rem;
     margin-bottom: 2rem;
     max-width: 100%;
     overflow: hidden;
-    box-shadow: var(--shadow-sm);
   }
 
   .release-header {
@@ -49,7 +49,7 @@ const hasReleaseMetadata = release.state === 'published';
     flex-wrap: wrap;
     gap: 0.75rem;
     padding-bottom: 1rem;
-    border-bottom: 1px solid var(--color-border);
+    border-bottom: 1px solid var(--color-rule);
     margin-bottom: 1.25rem;
   }
 
@@ -61,29 +61,29 @@ const hasReleaseMetadata = release.state === 'published';
   }
 
   .release-tag {
-    font-size: 1.5rem;
-    font-weight: 800;
+    font-size: 1.35rem;
+    font-weight: 600;
     margin: 0;
     color: var(--color-text);
   }
 
   .release-date {
-    font-size: 0.875rem;
+    font-size: 0.8125rem;
     color: var(--color-text-dim);
   }
 
   .release-notes {
     font-size: 0.9375rem;
-    line-height: 1.6;
+    line-height: 1.65;
     color: var(--color-text-muted);
     margin-bottom: 1.5rem;
     overflow-wrap: anywhere;
     word-break: break-word;
-    max-width: 100%;
+    max-width: 78ch;
   }
 
   .release-notes :global(a) {
-    color: var(--color-accent);
+    color: var(--color-accent-text);
     text-decoration: underline;
     overflow-wrap: anywhere;
     word-break: break-word;
@@ -93,12 +93,14 @@ const hasReleaseMetadata = release.state === 'published';
     display: flex;
     align-items: center;
     justify-content: flex-start;
+    padding-top: 1rem;
+    border-top: 1px solid var(--color-rule);
   }
 
   .release-link {
     font-size: 0.875rem;
-    font-weight: 600;
-    color: var(--color-accent);
+    font-weight: 550;
+    color: var(--color-accent-text);
   }
 
   @media (max-width: 640px) {

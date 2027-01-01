@@ -1,102 +1,259 @@
+/* ==========================================================================
+   BarePDF Design System — 3-Layer Token Architecture
+   Aesthetic: "Archival Proof Sheet" (Matbaa Kanıt Baskısı)
+   Layer 1: Primitive  -> raw palette, scale, motion, and typography values
+   Layer 2: Semantic   -> theme-aware roles (light: archival paper, dark: carbon desk)
+   Layer 3: Component  -> scoped surface/control tokens
+   ========================================================================== */
+
 :root {
-  color-scheme: light;
-  
-  /* Editorial Palette: Pure crisp canvas with deep warm ink */
-  --color-bg: #fcfcfd;
-  --color-surface: #ffffff;
-  --color-surface-elevated: #ffffff;
-  --color-surface-subtle: #f5f5f7;
-  --color-border: #e6e6ea;
-  --color-border-subtle: #efeff2;
-  --color-text: #121316;
-  --color-text-muted: #565963;
-  --color-text-dim: #7e828f;
-  
-  /* Single deliberate brand accent (BarePDF Amber Orange) */
-  --color-accent: #e5730a;
-  --color-accent-hover: #c96204;
-  --color-accent-subtle: rgba(229, 115, 10, 0.08);
-  --color-accent-border: rgba(229, 115, 10, 0.28);
-  
-  --color-code-bg: #141518;
-  --color-code-text: #f5f5f7;
-  
-  --color-success: #15803d;
-  --color-success-bg: rgba(21, 128, 61, 0.08);
-  --color-warning: #b45309;
-  --color-warning-bg: rgba(180, 83, 9, 0.08);
-  --color-error: #b91c1c;
-  --color-header-background: rgba(252, 252, 253, 0.85);
-  --color-control-highlight: rgba(255, 255, 255, 0.9);
-  
-  /* Typography: High-clarity geometric sans + tabular mono */
-  --font-sans: "Geist", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
-  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace;
-  
+  /* ------------------------------------------------------------------------
+     Layer 1: Primitive Tokens (theme-invariant raw scales)
+     ------------------------------------------------------------------------ */
+
+  /* Paper & Warm Neutrals (Light spectrum) */
+  --paper-0: #ffffff;
+  --paper-50: #f6f5f0;
+  --paper-100: #eceae2;
+  --paper-200: #dfdcd2;
+  --paper-300: #d5d2c9;
+
+  /* Carbon & Warm Inks (Dark spectrum) */
+  --ink-950: #111110;
+  --ink-900: #141413;
+  --ink-850: #191917;
+  --ink-800: #22221f;
+  --ink-700: #2e2e2a;
+  --ink-600: #4e4c46;
+  --ink-500: #5e5b53;
+  --ink-400: #928f85;
+  --ink-300: #b7b4aa;
+  --ink-100: #f4f2ec;
+
+  /* Burnt Amber Ink (Brand Hue) */
+  --amber-text-light: #9f4500; /* 5.79:1 on #F6F5F0, 5.24:1 on #ECEAE2 */
+  --amber-mark-light: #d46200; /* 3.47:1 on #F6F5F0 (graphical/non-text) */
+  --amber-hover-light: #7c3500;
+  --amber-text-dark: #f59b42;  /* 8.68:1 on #111110, 8.09:1 on #191917 */
+  --amber-mark-dark: #f2861c;  /* 7.38:1 on #111110 */
+
+  /* Status Primitives */
+  --green-light: #166534;
+  --green-dark: #4ade80;
+  --yellow-light: #92400e;
+  --yellow-dark: #fbbf24;
+  --red-light: #991b1b;
+  --red-dark: #f87171;
+
+  /* Typography Families (self-hosted, CSP font-src 'self') */
+  --font-family-sans: "Geist", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  --font-family-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace;
+
+  /* Fluid Type Scale (clamp) */
+  --text-hero: clamp(2.5rem, 5.4vw, 4.75rem);
+  --text-h2: clamp(1.75rem, 3.2vw, 2.65rem);
+  --text-h3: 1.2rem;
+  --text-lead: clamp(1.05rem, 1.35vw, 1.2rem);
+  --text-body: 0.975rem;
+  --text-sm: 0.875rem;
+  --text-mono: 0.8125rem;
+  --text-keycap: 0.75rem;
+
   /* Spacing Scale */
   --space-1: 0.25rem;
   --space-2: 0.5rem;
   --space-3: 0.75rem;
   --space-4: 1rem;
+  --space-5: 1.25rem;
   --space-6: 1.5rem;
   --space-8: 2rem;
+  --space-10: 2.5rem;
   --space-12: 3rem;
   --space-16: 4rem;
   --space-24: 6rem;
-  
-  /* Strict Radii Scale: Consistent 8px for containers, 6px for controls */
-  --radius-sm: 4px;
-  --radius-md: 6px;
-  --radius-lg: 8px;
-  --radius-xl: 12px;
+
+  /* Radii Scale (Crisp architectural proof-sheet geometry) */
+  --radius-none: 0px;
+  --radius-sm: 2px;
+  --radius-md: 4px;
+  --radius-lg: 6px;
+  --radius-xl: 8px;
   --radius-full: 9999px;
-  
-  /* Container Widths */
-  --width-max: 1160px;
-  --width-docs: 840px;
-  --sidebar-width: 250px;
-  
-  /* Elevation: Subtle, grounded, no floaty synthetic blur */
-  --shadow-sm: 0 1px 2px 0 rgba(0, 0, 0, 0.04);
-  --shadow-md: 0 4px 12px -2px rgba(0, 0, 0, 0.06);
-  --shadow-lg: 0 12px 28px -6px rgba(0, 0, 0, 0.08);
-  
-  /* Restrained Motion */
-  --transition-fast: 140ms ease-out;
-  --transition-normal: 220ms ease-out;
+
+  /* Layout Dimensions */
+  --width-max: 1280px;
+  --width-docs: 820px;
+  --sidebar-width: 248px;
+  --header-height: 56px;
+
+  /* Motion Primitives */
+  --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+  --duration-fast: 140ms;
+  --duration-normal: 200ms;
+  --transition-fast: var(--duration-fast) var(--ease-out);
+  --transition-normal: var(--duration-normal) var(--ease-out);
 }
 
+/* --------------------------------------------------------------------------
+   Layer 2: Semantic Tokens — Light Mode (Archival Paper & Carbon Ink)
+   -------------------------------------------------------------------------- */
+:root,
+[data-theme='light'] {
+  color-scheme: light;
+
+  /* Surfaces */
+  --color-bg: var(--paper-50);
+  --color-surface: var(--paper-0);
+  --color-surface-elevated: var(--paper-0);
+  --color-surface-subtle: var(--paper-100);
+
+  /* Architectural Hairline Rules */
+  --color-rule: var(--paper-300);
+  --color-rule-strong: var(--ink-900);
+  --color-border: var(--color-rule);
+  --color-border-subtle: var(--paper-200);
+
+  /* Ink / Text Hierarchy (All >= 5.6:1 WCAG AA on #F6F5F0 and #ECEAE2) */
+  --color-text: var(--ink-900);         /* 16.89:1 on #F6F5F0 */
+  --color-text-muted: var(--ink-600);   /*  7.86:1 on #F6F5F0 */
+  --color-text-dim: var(--ink-500);     /*  5.63:1 on #ECEAE2 */
+
+  /* Brand Accent (Strict separation: text AA >= 4.5:1 vs mark >= 3.0:1) */
+  --color-accent-text: var(--amber-text-light);     /* 5.79:1 on #F6F5F0 */
+  --color-accent-mark: var(--amber-mark-light);     /* 3.47:1 on #F6F5F0 */
+  --color-accent-hover: var(--amber-hover-light);
+  --color-accent-subtle: rgba(159, 69, 0, 0.07);
+  --color-accent-border: rgba(159, 69, 0, 0.30);
+  /* Backward-compatible alias for existing components */
+  --color-accent: var(--color-accent-text);
+
+  /* Primary CTA (Ink inversion) */
+  --color-cta-bg: var(--ink-900);
+  --color-cta-fg: var(--paper-50);
+  --color-cta-hover-bg: var(--amber-text-light);
+  --color-cta-hover-fg: var(--paper-50);
+
+  /* Code Surfaces */
+  --color-code-bg: var(--ink-900);
+  --color-code-text: var(--ink-100);
+
+  /* Semantic Status */
+  --color-success: var(--green-light);
+  --color-success-bg: rgba(22, 101, 52, 0.08);
+  --color-warning: var(--yellow-light);
+  --color-warning-bg: rgba(146, 64, 14, 0.08);
+  --color-error: var(--red-light);
+
+  /* Typography Aliases */
+  --font-sans: var(--font-family-sans);
+  --font-mono: var(--font-family-mono);
+
+  /* Grounded Paper Elevation (hairline-first, restrained shadows) */
+  --shadow-sm: 0 1px 2px 0 rgba(20, 20, 19, 0.05);
+  --shadow-md: 0 6px 18px -6px rgba(20, 20, 19, 0.08);
+  --shadow-lg: 0 14px 32px -10px rgba(20, 20, 19, 0.12);
+
+  /* ------------------------------------------------------------------------
+     Layer 3: Component Tokens — Light Mode
+     ------------------------------------------------------------------------ */
+  --color-header-background: rgba(246, 245, 240, 0.88);
+  --color-control-highlight: rgba(255, 255, 255, 0.72);
+  --header-bg: var(--color-header-background);
+  --header-border: var(--color-rule);
+  --footer-bg: var(--color-bg);
+  --footer-border-top: var(--color-rule-strong);
+  --control-bg: transparent;
+  --control-bg-hover: var(--color-surface-subtle);
+  --control-border: var(--color-rule);
+  --control-active-bg: var(--ink-900);
+  --control-active-fg: var(--paper-50);
+  --control-active-border: var(--ink-900);
+  --btn-primary-bg: var(--color-cta-bg);
+  --btn-primary-fg: var(--color-cta-fg);
+  --btn-primary-hover-bg: var(--color-cta-hover-bg);
+  --btn-primary-hover-fg: var(--color-cta-hover-fg);
+  --keycap-bg: var(--color-surface-subtle);
+  --keycap-border: var(--color-rule);
+  --keycap-fg: var(--color-text);
+  --selection-bg: rgba(212, 98, 0, 0.18);
+  --selection-fg: var(--ink-900);
+}
+
+/* --------------------------------------------------------------------------
+   Layer 2: Semantic Tokens — Dark Mode (Carbon Reading Desk)
+   -------------------------------------------------------------------------- */
 [data-theme='dark'] {
   color-scheme: dark;
-  
-  /* Dark Mode: Deep architectural matte zinc */
-  --color-bg: #0f1012;
-  --color-surface: #16171a;
-  --color-surface-elevated: #1c1e22;
-  --color-surface-subtle: #23252a;
-  --color-border: #2e3037;
-  --color-border-subtle: #24262c;
-  --color-text: #f3f4f6;
-  --color-text-muted: #a3a6b2;
-  --color-text-dim: #787b87;
 
-  --color-accent: #f2861c;
-  --color-accent-hover: #ff9a36;
+  /* Surfaces (Matte carbon-graphite; no blue/purple tint) */
+  --color-bg: var(--ink-950);
+  --color-surface: var(--ink-850);
+  --color-surface-elevated: var(--ink-800);
+  --color-surface-subtle: var(--ink-800);
+
+  /* Architectural Hairline Rules */
+  --color-rule: rgba(244, 242, 236, 0.12);
+  --color-rule-strong: var(--ink-100);
+  --color-border: var(--color-rule);
+  --color-border-subtle: rgba(244, 242, 236, 0.08);
+
+  /* Ink / Text Hierarchy (All >= 4.9:1 WCAG AA on #111110 and #22221F) */
+  --color-text: var(--ink-100);        /* 16.88:1 on #111110 */
+  --color-text-muted: var(--ink-300);  /*  9.11:1 on #111110 */
+  --color-text-dim: var(--ink-400);    /*  5.84:1 on #111110, 4.93:1 on #22221F */
+
+  /* Brand Accent */
+  --color-accent-text: var(--amber-text-dark);     /* 8.68:1 on #111110 */
+  --color-accent-mark: var(--amber-mark-dark);     /* 7.38:1 on #111110 */
+  --color-accent-hover: #ffad5c;
   --color-accent-subtle: rgba(242, 134, 28, 0.12);
-  --color-accent-border: rgba(242, 134, 28, 0.32);
+  --color-accent-border: rgba(245, 155, 66, 0.36);
+  --color-accent: var(--color-accent-text);
 
-  --color-code-bg: #0b0b0d;
-  --color-code-text: #f3f4f6;
+  /* Primary CTA (Paper inversion) */
+  --color-cta-bg: var(--ink-100);
+  --color-cta-fg: var(--ink-950);
+  --color-cta-hover-bg: var(--amber-mark-dark);
+  --color-cta-hover-fg: var(--ink-950);
 
-  --color-success: #22c55e;
-  --color-success-bg: rgba(34, 197, 94, 0.12);
-  --color-warning: #f59e0b;
-  --color-warning-bg: rgba(245, 158, 11, 0.12);
-  --color-error: #ef4444;
-  --color-header-background: rgba(15, 16, 18, 0.85);
-  --color-control-highlight: rgba(255, 255, 255, 0.06);
+  /* Code Surfaces */
+  --color-code-bg: #0c0c0b;
+  --color-code-text: var(--ink-100);
 
-  --shadow-sm: 0 1px 2px 0 rgba(0, 0, 0, 0.3);
-  --shadow-md: 0 4px 12px -2px rgba(0, 0, 0, 0.4);
-  --shadow-lg: 0 12px 28px -6px rgba(0, 0, 0, 0.5);
+  /* Semantic Status */
+  --color-success: var(--green-dark);
+  --color-success-bg: rgba(74, 222, 128, 0.10);
+  --color-warning: var(--yellow-dark);
+  --color-warning-bg: rgba(251, 191, 36, 0.10);
+  --color-error: var(--red-dark);
+
+  /* Elevation (Hairline + tonal step instead of heavy shadows) */
+  --shadow-sm: none;
+  --shadow-md: 0 8px 24px -8px rgba(0, 0, 0, 0.45);
+  --shadow-lg: 0 16px 40px -12px rgba(0, 0, 0, 0.55);
+
+  /* ------------------------------------------------------------------------
+     Layer 3: Component Tokens — Dark Mode
+     ------------------------------------------------------------------------ */
+  --color-header-background: rgba(17, 17, 16, 0.88);
+  --color-control-highlight: rgba(244, 242, 236, 0.05);
+  --header-bg: var(--color-header-background);
+  --header-border: var(--color-rule);
+  --footer-bg: var(--color-bg);
+  --footer-border-top: var(--color-rule-strong);
+  --control-bg: transparent;
+  --control-bg-hover: var(--color-surface-subtle);
+  --control-border: var(--color-rule);
+  --control-active-bg: var(--ink-100);
+  --control-active-fg: var(--ink-950);
+  --control-active-border: var(--ink-100);
+  --btn-primary-bg: var(--color-cta-bg);
+  --btn-primary-fg: var(--color-cta-fg);
+  --btn-primary-hover-bg: var(--color-cta-hover-bg);
+  --btn-primary-hover-fg: var(--color-cta-hover-fg);
+  --keycap-bg: var(--color-surface-subtle);
+  --keycap-border: var(--color-rule);
+  --keycap-fg: var(--color-text);
+  --selection-bg: rgba(242, 134, 28, 0.28);
+  --selection-fg: var(--ink-100);
 }

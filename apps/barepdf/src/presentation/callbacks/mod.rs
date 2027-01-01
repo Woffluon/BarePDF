@@ -200,6 +200,7 @@ fn connect_language_callback(
                 resolved,
                 window.get_command_palette_query().as_str(),
             );
+            super::update_ui::sync_toast_i18n(&window, resolved);
         }
     });
 }
@@ -253,6 +254,11 @@ fn connect_update_callbacks(
         };
         let mut app = state_update_action.borrow_mut();
         if app.update.is_busy() {
+            return;
+        }
+        if app.update.ui_state() == crate::application::UpdateUiState::Error {
+            drop(app);
+            window.invoke_request_check_update();
             return;
         }
         if let Some((path, update)) = app.update.begin_install() {

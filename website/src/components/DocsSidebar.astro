@@ -79,7 +79,7 @@ const devDocs = docs.filter((d) => d.category === 'developer').sort((a, b) => a.
     width: var(--sidebar-width);
     flex-shrink: 0;
     padding-right: 1.5rem;
-    border-right: 1px solid var(--color-border);
+    border-right: 1px solid var(--color-rule);
   }
 
   .sidebar-section {
@@ -90,12 +90,15 @@ const devDocs = docs.filter((d) => d.category === 'developer').sort((a, b) => a.
     display: flex;
     align-items: center;
     gap: 0.5rem;
-    font-size: 0.8125rem;
-    font-weight: 700;
+    font-family: var(--font-mono);
+    font-size: 0.72rem;
+    font-weight: 600;
     text-transform: uppercase;
-    letter-spacing: 0.05em;
-    color: var(--color-text);
-    margin-bottom: 0.85rem;
+    letter-spacing: 0.08em;
+    color: var(--color-text-dim);
+    margin-bottom: 0.75rem;
+    padding-bottom: 0.45rem;
+    border-bottom: 1px solid var(--color-rule);
   }
 
   .sidebar-links {
@@ -105,17 +108,18 @@ const devDocs = docs.filter((d) => d.category === 'developer').sort((a, b) => a.
   }
 
   .sidebar-links li {
-    margin-bottom: 0.25rem;
+    margin-bottom: 0.15rem;
   }
 
   .sidebar-link {
     display: block;
-    padding: 0.4rem 0.75rem;
+    padding: 0.4rem 0.65rem;
     font-size: 0.875rem;
     color: var(--color-text-muted);
-    border-radius: var(--radius-md);
+    border-left: 2px solid transparent;
+    border-radius: 0;
     text-decoration: none;
-    transition: background-color var(--transition-fast), color var(--transition-fast);
+    transition: background-color var(--transition-fast), color var(--transition-fast), border-color var(--transition-fast);
   }
 
   .sidebar-link:hover {
@@ -126,15 +130,16 @@ const devDocs = docs.filter((d) => d.category === 'developer').sort((a, b) => a.
 
   .sidebar-link.active {
     background-color: var(--color-accent-subtle);
-    color: var(--color-accent);
-    font-weight: 600;
+    color: var(--color-accent-text);
+    border-left-color: var(--color-accent-mark);
+    font-weight: 550;
   }
 
   @media (max-width: 768px) {
     .docs-sidebar {
       width: 100%;
       border-right: none;
-      border-bottom: 1px solid var(--color-border);
+      border-bottom: 1px solid var(--color-rule);
       padding-right: 0;
       padding-bottom: 1.5rem;
       margin-bottom: 2rem;

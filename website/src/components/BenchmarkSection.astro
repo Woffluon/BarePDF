@@ -7,87 +7,101 @@ const afterScroll = benchmarks?.metrics.afterRapidScroll;
 ---
 
 {benchmarks && (
-  <section class="benchmark-section" aria-labelledby="benchmarks-heading">
+  <section class="benchmark-section" data-section="benchmarks" aria-labelledby="benchmarks-heading">
     <div class="container">
-      <div class="benchmark-box">
-        <div class="benchmark-header">
-          <div class="header-left">
-            <span class="badge badge-accent">
-              <span data-i18n data-en="Committed Evidence" data-tr="Kayıtlı Ölçüm">Committed Evidence</span>
+      <div class="benchmark-shell rule-strong" data-reveal>
+        <div class="section-grid">
+          <div class="section-index-col">
+            <span class="index-label tabular" data-i18n data-en="Committed Evidence" data-tr="Kayıtlı Ölçüm">
+              Committed Evidence
             </span>
-            <h2 id="benchmarks-heading" class="benchmark-title" data-i18n data-en="Measured Performance & Memory Bounds" data-tr="Ölçülen Performans ve Bellek Sınırları">
-              Measured Performance & Memory Bounds
-            </h2>
-            <p class="benchmark-subtitle" data-i18n
-              data-en="Recorded using the repository benchmark script on Windows 11. No estimated numbers or speculative marketing charts."
-              data-tr="Windows 11 üzerinde repo benchmark komutuyla kaydedilmiştir. Tahmini sayılar veya spekülatif pazarlama grafikleri içermez.">
-              Recorded using the repository benchmark script on Windows 11. No estimated numbers or speculative marketing charts.
+            <p class="env-meta tabular">
+              {benchmarks.environment.os}<br />
+              {benchmarks.environment.processor.trim()}
+            </p>
+            <p class="env-date tabular">
+              {benchmarks.timestamp.split('T')[0]}
             </p>
           </div>
-          <div class="benchmark-env-pill">
-            <span class="env-label" data-i18n data-en="Environment:" data-tr="Ortam:">Environment:</span>
-            <span class="env-text">{benchmarks.environment.os} · {benchmarks.environment.processor.trim()}</span>
-          </div>
-        </div>
 
-        <div class="benchmark-metrics-grid">
-          <div class="metric-card">
-            <span class="metric-val">{benchmarks.metrics.idle.privateBytesMB.toFixed(2)} MB</span>
-            <span class="metric-label" data-i18n data-en="Idle Private Memory" data-tr="Boşta Özel Bellek">Idle Private Memory</span>
-            <span class="metric-hint" data-i18n
-              data-en={`Working Set: ${benchmarks.metrics.idle.workingSetMB.toFixed(1)} MB (no document open)`}
-              data-tr={`Çalışma Kümesi: ${benchmarks.metrics.idle.workingSetMB.toFixed(1)} MB (belge açık değil)`}>
-              Working Set: {benchmarks.metrics.idle.workingSetMB.toFixed(1)} MB (no document open)
-            </span>
-          </div>
+          <div class="section-content-col">
+            <h2 id="benchmarks-heading" class="benchmark-title" data-i18n data-en="Measured Performance & Memory Bounds" data-tr="Ölçülen Performans ve Bellek Sınırları">
+              Measured Performance &amp; Memory Bounds
+            </h2>
+            <p class="benchmark-subtitle" data-i18n
+              data-en="Recorded using the repository benchmark script on Windows 11. No estimated numbers or speculative comparison charts."
+              data-tr="Windows 11 üzerinde depo benchmark betiğiyle kaydedildi. Tahmini sayı ya da spekülatif kıyaslama grafiği içermez.">
+              Recorded using the repository benchmark script on Windows 11. No estimated numbers or speculative comparison charts.
+            </p>
 
-          <div class="metric-card">
-            <span class="metric-val">{(multiPage ?? benchmarks.metrics.documentLoaded).privateBytesMB.toFixed(2)} MB</span>
-            <span class="metric-label" data-i18n
-              data-en={multiPage ? `Multi-Page PDF (${multiPage.pages} Pages)` : 'Document Loaded Memory'}
-              data-tr={multiPage ? `Çok Sayfalı PDF (${multiPage.pages} Sayfa)` : 'Belge Yüklü Bellek'}>
-              {multiPage ? `Multi-Page PDF (${multiPage.pages} Pages)` : 'Document Loaded Memory'}
-            </span>
-            <span class="metric-hint" data-i18n
-              data-en={`Working Set: ${(multiPage ?? benchmarks.metrics.documentLoaded).workingSetMB.toFixed(1)} MB${multiPage ? ` · Single PDF: ${benchmarks.metrics.documentLoaded.privateBytesMB.toFixed(2)} MB` : ''}`}
-              data-tr={`Çalışma Kümesi: ${(multiPage ?? benchmarks.metrics.documentLoaded).workingSetMB.toFixed(1)} MB${multiPage ? ` · Tek PDF: ${benchmarks.metrics.documentLoaded.privateBytesMB.toFixed(2)} MB` : ''}`}>
-              Working Set: {(multiPage ?? benchmarks.metrics.documentLoaded).workingSetMB.toFixed(1)} MB{multiPage ? ` · Single PDF: ${benchmarks.metrics.documentLoaded.privateBytesMB.toFixed(2)} MB` : ''}
-            </span>
-          </div>
+            <div class="spec-table-wrap">
+              <table class="spec-table">
+                <thead>
+                  <tr>
+                    <th data-i18n data-en="Metric" data-tr="Ölçüt">Metric</th>
+                    <th class="col-num" data-i18n data-en="Measured" data-tr="Ölçülen">Measured</th>
+                    <th data-i18n data-en="Condition" data-tr="Koşul">Condition</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr>
+                    <td class="metric-name" data-i18n data-en="Idle Private Memory" data-tr="Boşta Özel Bellek">Idle Private Memory</td>
+                    <td class="col-num tabular metric-figure">{benchmarks.metrics.idle.privateBytesMB.toFixed(2)} MB</td>
+                    <td class="metric-cond" data-i18n
+                      data-en={`Working Set: ${benchmarks.metrics.idle.workingSetMB.toFixed(1)} MB (no document open)`}
+                      data-tr={`Çalışma Kümesi: ${benchmarks.metrics.idle.workingSetMB.toFixed(1)} MB (belge açık değil)`}>
+                      Working Set: {benchmarks.metrics.idle.workingSetMB.toFixed(1)} MB (no document open)
+                    </td>
+                  </tr>
+                  <tr>
+                    <td class="metric-name" data-i18n
+                      data-en={multiPage ? `Multi-Page PDF (${multiPage.pages} Pages)` : 'Document Loaded Memory'}
+                      data-tr={multiPage ? `Çok Sayfalı PDF (${multiPage.pages} Sayfa)` : 'Belge Yüklü Bellek'}>
+                      {multiPage ? `Multi-Page PDF (${multiPage.pages} Pages)` : 'Document Loaded Memory'}
+                    </td>
+                    <td class="col-num tabular metric-figure">{(multiPage ?? benchmarks.metrics.documentLoaded).privateBytesMB.toFixed(2)} MB</td>
+                    <td class="metric-cond" data-i18n
+                      data-en={`Working Set: ${(multiPage ?? benchmarks.metrics.documentLoaded).workingSetMB.toFixed(1)} MB${multiPage ? ` · Single PDF: ${benchmarks.metrics.documentLoaded.privateBytesMB.toFixed(2)} MB` : ''}`}
+                      data-tr={`Çalışma Kümesi: ${(multiPage ?? benchmarks.metrics.documentLoaded).workingSetMB.toFixed(1)} MB${multiPage ? ` · Tek PDF: ${benchmarks.metrics.documentLoaded.privateBytesMB.toFixed(2)} MB` : ''}`}>
+                      Working Set: {(multiPage ?? benchmarks.metrics.documentLoaded).workingSetMB.toFixed(1)} MB{multiPage ? ` · Single PDF: ${benchmarks.metrics.documentLoaded.privateBytesMB.toFixed(2)} MB` : ''}
+                    </td>
+                  </tr>
+                  {afterScroll ? (
+                    <tr>
+                      <td class="metric-name" data-i18n data-en="After Rapid Scroll (LRU)" data-tr="Hızlı Kaydırma Sonrası (LRU)">After Rapid Scroll (LRU)</td>
+                      <td class="col-num tabular metric-figure">{afterScroll.privateBytesMB.toFixed(2)} MB</td>
+                      <td class="metric-cond" data-i18n
+                        data-en={`Working Set: ${afterScroll.workingSetMB.toFixed(1)} MB · Peak: ${afterScroll.peakPrivateBytesMB.toFixed(2)} MB (${afterScroll.scrollSteps} steps)`}
+                        data-tr={`Çalışma Kümesi: ${afterScroll.workingSetMB.toFixed(1)} MB · Tepe: ${afterScroll.peakPrivateBytesMB.toFixed(2)} MB (${afterScroll.scrollSteps} adım)`}>
+                        Working Set: {afterScroll.workingSetMB.toFixed(1)} MB · Peak: {afterScroll.peakPrivateBytesMB.toFixed(2)} MB ({afterScroll.scrollSteps} steps)
+                      </td>
+                    </tr>
+                  ) : (
+                    <tr>
+                      <td class="metric-name" data-i18n data-en="Working Set Footprint" data-tr="Çalışma Kümesi Boyutu">Working Set Footprint</td>
+                      <td class="col-num tabular metric-figure">{benchmarks.metrics.idle.workingSetMB.toFixed(1)} MB</td>
+                      <td class="metric-cond" data-i18n data-en="Total active memory footprint under OS" data-tr="İşletim sistemindeki toplam aktif bellek">Total active memory footprint under OS</td>
+                    </tr>
+                  )}
+                  <tr>
+                    <td class="metric-name" data-i18n data-en="Settled Idle CPU Usage" data-tr="Boşta CPU Kullanımı">Settled Idle CPU Usage</td>
+                    <td class="col-num tabular metric-figure">{benchmarks.metrics.idle.cpuPercent.toFixed(1)}%</td>
+                    <td class="metric-cond" data-i18n data-en="Zero background polling threads" data-tr="Sıfır arka plan sorgu iş parçacığı">Zero background polling threads</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
 
-          {afterScroll ? (
-            <div class="metric-card">
-              <span class="metric-val">{afterScroll.privateBytesMB.toFixed(2)} MB</span>
-              <span class="metric-label" data-i18n data-en="After Rapid Scroll (LRU)" data-tr="Hızlı Kaydırma Sonrası (LRU)">After Rapid Scroll (LRU)</span>
-              <span class="metric-hint" data-i18n
-                data-en={`Working Set: ${afterScroll.workingSetMB.toFixed(1)} MB · Peak: ${afterScroll.peakPrivateBytesMB.toFixed(2)} MB (${afterScroll.scrollSteps} steps)`}
-                data-tr={`Çalışma Kümesi: ${afterScroll.workingSetMB.toFixed(1)} MB · Tepe: ${afterScroll.peakPrivateBytesMB.toFixed(2)} MB (${afterScroll.scrollSteps} adım)`}>
-                Working Set: {afterScroll.workingSetMB.toFixed(1)} MB · Peak: {afterScroll.peakPrivateBytesMB.toFixed(2)} MB ({afterScroll.scrollSteps} steps)
+            <div class="benchmark-footer">
+              <span class="bench-source tabular" data-i18n data-en="Automated harness · Verified against docs/BENCHMARKS.md" data-tr="Otomatik ölçüm · docs/BENCHMARKS.md üzerinden doğrulanabilir">
+                Automated harness · Verified against docs/BENCHMARKS.md
               </span>
+              <a href="https://github.com/Woffluon/BarePDF/blob/main/docs/BENCHMARKS.md" target="_blank" rel="noopener noreferrer" class="bench-link">
+                <span data-i18n data-en="View Full Benchmark Report" data-tr="Tam Benchmark Raporu">View Full Benchmark Report</span>
+                <span aria-hidden="true"> ↗</span>
+              </a>
             </div>
-          ) : (
-            <div class="metric-card">
-              <span class="metric-val">{benchmarks.metrics.idle.workingSetMB.toFixed(1)} MB</span>
-              <span class="metric-label" data-i18n data-en="Working Set Footprint" data-tr="Çalışma Kümesi Boyutu">Working Set Footprint</span>
-              <span class="metric-hint" data-i18n data-en="Total active memory footprint under OS" data-tr="İşletim sistemindeki toplam aktif bellek">Total active memory footprint under OS</span>
-            </div>
-          )}
-
-          <div class="metric-card">
-            <span class="metric-val">{benchmarks.metrics.idle.cpuPercent.toFixed(1)}%</span>
-            <span class="metric-label" data-i18n data-en="Settled Idle CPU Usage" data-tr="Boşta CPU Kullanımı">Settled Idle CPU Usage</span>
-            <span class="metric-hint" data-i18n data-en="Zero background polling threads" data-tr="Sıfır arka plan sorgu iş parçacığı">Zero background polling threads</span>
           </div>
-        </div>
-
-        <div class="benchmark-footer">
-          <div class="footer-info">
-            <span class="bench-tag" data-i18n data-en="Automated Measurement" data-tr="Otomatik Ölçüm">Automated Measurement</span>
-            <span class="bench-date">Run recorded on {benchmarks.timestamp.split('T')[0]}</span>
-          </div>
-          <a href="https://github.com/Woffluon/BarePDF/blob/main/docs/BENCHMARKS.md" target="_blank" rel="noopener noreferrer" class="btn btn-secondary btn-sm">
-            <span data-i18n data-en="View Full Benchmark Report ↗" data-tr="Tam Benchmark Raporunu İncele ↗">View Full Benchmark Report ↗</span>
-          </a>
         </div>
       </div>
     </div>
@@ -96,155 +110,140 @@ const afterScroll = benchmarks?.metrics.afterRapidScroll;
 
 <style>
   .benchmark-section {
-    padding: 1.5rem 0 4rem;
+    padding: 0 0 4rem;
   }
 
-  .benchmark-box {
-    background-color: var(--color-surface);
-    border: 1px solid var(--color-border);
-    border-radius: var(--radius-lg);
-    padding: 2.25rem 2.5rem;
-    box-shadow: var(--shadow-sm);
+  .benchmark-shell {
+    padding-top: 2rem;
   }
 
-  .benchmark-header {
+  .section-grid {
+    display: grid;
+    grid-template-columns: repeat(12, minmax(0, 1fr));
+    gap: clamp(1.5rem, 3vw, 2.5rem);
+  }
+
+  .section-index-col {
+    grid-column: span 3;
     display: flex;
-    justify-content: space-between;
-    align-items: flex-start;
-    gap: 2rem;
-    margin-bottom: 2rem;
+    flex-direction: column;
+    gap: 0.6rem;
   }
 
-  .header-left {
-    max-width: 620px;
+  .index-label {
+    font-size: 0.72rem;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.08em;
+    color: var(--color-accent-text);
   }
 
-  .benchmark-title {
-    font-size: clamp(1.5rem, 3vw, 2rem);
-    font-weight: 800;
-    margin-top: 0.6rem;
-    margin-bottom: 0.5rem;
-    letter-spacing: -0.03em;
-  }
-
-  .benchmark-subtitle {
-    font-size: 0.95rem;
-    color: var(--color-text-muted);
+  .env-meta {
+    font-size: 0.76rem;
     line-height: 1.5;
+    color: var(--color-text-muted);
+    margin: 0.25rem 0 0;
+  }
+
+  .env-date {
+    font-size: 0.74rem;
+    color: var(--color-text-dim);
     margin: 0;
   }
 
-  .benchmark-env-pill {
-    padding: 0.6rem 0.9rem;
-    background-color: var(--color-surface-subtle);
-    border: 1px solid var(--color-border);
-    border-radius: var(--radius-md);
-    font-size: 0.75rem;
-    font-family: var(--font-mono);
-    display: flex;
-    flex-direction: column;
-    gap: 0.2rem;
-    flex-shrink: 0;
+  .section-content-col {
+    grid-column: span 9;
   }
 
-  .env-label {
-    color: var(--color-text-dim);
-    text-transform: uppercase;
-    font-size: 0.68rem;
-    letter-spacing: 0.05em;
-  }
-
-  .env-text {
-    color: var(--color-text);
-    font-weight: 600;
-  }
-
-  .benchmark-metrics-grid {
-    display: grid;
-    grid-template-columns: repeat(4, 1fr);
-    gap: 1.25rem;
-    margin-bottom: 2rem;
-  }
-
-  .metric-card {
-    padding: 1.25rem;
-    background-color: var(--color-surface-subtle);
-    border: 1px solid var(--color-border-subtle);
-    border-radius: var(--radius-md);
-    display: flex;
-    flex-direction: column;
-    gap: 0.35rem;
-  }
-
-  .metric-val {
-    font-family: var(--font-mono);
-    font-size: 1.65rem;
-    font-weight: 700;
-    color: var(--color-text);
+  .benchmark-title {
+    font-size: var(--text-h2);
+    font-weight: 450;
     letter-spacing: -0.03em;
+    margin: 0 0 0.65rem;
   }
 
-  .metric-label {
-    font-size: 0.85rem;
-    font-weight: 600;
+  .benchmark-subtitle {
+    font-size: 0.975rem;
+    color: var(--color-text-muted);
+    line-height: 1.55;
+    margin: 0 0 1.75rem;
+    max-width: 60ch;
+  }
+
+  .spec-table-wrap {
+    overflow-x: auto;
+  }
+
+  .spec-table {
+    margin-bottom: 1.25rem;
+    border-top: 1px solid var(--color-rule-strong);
+  }
+
+  .spec-table th,
+  .spec-table td {
+    padding: 0.9rem 0.75rem;
+    vertical-align: baseline;
+  }
+
+  .spec-table th:first-child,
+  .spec-table td:first-child {
+    padding-left: 0;
+  }
+
+  .spec-table th:last-child,
+  .spec-table td:last-child {
+    padding-right: 0;
+  }
+
+  .col-num {
+    text-align: right;
+    white-space: nowrap;
+  }
+
+  .metric-name {
     color: var(--color-text);
+    font-weight: 500;
   }
 
-  .metric-hint {
-    font-size: 0.78rem;
+  .metric-figure {
+    color: var(--color-text);
+    font-size: 0.95rem;
+    font-weight: 600;
+  }
+
+  .metric-cond {
+    font-size: 0.84rem;
     color: var(--color-text-dim);
-    line-height: 1.4;
   }
 
   .benchmark-footer {
     display: flex;
     align-items: center;
     justify-content: space-between;
-    padding-top: 1.25rem;
-    border-top: 1px solid var(--color-border-subtle);
+    flex-wrap: wrap;
+    gap: 1rem;
+    padding-top: 0.5rem;
   }
 
-  .footer-info {
-    display: flex;
-    align-items: center;
-    gap: 0.75rem;
-    font-size: 0.8125rem;
+  .bench-source {
+    font-size: 0.76rem;
     color: var(--color-text-dim);
   }
 
-  .bench-tag {
-    font-weight: 600;
-    color: var(--color-accent);
-  }
-
-  .btn-sm {
-    padding: 0.45rem 0.9rem;
-    font-size: 0.85rem;
+  .bench-link {
+    font-size: 0.875rem;
+    font-weight: 550;
+    color: var(--color-accent-text);
   }
 
   @media (max-width: 900px) {
-    .benchmark-header {
-      flex-direction: column;
+    .section-index-col,
+    .section-content-col {
+      grid-column: span 12;
     }
-    .benchmark-metrics-grid {
-      grid-template-columns: repeat(2, 1fr);
-    }
-  }
 
-  @media (max-width: 600px) {
-    .benchmark-box {
-      padding: 1.5rem;
-    }
-    .benchmark-metrics-grid {
-      grid-template-columns: 1fr;
-    }
-    .benchmark-footer {
-      flex-direction: column;
-      align-items: flex-start;
-      gap: 1rem;
-    }
-    .benchmark-footer .btn {
-      width: 100%;
+    .col-num {
+      text-align: left;
     }
   }
 </style>

@@ -31,7 +31,7 @@ const fontFaceCss = [
 <html lang="en" data-theme="light">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
     <meta name="referrer" content="strict-origin-when-cross-origin" />
     <meta
       http-equiv="Content-Security-Policy"
@@ -51,7 +51,7 @@ const fontFaceCss = [
     <link rel="icon" type="image/svg+xml" href={`${baseUrl}/favicon.svg`} />
     <link rel="alternate icon" href={`${baseUrl}/favicon.ico`} />
     <link rel="manifest" href={`${baseUrl}/site.webmanifest`} />
-    <meta name="theme-color" content="#f69423" />
+    <meta name="theme-color" content="#f6f5f0" />
     <script is:inline>
       (() => {
         try {
@@ -59,7 +59,7 @@ const fontFaceCss = [
           const prefersDark = window.matchMedia('(prefers-color-scheme: dark)').matches;
           const theme = savedTheme === 'dark' || (!savedTheme && prefersDark) ? 'dark' : 'light';
           document.documentElement.dataset.theme = theme;
-          document.querySelector('meta[name="theme-color"]')?.setAttribute('content', theme === 'dark' ? '#18181b' : '#f69423');
+          document.querySelector('meta[name="theme-color"]')?.setAttribute('content', theme === 'dark' ? '#111110' : '#f6f5f0');
         } catch {
           document.documentElement.dataset.theme = 'light';
         }
@@ -89,5 +89,9 @@ const fontFaceCss = [
     </main>
 
     <Footer />
+
+    <script>
+      import '../scripts/motion.ts';
+    </script>
   </body>
 </html>

@@ -19,6 +19,9 @@ use ureq::Agent;
 
 pub(super) use self::verify::verify_download;
 
+const INSTALLER_FILE_PREFIX: &str = "BarePDF-Setup-x64-v";
+const INSTALLER_FILE_SUFFIX: &str = ".exe";
+
 #[cfg(windows)]
 const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0000_0400;
 
@@ -79,10 +82,126 @@ fn create_update_directory(directory: &Path) -> Result<(), UpdateFailure> {
     Ok(())
 }
 
-fn safe_file_label(path: &Path) -> &str {
+pub(super) fn safe_file_label(path: &Path) -> &str {
     path.file_name()
         .and_then(|name| name.to_str())
         .unwrap_or("installer")
+}
+
+fn is_matching_installer_name(name: &str) -> bool {
+    name.strip_prefix(INSTALLER_FILE_PREFIX)
+        .and_then(|rest| rest.strip_suffix(INSTALLER_FILE_SUFFIX))
+        .is_some_and(|version| !version.is_empty())
+}
+
+fn is_same_file_name(a: &str, b: &str) -> bool {
+    #[cfg(windows)]
+    {
+        a.eq_ignore_ascii_case(b)
+    }
+    #[cfg(not(windows))]
+    {
+        a == b
+    }
+}
+
+fn is_regular_non_reparse_file(path: &Path) -> std::io::Result<bool> {
+    let metadata = std::fs::symlink_metadata(path)?;
+    #[cfg(windows)]
+    {
+        Ok(metadata.is_file()
+            && !metadata.file_type().is_symlink()
+            && (metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) == 0)
+    }
+    #[cfg(not(windows))]
+    {
+        Ok(metadata.is_file() && !metadata.file_type().is_symlink())
+    }
+}
+
+/// Removes stale `BarePDF-Setup-x64-v*.exe` installers from `directory`, preserving `keep_path`.
+///
+/// Only regular, non-reparse files matching the installer naming pattern are deleted.
+/// Errors are logged as warnings and never fail the completed update.
+pub(super) fn cleanup_old_installers(directory: &Path, keep_path: &Path) -> (usize, usize) {
+    let keep_name = keep_path.file_name().and_then(|name| name.to_str());
+    let entries = match std::fs::read_dir(directory) {
+        Ok(entries) => entries,
+        Err(source) => {
+            tracing::warn!(
+                event = "update_old_installer_cleanup_failed",
+                reason = %crate::diagnostics::redact_sensitive_info(&source.to_string()),
+                "Could not read update directory for stale installer cleanup"
+            );
+            return (0, 0);
+        }
+    };
+
+    let mut removed = 0_usize;
+    let mut skipped = 0_usize;
+    for entry in entries {
+        let entry = match entry {
+            Ok(entry) => entry,
+            Err(source) => {
+                skipped += 1;
+                tracing::warn!(
+                    event = "update_old_installer_cleanup_failed",
+                    reason = %crate::diagnostics::redact_sensitive_info(&source.to_string()),
+                    "Could not inspect entry during stale installer cleanup"
+                );
+                continue;
+            }
+        };
+        let path = entry.path();
+        let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
+            continue;
+        };
+        if !is_matching_installer_name(name) {
+            continue;
+        }
+        if keep_name.is_some_and(|keep| is_same_file_name(name, keep)) {
+            continue;
+        }
+        match is_regular_non_reparse_file(&path) {
+            Ok(true) => {}
+            Ok(false) => {
+                skipped += 1;
+                continue;
+            }
+            Err(source) => {
+                skipped += 1;
+                tracing::warn!(
+                    event = "update_old_installer_cleanup_failed",
+                    file = name,
+                    reason = %crate::diagnostics::redact_sensitive_info(&source.to_string()),
+                    "Could not inspect stale installer candidate"
+                );
+                continue;
+            }
+        }
+        match std::fs::remove_file(&path) {
+            Ok(()) => removed += 1,
+            Err(source) => {
+                skipped += 1;
+                tracing::warn!(
+                    event = "update_old_installer_cleanup_failed",
+                    file = name,
+                    os_error = ?source.raw_os_error(),
+                    "Could not remove stale update installer"
+                );
+            }
+        }
+    }
+
+    if removed > 0 || skipped > 0 {
+        tracing::info!(
+            event = "update_old_installers_cleaned",
+            removed,
+            skipped,
+            "Finished stale update installer cleanup"
+        );
+    }
+    (removed, skipped)
 }
 
 fn sha256_hex_digest(bytes: &[u8]) -> String {
@@ -163,12 +282,14 @@ where
     // and `download_to_partial` already verified size + SHA-256 on the streamed bytes. Avoid a
     // redundant full-file rehash of `temp_path` before rename; verify Windows PE version before
     // replacing `final_path`, then perform the single authoritative locked verification after rename.
-    finalize_partial_download_with(
+    let verified_path = finalize_partial_download_with(
         partial,
         update,
         &final_path,
         cancelled,
         true,
         verify_download,
-    )
+    )?;
+    cleanup_old_installers(&directory, &verified_path);
+    Ok(verified_path)
 }

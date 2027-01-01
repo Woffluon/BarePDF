@@ -10,6 +10,8 @@ use std::fs;
 #[cfg(windows)]
 use std::fs::OpenOptions;
 use std::io::{Read, Write};
+#[cfg(windows)]
+use std::os::windows::fs::OpenOptionsExt;
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -414,5 +416,90 @@ fn stream_verified_finalize_rejects_non_pe_before_replacing_final_file() {
         fs::read(&final_path).expect("existing installer untouched"),
         b"existing-installer"
     );
+    let _ = fs::remove_dir_all(directory);
+}
+
+#[test]
+fn cleanup_old_installers_removes_stale_matches_and_keeps_active_and_unrelated() {
+    let directory = temporary_directory();
+    assert!(fs::create_dir_all(&directory).is_ok());
+
+    let active = directory.join("BarePDF-Setup-x64-v1.34.0.exe");
+    let old_1 = directory.join("BarePDF-Setup-x64-v1.33.26.exe");
+    let old_2 = directory.join("BarePDF-Setup-x64-v1.33.27.exe");
+    let empty_ver = directory.join("BarePDF-Setup-x64-v.exe");
+    let unrelated = directory.join("notes.txt");
+    let other_exe = directory.join("other-tool.exe");
+    let dir_match = directory.join("BarePDF-Setup-x64-v1.0.0.exe");
+
+    for path in [&active, &old_1, &old_2, &empty_ver, &unrelated, &other_exe] {
+        fs::write(path, b"stub").expect("write test file");
+    }
+    fs::create_dir_all(&dir_match).expect("create dir matching installer pattern");
+
+    let (removed, skipped) = cleanup_old_installers(&directory, &active);
+    assert_eq!(removed, 2);
+    assert_eq!(skipped, 1);
+
+    assert!(active.exists(), "active installer must be preserved");
+    assert!(!old_1.exists(), "stale installer 1 must be removed");
+    assert!(!old_2.exists(), "stale installer 2 must be removed");
+    assert!(
+        empty_ver.exists(),
+        "empty version pattern must not be removed"
+    );
+    assert!(unrelated.exists(), "unrelated file must be preserved");
+    assert!(other_exe.exists(), "other exe must be preserved");
+    assert!(
+        dir_match.is_dir(),
+        "directory matching installer pattern must not be removed"
+    );
+
+    let _ = fs::remove_dir_all(directory);
+}
+
+#[test]
+fn cleanup_old_installers_handles_missing_directory_without_error() {
+    let missing_dir = temporary_directory().join("does-not-exist");
+    let active = missing_dir.join("BarePDF-Setup-x64-v1.34.0.exe");
+    let (removed, skipped) = cleanup_old_installers(&missing_dir, &active);
+    assert_eq!((removed, skipped), (0, 0));
+}
+
+#[cfg(windows)]
+#[test]
+fn cleanup_old_installers_skips_locked_stale_installer_and_symlink() {
+    let directory = temporary_directory();
+    assert!(fs::create_dir_all(&directory).is_ok());
+
+    let active = directory.join("BarePDF-Setup-x64-v1.34.0.exe");
+    let locked_old = directory.join("BarePDF-Setup-x64-v1.33.25.exe");
+    let removable_old = directory.join("BarePDF-Setup-x64-v1.33.26.exe");
+    let target = directory.join("target.bin");
+    let link_old = directory.join("BarePDF-Setup-x64-v1.33.24.exe");
+
+    fs::write(&active, b"active").expect("write active");
+    fs::write(&locked_old, b"locked").expect("write locked old");
+    fs::write(&removable_old, b"removable").expect("write removable old");
+    fs::write(&target, b"target").expect("write target");
+
+    let symlink_created = std::os::windows::fs::symlink_file(&target, &link_old).is_ok();
+
+    let lock = OpenOptions::new()
+        .read(true)
+        .share_mode(super::stream::FILE_SHARE_READ)
+        .open(&locked_old)
+        .expect("hold read lock without share delete");
+
+    let (removed, skipped) = cleanup_old_installers(&directory, &active);
+    drop(lock);
+
+    assert_eq!(removed, 1);
+    assert_eq!(skipped, if symlink_created { 2 } else { 1 });
+    assert!(active.exists());
+    assert!(locked_old.exists());
+    assert!(!removable_old.exists());
+    assert!(target.exists());
+
     let _ = fs::remove_dir_all(directory);
 }

@@ -483,6 +483,13 @@ fn run_worker(
             }
             UpdateCommand::Install { path, update } => {
                 crate::diagnostics::ensure_update_logging();
+                let file = download::safe_file_label(&path);
+                tracing::info!(
+                    event = "update_install_started",
+                    version = %update.version(),
+                    file,
+                    "Starting verified update installer launch"
+                );
                 match download::verify_download(&path, &update).and_then(|()| {
                     transport::check_cancelled(cancelled)?;
                     launch_installer(&path).map_err(|source| UpdateFailure::Platform {
@@ -490,8 +497,26 @@ fn run_worker(
                         source,
                     })
                 }) {
-                    Ok(()) => UpdateEvent::InstallerStarted,
-                    Err(error) => UpdateEvent::Error(error),
+                    Ok(()) => {
+                        tracing::info!(
+                            event = "update_installer_launched",
+                            version = %update.version(),
+                            file,
+                            "Verified update installer launched successfully"
+                        );
+                        UpdateEvent::InstallerStarted
+                    }
+                    Err(error) => {
+                        let reason = crate::diagnostics::redact_sensitive_info(&error.to_string());
+                        tracing::warn!(
+                            event = "update_install_failed",
+                            version = %update.version(),
+                            file,
+                            reason = %reason,
+                            "Verified update installer launch failed"
+                        );
+                        UpdateEvent::Error(error)
+                    }
                 }
             }
             UpdateCommand::Shutdown => UpdateEvent::Error(UpdateFailure::Cancelled),

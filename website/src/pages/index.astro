@@ -36,57 +36,71 @@ const downloadMetrics = await getDownloadMetrics();
 
   <FeatureGrid />
 
-  <section class="home-activity-section" aria-labelledby="activity-heading">
+  <section class="home-activity-section" data-section="activity" aria-labelledby="activity-heading">
     <div class="container">
-      <div class="activity-header">
-        <div>
-          <span class="badge badge-accent">
-            <span data-i18n data-en="Live Git Stream" data-tr="Canlı Git Akışı">Live Git Stream</span>
-          </span>
-          <h2 id="activity-heading" class="activity-title" data-i18n data-en="Recent Repository Activity" data-tr="Son Geliştirme Hareketleri">
-            Recent Repository Activity
-          </h2>
-          <p class="activity-subtitle" data-i18n
-            data-en="Synchronized directly from the default branch on every site deployment."
-            data-tr="Her site dağıtımında varsayılan daldan doğrudan güncellenir.">
-            Synchronized directly from the default branch on every site deployment.
-          </p>
-        </div>
-        <a href={`${baseUrl}/changelog`} class="btn btn-secondary">
-          <span data-i18n data-en="View Full Changelog" data-tr="Tüm Değişiklikleri Gör">View Full Changelog</span>
-        </a>
-      </div>
+      <div class="activity-shell rule-strong" data-reveal>
+        <div class="activity-grid">
+          <div class="activity-index-col">
+            <span class="index-label tabular" data-i18n data-en="Live Git Stream" data-tr="Canlı Git Akışı">
+              Live Git Stream
+            </span>
+          </div>
+          <div class="activity-content-col">
+            <div class="activity-header">
+              <div>
+                <h2 id="activity-heading" class="activity-title" data-i18n data-en="Recent Repository Activity" data-tr="Son Geliştirme Hareketleri">
+                  Recent Repository Activity
+                </h2>
+                <p class="activity-subtitle" data-i18n
+                  data-en="Synchronized directly from the default branch on every site deployment."
+                  data-tr="Her site dağıtımında varsayılan daldan doğrudan güncellenir.">
+                  Synchronized directly from the default branch on every site deployment.
+                </p>
+              </div>
+              <a href={`${baseUrl}/changelog`} class="btn btn-secondary btn-sm-flat">
+                <span data-i18n data-en="View Full Changelog" data-tr="Tüm Değişiklikler">View Full Changelog</span>
+              </a>
+            </div>
 
-      <CommitList commits={recentCommits} />
+            <CommitList commits={recentCommits} />
+          </div>
+        </div>
+      </div>
     </div>
   </section>
 
-  <section class="docs-cta-section" aria-labelledby="docs-cta-title">
-    <div class="container docs-cta-box">
-      <div class="cta-text">
-        <span class="badge badge-accent">
-          <span data-i18n data-en="Documentation & Guides" data-tr="Belgeler ve Rehberler">Documentation & Guides</span>
-        </span>
-        <h2 id="docs-cta-title" class="cta-title" data-i18n data-en="Explore the Technical Guides" data-tr="Teknik Rehberleri İnceleyin">
-          Explore the Technical Guides
-        </h2>
-        <p class="cta-desc" data-i18n
-          data-en="Whether you are configuring desktop shortcuts or compiling from source with Cargo and PDFium, consult our documentation."
-          data-tr="İster klavye kısayollarını özelleştirin, ister Cargo ve PDFium ile kaynaktan derleme yapın; kılavuzlarımıza göz atın.">
-          Whether you are configuring desktop shortcuts or compiling from source with Cargo and PDFium, consult our documentation.
-        </p>
-      </div>
+  <section class="docs-cta-section" data-section="docs-cta" aria-labelledby="docs-cta-title">
+    <div class="container">
+      <div class="docs-cta-shell rule-strong" data-reveal>
+        <div class="docs-cta-grid">
+          <div class="docs-cta-index-col">
+            <span class="index-label tabular" data-i18n data-en="Documentation" data-tr="Belgeler">
+              Documentation
+            </span>
+          </div>
+          <div class="docs-cta-content-col">
+            <h2 id="docs-cta-title" class="cta-title" data-i18n data-en="Explore the Technical Guides" data-tr="Teknik Rehberleri İnceleyin">
+              Explore the Technical Guides
+            </h2>
+            <p class="cta-desc" data-i18n
+              data-en="Whether you are configuring desktop shortcuts or compiling from source with Cargo and PDFium, consult our documentation."
+              data-tr="İster klavye kısayollarını düzenleyin, ister Cargo ve PDFium ile kaynaktan derleyin. Kılavuzlar burada.">
+              Whether you are configuring desktop shortcuts or compiling from source with Cargo and PDFium, consult our documentation.
+            </p>
 
-      <div class="cta-buttons">
-        <a href={`${baseUrl}/docs/user/getting-started`} class="btn btn-primary">
-          <span data-i18n data-en="User Guide" data-tr="Kullanıcı Rehberi">User Guide</span>
-        </a>
-        <a href={`${baseUrl}/docs/developer/building`} class="btn btn-secondary">
-          <span data-i18n data-en="Developer Guide" data-tr="Geliştirici Rehberi">Developer Guide</span>
-        </a>
-        <a href={`${baseUrl}/docs/user/keyboard-shortcuts`} class="btn btn-secondary">
-          <span data-i18n data-en="Shortcuts Reference" data-tr="Kısayol Başvurusu">Shortcuts Reference</span>
-        </a>
+            <div class="cta-buttons">
+              <a href={`${baseUrl}/docs/user/getting-started`} class="btn btn-primary btn-sm-flat">
+                <span data-i18n data-en="User Guide" data-tr="Kullanıcı Rehberi">User Guide</span>
+              </a>
+              <a href={`${baseUrl}/docs/developer/building`} class="btn btn-secondary btn-sm-flat">
+                <span data-i18n data-en="Developer Guide" data-tr="Geliştirici Rehberi">Developer Guide</span>
+              </a>
+              <a href={`${baseUrl}/docs/user/keyboard-shortcuts`} class="btn btn-secondary btn-sm-flat">
+                <span data-i18n data-en="Shortcuts Reference" data-tr="Kısayol Başvurusu">Shortcuts Reference</span>
+              </a>
+            </div>
+          </div>
+        </div>
       </div>
     </div>
   </section>
@@ -94,83 +108,107 @@ const downloadMetrics = await getDownloadMetrics();
 
 <style>
   .home-activity-section {
-    padding: 3rem 0 4.5rem;
+    padding: 0 0 4.5rem;
+  }
+
+  .activity-shell,
+  .docs-cta-shell {
+    padding-top: 2rem;
+  }
+
+  .activity-grid,
+  .docs-cta-grid {
+    display: grid;
+    grid-template-columns: repeat(12, minmax(0, 1fr));
+    gap: clamp(1.5rem, 3vw, 2.5rem);
+  }
+
+  .activity-index-col,
+  .docs-cta-index-col {
+    grid-column: span 3;
+  }
+
+  .index-label {
+    font-size: 0.72rem;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.08em;
+    color: var(--color-accent-text);
+  }
+
+  .activity-content-col,
+  .docs-cta-content-col {
+    grid-column: span 9;
   }
 
   .activity-header {
     display: flex;
     align-items: flex-end;
     justify-content: space-between;
-    margin-bottom: 2rem;
+    margin-bottom: 1.75rem;
     gap: 1.5rem;
   }
 
   .activity-title {
-    font-size: clamp(1.5rem, 3vw, 2rem);
-    font-weight: 800;
-    margin-top: 0.5rem;
-    margin-bottom: 0.25rem;
+    font-size: var(--text-h2);
+    font-weight: 450;
+    margin: 0 0 0.45rem;
     letter-spacing: -0.03em;
   }
 
   .activity-subtitle {
-    font-size: 0.9375rem;
+    font-size: 0.95rem;
     color: var(--color-text-muted);
     margin: 0;
   }
 
   .docs-cta-section {
-    padding: 1rem 0 5rem;
-  }
-
-  .docs-cta-box {
-    background-color: var(--color-surface);
-    border: 1px solid var(--color-border);
-    border-radius: var(--radius-lg);
-    padding: 2.75rem 3rem;
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 2.5rem;
-    box-shadow: var(--shadow-sm);
+    padding: 0 0 5.5rem;
   }
 
   .cta-title {
-    font-size: clamp(1.5rem, 3vw, 2rem);
-    font-weight: 800;
-    margin-top: 0.6rem;
-    margin-bottom: 0.5rem;
+    font-size: var(--text-h2);
+    font-weight: 450;
+    margin: 0 0 0.65rem;
     letter-spacing: -0.03em;
   }
 
   .cta-desc {
-    font-size: 1rem;
+    font-size: 0.975rem;
     color: var(--color-text-muted);
-    margin: 0;
-    max-width: 540px;
-    line-height: 1.55;
+    margin: 0 0 1.75rem;
+    max-width: 58ch;
+    line-height: 1.6;
   }
 
   .cta-buttons {
     display: flex;
     flex-wrap: wrap;
     gap: 0.75rem;
+  }
+
+  .btn-sm-flat {
+    border-radius: var(--radius-sm);
+    padding: 0.6rem 1.05rem;
+    font-size: 0.875rem;
     flex-shrink: 0;
   }
 
-  @media (max-width: 800px) {
+  @media (max-width: 900px) {
+    .activity-index-col,
+    .activity-content-col,
+    .docs-cta-index-col,
+    .docs-cta-content-col {
+      grid-column: span 12;
+    }
+
     .activity-header {
       flex-direction: column;
       align-items: flex-start;
     }
-    .docs-cta-box {
-      flex-direction: column;
-      align-items: flex-start;
-      padding: 2rem;
-    }
-    .cta-buttons {
-      width: 100%;
-    }
+  }
+
+  @media (max-width: 600px) {
     .cta-buttons .btn {
       width: 100%;
     }

@@ -1,4 +1,6 @@
 ---
+const baseUrl = import.meta.env.BASE_URL.replace(/\/$/, '');
+
 interface RefusalItem {
   number: string;
   refusal: string;
@@ -14,7 +16,7 @@ const refusals: readonly RefusalItem[] = [
     refusal: 'No Telemetry or Analytics SDKs',
     trRefusal: "Telemetri ve Analitik SDK'sı Yok",
     explanation: 'Zero analytics libraries, zero usage pings, and zero tracking identifiers. Reading state and file paths remain on your local machine.',
-    trExplanation: 'Sıfır analitik kütüphanesi, sıfır kullanım sinyali ve sıfır takip kimliği. Okuma durumu ve dosya yolları yalnızca yerel makinenizde kalır.',
+    trExplanation: 'Sıfır analitik kütüphanesi, sıfır kullanım sinyali ve sıfır takip kimliği. Okuma durumu ve dosya yolları yalnızca bilgisayarınızda kalır.',
     codeSource: 'crates/barepdf-platform-windows',
   },
   {
@@ -22,56 +24,65 @@ const refusals: readonly RefusalItem[] = [
     refusal: 'No Accounts or Login Gates',
     trRefusal: 'Hesap veya Oturum Engeli Yok',
     explanation: 'No registration prompts, license servers, or subscription timers. Launching BarePDF opens local files directly.',
-    trExplanation: 'Kayıt ekranları, lisans sunucuları veya abonelik sayaçları bulunmaz. BarePDF açıldığında doğrudan yerel dosyaları görüntüler.',
+    trExplanation: 'Kayıt ekranları, lisans sunucuları veya abonelik sayaçları bulunmaz. BarePDF açıldığında doğrudan yerel dosyaları açar.',
     codeSource: 'apps/barepdf/src/presentation/state.rs',
   },
   {
     number: '03',
     refusal: 'No Ads or AI Upsell Prompts',
-    trRefusal: 'Reklam ve Yapay Zekâ Satış İstemi Yok',
+    trRefusal: 'Reklam ve Satış İstemi Yok',
     explanation: 'No promotional banners, sidebar upsells, or modal upgrade dialogs. Every pixel of interface space serves document reading and page tools.',
-    trExplanation: 'Tanıtım afişleri, kenar çubuğu reklamları veya sürüm yükseltme pencereleri yer almaz. Arayüzün tamamı belge okumaya ve sayfa araçlarına ayrılır.',
+    trExplanation: 'Tanıtım afişleri, kenar çubuğu reklamları veya sürüm yükseltme pencereleri yoktur. Arayüzün tamamı belge okumaya ve sayfa araçlarına ayrılır.',
     codeSource: 'crates/barepdf-ui',
   },
   {
     number: '04',
     refusal: 'Offline by Default Execution',
-    trRefusal: 'Varsayılan Olarak Çevrimdışı Çalışma',
+    trRefusal: 'Varsayılan Çevrimdışı Çalışma',
     explanation: 'Parsing, rendering, annotations, and page tools execute locally on CPU. Network calls remain disabled until you explicitly opt in to update checks, which verify Ed25519 signatures and SHA-256 hashes.',
-    trExplanation: 'Ayrıştırma, işleme, not alma ve sayfa araçları yalnızca yerel CPU üzerinde çalışır. Güncelleme denetimleri varsayılan olarak kapalıdır; yalnızca siz etkinleştirdiğinizde Ed25519 imzası ve SHA-256 özetiyle doğrulanır.',
+    trExplanation: 'Ayrıştırma, işleme, not alma ve sayfa araçları yalnızca yerel CPU üzerinde çalışır. Güncelleme denetimleri kapalıdır; yalnızca siz açtığınızda Ed25519 imzası ve SHA-256 özetiyle doğrulanır.',
     codeSource: 'apps/barepdf/src/infrastructure/update',
   },
 ];
 ---
 
-<section class="philosophy-section" aria-labelledby="philosophy-heading">
+<section class="philosophy-section" data-section="philosophy" aria-labelledby="philosophy-heading">
   <div class="container">
-    <div class="philosophy-box">
-      <div class="philosophy-header">
-        <span class="badge badge-accent">
-          <span data-i18n data-en="Engineering Stance" data-tr="Mühendislik Duruşu">Engineering Stance</span>
-        </span>
-        <h2 id="philosophy-heading" class="philosophy-title" data-i18n data-en="What BarePDF Deliberately Omits" data-tr="BarePDF'in Bilinçli Olarak Dışarıda Bıraktıkları">
-          What BarePDF Deliberately Omits
-        </h2>
-        <p class="philosophy-subtitle" data-i18n
-          data-en="Desktop document software routinely bundles cloud accounts, telemetry collectors, and background services. BarePDF enforces four architectural exclusions directly in code."
-          data-tr="Masaüstü belge yazılımları genellikle bulut hesapları, telemetri toplayıcıları ve arka plan servisleri taşır. BarePDF dört mimari sınırı doğrudan kod düzeyinde uygular.">
-          Desktop document software routinely bundles cloud accounts, telemetry collectors, and background services. BarePDF enforces four architectural exclusions directly in code.
-        </p>
-      </div>
+    <div class="philosophy-shell rule-strong" data-reveal>
+      <div class="philosophy-grid">
+        <div class="philosophy-index-col">
+          <span class="index-label tabular" data-i18n data-en="Engineering Stance" data-tr="Mühendislik Duruşu">
+            Engineering Stance
+          </span>
+          <a href={`${baseUrl}/manifesto`} class="manifesto-inline-link">
+            <span data-i18n data-en="Read full manifesto" data-tr="Bildirinin tamamını oku">Read full manifesto</span>
+            <span aria-hidden="true"> →</span>
+          </a>
+        </div>
 
-      <div class="refusals-grid">
-        {refusals.map((item) => (
-          <div class="refusal-item">
-            <div class="refusal-top">
-              <span class="refusal-num">{item.number}</span>
-              <span class="refusal-source"><code>{item.codeSource}</code></span>
-            </div>
-            <h3 class="refusal-title" data-i18n data-en={item.refusal} data-tr={item.trRefusal}>{item.refusal}</h3>
-            <p class="refusal-desc" data-i18n data-en={item.explanation} data-tr={item.trExplanation}>{item.explanation}</p>
+        <div class="philosophy-content-col">
+          <h2 id="philosophy-heading" class="philosophy-title" data-i18n data-en="What BarePDF Deliberately Omits" data-tr="BarePDF'in Bilinçli Olarak Dışarıda Bıraktıkları">
+            What BarePDF Deliberately Omits
+          </h2>
+          <p class="philosophy-subtitle" data-i18n
+            data-en="Desktop document software routinely bundles cloud accounts, telemetry collectors, and background services. BarePDF enforces four architectural exclusions directly in code."
+            data-tr="Masaüstü belge yazılımları çoğu zaman bulut hesapları, telemetri toplayıcıları ve arka plan servisleriyle gelir. BarePDF dört mimari sınırı doğrudan kod düzeyinde uygular.">
+            Desktop document software routinely bundles cloud accounts, telemetry collectors, and background services. BarePDF enforces four architectural exclusions directly in code.
+          </p>
+
+          <div class="refusals-ledger">
+            {refusals.map((item) => (
+              <div class="refusal-row rule-hairline" data-reveal>
+                <div class="refusal-num-col tabular">{item.number}</div>
+                <div class="refusal-copy-col">
+                  <h3 class="refusal-title" data-i18n data-en={item.refusal} data-tr={item.trRefusal}>{item.refusal}</h3>
+                  <p class="refusal-desc" data-i18n data-en={item.explanation} data-tr={item.trExplanation}>{item.explanation}</p>
+                  <code class="refusal-source">{item.codeSource}</code>
+                </div>
+              </div>
+            ))}
           </div>
-        ))}
+        </div>
       </div>
     </div>
   </div>
@@ -79,75 +90,85 @@ const refusals: readonly RefusalItem[] = [
 
 <style>
   .philosophy-section {
-    padding: 2.5rem 0 4rem;
+    padding: 0 0 4.5rem;
   }
 
-  .philosophy-box {
-    background-color: var(--color-surface);
-    border: 1px solid var(--color-border);
-    border-radius: var(--radius-lg);
-    padding: 2.75rem;
-    box-shadow: var(--shadow-sm);
+  .philosophy-shell {
+    padding-top: 2rem;
   }
 
-  .philosophy-header {
-    max-width: 680px;
-    margin-bottom: 2.5rem;
+  .philosophy-grid {
+    display: grid;
+    grid-template-columns: repeat(12, minmax(0, 1fr));
+    gap: clamp(1.5rem, 3vw, 2.5rem);
+  }
+
+  .philosophy-index-col {
+    grid-column: span 3;
+    display: flex;
+    flex-direction: column;
+    gap: 1rem;
+  }
+
+  .index-label {
+    font-size: 0.72rem;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.08em;
+    color: var(--color-accent-text);
+  }
+
+  .manifesto-inline-link {
+    font-size: 0.875rem;
+    font-weight: 550;
+    color: var(--color-accent-text);
+    align-self: flex-start;
+  }
+
+  .philosophy-content-col {
+    grid-column: span 9;
   }
 
   .philosophy-title {
-    font-size: clamp(1.75rem, 3.5vw, 2.35rem);
-    font-weight: 800;
-    margin-top: 0.75rem;
-    margin-bottom: 0.75rem;
+    font-size: var(--text-h2);
+    font-weight: 450;
     letter-spacing: -0.03em;
+    margin: 0 0 0.75rem;
   }
 
   .philosophy-subtitle {
-    font-size: 1.05rem;
+    font-size: 0.975rem;
     color: var(--color-text-muted);
-    line-height: 1.55;
-    margin: 0;
+    line-height: 1.6;
+    margin: 0 0 2rem;
+    max-width: 62ch;
   }
 
-  .refusals-grid {
+  .refusals-ledger {
     display: grid;
-    grid-template-columns: repeat(2, 1fr);
-    gap: 2rem;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    column-gap: 2.5rem;
+    border-bottom: 1px solid var(--color-rule);
   }
 
-  .refusal-item {
-    display: flex;
-    flex-direction: column;
-    padding: 1.5rem;
-    background-color: var(--color-surface-subtle);
-    border: 1px solid var(--color-border-subtle);
-    border-radius: var(--radius-md);
+  .refusal-row {
+    display: grid;
+    grid-template-columns: 2.25rem minmax(0, 1fr);
+    gap: 0.75rem;
+    padding: 1.4rem 0;
   }
 
-  .refusal-top {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    margin-bottom: 0.75rem;
-  }
-
-  .refusal-num {
-    font-family: var(--font-mono);
-    font-size: 0.85rem;
-    font-weight: 700;
-    color: var(--color-accent);
-  }
-
-  .refusal-source code {
-    font-size: 0.75rem;
-    color: var(--color-text-dim);
+  .refusal-num-col {
+    font-size: 0.8rem;
+    font-weight: 600;
+    color: var(--color-accent-text);
+    padding-top: 0.15rem;
   }
 
   .refusal-title {
-    font-size: 1.15rem;
-    font-weight: 700;
-    margin-bottom: 0.5rem;
+    font-size: 1.075rem;
+    font-weight: 600;
+    margin: 0 0 0.45rem;
     color: var(--color-text);
     line-height: 1.3;
   }
@@ -155,17 +176,26 @@ const refusals: readonly RefusalItem[] = [
   .refusal-desc {
     font-size: 0.925rem;
     color: var(--color-text-muted);
-    line-height: 1.55;
-    margin-bottom: 0;
+    line-height: 1.6;
+    margin: 0 0 0.65rem;
   }
 
-  @media (max-width: 768px) {
-    .philosophy-box {
-      padding: 1.5rem;
+  .refusal-source {
+    font-size: 0.72rem;
+    color: var(--color-text-dim);
+    background: transparent;
+    border: none;
+    padding: 0;
+  }
+
+  @media (max-width: 900px) {
+    .philosophy-index-col,
+    .philosophy-content-col {
+      grid-column: span 12;
     }
-    .refusals-grid {
+
+    .refusals-ledger {
       grid-template-columns: 1fr;
-      gap: 1.25rem;
     }
   }
 </style>

@@ -77,6 +77,7 @@ pub(crate) fn handle_update_event(
                     diagnostics::warn_redacted(DiagnosticEvent::Update, &error);
                     app.update.mark_failed();
                     render_update_ui(window, &app);
+                    window.set_toast_visible(false);
                     show_banner(window, error.to_string(), false);
                     return;
                 }
@@ -101,13 +102,39 @@ pub(crate) fn handle_update_event(
         UpdateEvent::Error(error) => {
             diagnostics::warn_redacted(DiagnosticEvent::Update, &error);
             app.update.mark_failed();
+            let language = app.preferences.language.resolve();
+            render_update_ui(window, &app);
+            let detail = format_update_error_summary(language, &error);
+            window.set_update_status(SharedString::from(detail.as_str()));
+            window.set_toast_message(SharedString::from(detail.as_str()));
+            return;
         }
     }
     render_update_ui(window, &app);
 }
 
+pub(crate) fn sync_toast_i18n(window: &AppWindow, language: ResolvedLanguage) {
+    window.set_text_toast_title_update(SharedString::from(barepdf_i18n::t(
+        language,
+        "toast.title.update",
+    )));
+    window.set_text_toast_title_error(SharedString::from(barepdf_i18n::t(
+        language,
+        "toast.title.error",
+    )));
+    window.set_text_toast_title_success(SharedString::from(barepdf_i18n::t(
+        language,
+        "toast.title.success",
+    )));
+    window.set_text_toast_title_info(SharedString::from(barepdf_i18n::t(
+        language,
+        "toast.title.info",
+    )));
+}
+
 pub(crate) fn render_update_ui(window: &AppWindow, app: &AppState) {
     let language = app.preferences.language.resolve();
+    sync_toast_i18n(window, language);
     let (status, action, enabled, show_banner) = match app.update.ui_state() {
         UpdateUiState::Ready => (
             barepdf_i18n::t(language, "updates.status.ready").to_string(),
@@ -150,24 +177,68 @@ pub(crate) fn render_update_ui(window: &AppWindow, app: &AppState) {
             window.set_toast_visible(true);
             return;
         }
-        UpdateUiState::Installing => (
-            barepdf_i18n::t(language, "updates.status.installing").to_string(),
-            "",
-            false,
-            false,
-        ),
-        UpdateUiState::Verified => (
-            barepdf_i18n::t(language, "updates.status.verified").to_string(),
-            barepdf_i18n::t(language, "updates.action.install"),
-            true,
-            true,
-        ),
-        UpdateUiState::Error => (
-            barepdf_i18n::t(language, "updates.status.error").to_string(),
-            "",
-            false,
-            false,
-        ),
+        UpdateUiState::Installing => {
+            let status = barepdf_i18n::t(language, "updates.status.installing");
+            let title = barepdf_i18n::t(language, "updates.toast.title");
+            window.set_update_status(SharedString::from(status));
+            window.set_update_action_label(SharedString::default());
+            window.set_update_action_enabled(false);
+            window.set_toast_title(SharedString::from(title));
+            window.set_toast_kind(1);
+            window.set_toast_message(SharedString::from(status));
+            window.set_toast_action_label(SharedString::default());
+            window.set_toast_action_enabled(false);
+            window.set_toast_progress(1.0);
+            window.set_toast_show_progress(true);
+            window.set_toast_visible(true);
+            return;
+        }
+        UpdateUiState::Verified => {
+            let status = barepdf_i18n::t(language, "updates.status.verified");
+            let action = barepdf_i18n::t(language, "updates.action.install");
+            let title = barepdf_i18n::t(language, "updates.toast.ready_title");
+            window.set_update_status(SharedString::from(status));
+            window.set_update_action_label(SharedString::from(action));
+            window.set_update_action_enabled(true);
+            window.set_toast_title(SharedString::from(title));
+            window.set_toast_kind(1);
+            window.set_toast_message(SharedString::from(status));
+            window.set_toast_action_label(SharedString::from(action));
+            window.set_toast_action_enabled(true);
+            window.set_toast_progress(0.0);
+            window.set_toast_show_progress(false);
+            window.set_toast_visible(true);
+            window.set_banner_text(SharedString::from(status));
+            window.set_banner_can_retry(false);
+            window.set_banner_update_action(true);
+            window.set_banner_action_label(SharedString::from(action));
+            window.set_banner_action_enabled(true);
+            window.set_banner_visible(true);
+            return;
+        }
+        UpdateUiState::Error => {
+            let status = barepdf_i18n::t(language, "updates.status.error");
+            let action = barepdf_i18n::t(language, "action.retry");
+            let title = barepdf_i18n::t(language, "updates.toast.error_title");
+            window.set_update_status(SharedString::from(status));
+            window.set_update_action_label(SharedString::from(action));
+            window.set_update_action_enabled(true);
+            if window.get_banner_update_action() {
+                window.set_banner_update_action(false);
+                window.set_banner_action_label(SharedString::default());
+                window.set_banner_action_enabled(false);
+                window.set_banner_visible(false);
+            }
+            window.set_toast_title(SharedString::from(title));
+            window.set_toast_kind(2);
+            window.set_toast_message(SharedString::from(status));
+            window.set_toast_action_label(SharedString::from(action));
+            window.set_toast_action_enabled(true);
+            window.set_toast_progress(0.0);
+            window.set_toast_show_progress(false);
+            window.set_toast_visible(true);
+            return;
+        }
         UpdateUiState::Available => {
             let Some((status, action)) = available_update_ui(app, language) else {
                 return;
@@ -241,25 +312,37 @@ fn available_update_ui(
     Some((status, action))
 }
 
+fn format_update_error_summary(
+    language: ResolvedLanguage,
+    error: &impl std::fmt::Display,
+) -> String {
+    let base = barepdf_i18n::t(language, "updates.status.error");
+    let raw = error.to_string();
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return base.to_string();
+    }
+    let summary: String = trimmed.chars().take(160).collect();
+    if trimmed.chars().count() > 160 {
+        format!("{base} {summary}…")
+    } else {
+        format!("{base} {summary}")
+    }
+}
+
 fn downloading_update_ui(
     app: &AppState,
     language: ResolvedLanguage,
 ) -> (String, f32, String, &'static str) {
     const BYTES_PER_MIB: f64 = 1024.0 * 1024.0;
-    let title = match language {
-        ResolvedLanguage::Turkish => "Güncelleme",
-        ResolvedLanguage::English => "Update",
-    };
+    let title = barepdf_i18n::t(language, "updates.toast.title");
     let Some((update, progress)) = app.update.downloading_progress() else {
         let msg = barepdf_i18n::t(language, "updates.status.downloading").to_string();
         return (msg, 0.0, String::new(), title);
     };
     let version_diff = format!("v{CURRENT_VERSION} → v{}", update.version());
     if progress.verifying {
-        let msg = match language {
-            ResolvedLanguage::Turkish => "Bütünlük doğrulanıyor...",
-            ResolvedLanguage::English => "Verifying integrity...",
-        };
+        let msg = barepdf_i18n::t(language, "updates.status.verifying");
         return (msg.to_string(), 1.0, version_diff, title);
     }
     if progress.total > 0 {
@@ -276,20 +359,13 @@ fn downloading_update_ui(
                 .min(100),
         )
         .unwrap_or(100);
-        let msg = match language {
-            ResolvedLanguage::Turkish => {
-                format!("İndiriliyor... {downloaded_mb:.1} / {total_mb:.1} MB ({pct}%)")
-            }
-            ResolvedLanguage::English => {
-                format!("Downloading... {downloaded_mb:.1} / {total_mb:.1} MB ({pct}%)")
-            }
-        };
+        let msg = barepdf_i18n::t(language, "updates.status.downloading_progress")
+            .replace("{downloaded}", &format!("{downloaded_mb:.1}"))
+            .replace("{total}", &format!("{total_mb:.1}"))
+            .replace("{pct}", &pct.to_string());
         return (msg, progress.fraction(), version_diff, title);
     }
-    let msg = match language {
-        ResolvedLanguage::Turkish => "İndiriliyor...",
-        ResolvedLanguage::English => "Downloading...",
-    };
+    let msg = barepdf_i18n::t(language, "updates.status.downloading_short");
     (msg.to_string(), 0.0, version_diff, title)
 }
 
@@ -514,9 +590,91 @@ mod tests {
                 &prefs_path,
             );
             assert!(!window.get_toast_show_progress());
-            assert!(!window.get_toast_visible());
+            assert!(window.get_toast_visible());
             assert!((window.get_toast_progress() - 0.0).abs() < 1e-6);
+            assert_eq!(window.get_toast_kind(), 1);
+            assert_eq!(
+                window.get_toast_action_label().as_str(),
+                barepdf_i18n::t(ResolvedLanguage::English, "updates.action.install")
+            );
+            assert!(window.get_toast_action_enabled());
             assert!(window.get_banner_visible());
+        });
+    }
+
+    #[test]
+    fn render_update_ui_keeps_verified_installing_and_error_visible() {
+        crate::presentation::test_support::run_on_ui_thread(|| {
+            let window = AppWindow::new().expect("slint app window");
+            let temp_dir = tempfile::tempdir().expect("temp dir");
+            let prefs_path = temp_dir.path().join("preferences.json");
+            let preferences = UserPreferences {
+                language: barepdf_i18n::Language::Turkish,
+                ..Default::default()
+            };
+            let state = Rc::new(RefCell::new(AppState::new(preferences)));
+
+            // 1. Verified keeps toast & banner persistent with install-and-restart action.
+            assert!(state.borrow_mut().update.begin_check());
+            let update = VerifiedUpdate::for_test("2.0.0", "a".repeat(64), 1024);
+            handle_update_event(
+                UpdateEvent::Available(update.clone()),
+                &window,
+                &state,
+                &prefs_path,
+            );
+            assert!(state.borrow_mut().update.begin_download().is_some());
+            handle_update_event(
+                UpdateEvent::Downloaded {
+                    path: std::path::PathBuf::from("/tmp/BarePDF-Setup.exe"),
+                    update,
+                },
+                &window,
+                &state,
+                &prefs_path,
+            );
+            assert!(window.get_toast_visible());
+            assert!(!window.get_toast_show_progress());
+            assert_eq!(window.get_toast_kind(), 1);
+            assert_eq!(
+                window.get_toast_action_label().as_str(),
+                barepdf_i18n::t(ResolvedLanguage::Turkish, "updates.action.install")
+            );
+            assert!(window.get_toast_action_enabled());
+            assert!(window.get_banner_visible());
+
+            // 2. Installing keeps toast visible with progress indicator.
+            assert!(state.borrow_mut().update.begin_install().is_some());
+            render_update_ui(&window, &state.borrow());
+            assert_eq!(state.borrow().update.ui_state(), UpdateUiState::Installing);
+            assert!(window.get_toast_visible());
+            assert!(window.get_toast_show_progress());
+            assert!((window.get_toast_progress() - 1.0).abs() < 1e-6);
+            assert_eq!(
+                window.get_toast_message().as_str(),
+                barepdf_i18n::t(ResolvedLanguage::Turkish, "updates.status.installing")
+            );
+
+            // 3. Error never silently hides toast; shows kind=2, error summary, and retry action.
+            handle_update_event(
+                UpdateEvent::Error(UpdateFailure::Rejected("signature mismatch")),
+                &window,
+                &state,
+                &prefs_path,
+            );
+            assert_eq!(state.borrow().update.ui_state(), UpdateUiState::Error);
+            assert!(window.get_toast_visible());
+            assert!(!window.get_toast_show_progress());
+            assert_eq!(window.get_toast_kind(), 2);
+            assert!(window
+                .get_toast_message()
+                .as_str()
+                .contains("signature mismatch"));
+            assert_eq!(
+                window.get_toast_action_label().as_str(),
+                barepdf_i18n::t(ResolvedLanguage::Turkish, "action.retry")
+            );
+            assert!(window.get_toast_action_enabled());
         });
     }
 

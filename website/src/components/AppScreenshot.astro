@@ -2,44 +2,54 @@
 const baseUrl = import.meta.env.BASE_URL.replace(/\/$/, "");
 ---
 
-<section class="screenshot-section" aria-label="Application Interface View">
+<section class="screenshot-section" data-section="screenshot" aria-label="Application Interface View">
   <div class="container">
-    <div class="screenshot-frame">
-      <div class="frame-bar" aria-hidden="true">
-        <span class="frame-dot"></span>
-        <span class="frame-dot"></span>
-        <span class="frame-dot"></span>
-        <span class="frame-title">BarePDF — Native Windows Interface</span>
+    <figure class="screenshot-figure" data-reveal>
+      <div class="screenshot-frame">
+        <div class="frame-bar" aria-hidden="true">
+          <div class="frame-meta-left">
+            <span class="frame-title tabular">BarePDF — Native Windows 11 Interface</span>
+          </div>
+          <span class="frame-scale tabular">1:1 Capture</span>
+        </div>
+        <picture class="screenshot-picture">
+          <img
+            src={`${baseUrl}/images/app-interface.webp`}
+            alt="BarePDF desktop PDF reader showing a dark Fluent-style command bar, thumbnail sidebar, and report document"
+            width="1919"
+            height="1031"
+            loading="eager"
+            decoding="async"
+            class="screenshot-img"
+          />
+        </picture>
       </div>
-      <picture class="screenshot-picture">
-        <img
-          src={`${baseUrl}/images/app-interface.webp`}
-          alt="BarePDF desktop PDF reader showing a dark Fluent-style command bar, thumbnail sidebar, and report document"
-          width="1919"
-          height="1031"
-          loading="eager"
-          decoding="async"
-          class="screenshot-img"
-        />
-      </picture>
-    </div>
-    <p class="screenshot-caption" data-i18n
-      data-en="Actual release interface running on Windows 11. Fluent dark theme, integrated thumbnail navigation, and keyboard-driven HUD."
-      data-tr="Windows 11 üzerinde çalışan gerçek sürüm arayüzü. Fluent koyu tema, entegre küçük resim gezintisi ve klavye odaklı komut paleti.">
-      Actual release interface running on Windows 11. Fluent dark theme, integrated thumbnail navigation, and keyboard-driven HUD.
-    </p>
+      <figcaption class="screenshot-caption">
+        <span
+          data-i18n
+          data-en="Actual release build running on Windows 11. Fluent dark theme, integrated thumbnail navigation, and keyboard-driven HUD."
+          data-tr="Windows 11 üzerinde çalışan gerçek sürüm arayüzü. Fluent koyu tema, entegre küçük resim gezintisi ve klavye odaklı komut paleti."
+        >
+          Actual release build running on Windows 11. Fluent dark theme, integrated thumbnail navigation, and keyboard-driven HUD.
+        </span>
+      </figcaption>
+    </figure>
   </div>
 </section>
 
 <style>
   .screenshot-section {
-    padding: 1.5rem 0 3.5rem;
+    padding: 0.75rem 0 3.5rem;
+  }
+
+  .screenshot-figure {
+    margin: 0;
   }
 
   .screenshot-frame {
     background-color: var(--color-surface);
-    border: 1px solid var(--color-border);
-    border-radius: var(--radius-lg);
+    border: 1px solid var(--color-rule);
+    border-radius: var(--radius-md);
     overflow: hidden;
     box-shadow: var(--shadow-md);
   }
@@ -47,30 +57,34 @@ const baseUrl = import.meta.env.BASE_URL.replace(/\/$/, "");
   .frame-bar {
     display: flex;
     align-items: center;
-    gap: 6px;
-    padding: 0.65rem 1rem;
+    justify-content: space-between;
+    padding: 0.5rem 0.9rem;
     background-color: var(--color-surface-subtle);
-    border-bottom: 1px solid var(--color-border);
+    border-bottom: 1px solid var(--color-rule);
   }
 
-  .frame-dot {
-    width: 9px;
-    height: 9px;
-    border-radius: 50%;
-    background-color: var(--color-border);
+  .frame-meta-left {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
   }
 
   .frame-title {
-    font-size: 0.75rem;
-    font-family: var(--font-mono);
+    font-size: 0.74rem;
+    color: var(--color-text-muted);
+  }
+
+  .frame-scale {
+    font-size: 0.68rem;
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
     color: var(--color-text-dim);
-    margin-left: 0.5rem;
   }
 
   .screenshot-picture {
     display: block;
     width: 100%;
-    background-color: #121316;
+    background-color: #111110;
   }
 
   .screenshot-img {
@@ -83,8 +97,8 @@ const baseUrl = import.meta.env.BASE_URL.replace(/\/$/, "");
   .screenshot-caption {
     font-size: 0.8125rem;
     color: var(--color-text-dim);
-    text-align: center;
-    margin-top: 0.85rem;
-    margin-bottom: 0;
+    margin-top: 0.75rem;
+    padding-top: 0.6rem;
+    border-top: 1px solid var(--color-rule);
   }
 </style>

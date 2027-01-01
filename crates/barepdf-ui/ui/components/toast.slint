@@ -12,6 +12,11 @@ export component FloatingToastCard inherits Rectangle {
     in property <bool> has-action: root.action-label != "";
     in property <float> progress: 0.0;
     in property <bool> show-progress: false;
+    in property <string> default-update-title: "Update available";
+    in property <string> default-error-title: "Error";
+    in property <string> default-success-title: "Success";
+    in property <string> default-info-title: "Info";
+    in property <string> close-label: "Close";
     in property <length> target-y: 48px;
     callback dismiss();
     callback action();
@@ -87,9 +92,9 @@ export component FloatingToastCard inherits Rectangle {
             // Title
             Text {
                 text: root.title != "" ? root.title : (
-                    root.kind == 1 ? "Güncelleme Mevcut"
-                    : (root.kind == 2 ? "Hata"
-                    : (root.kind == 3 ? "Başarılı" : "Bilgi"))
+                    root.kind == 1 ? root.default-update-title
+                    : (root.kind == 2 ? root.default-error-title
+                    : (root.kind == 3 ? root.default-success-title : root.default-info-title))
                 );
                 color: ThemeTokens.text;
                 font-size: 13px;
@@ -127,7 +132,7 @@ export component FloatingToastCard inherits Rectangle {
                 background: close-touch.pressed ? ThemeTokens.control-pressed
                     : (close-touch.has-hover ? ThemeTokens.control-hover : #00000000);
                 accessible-role: button;
-                accessible-label: "Kapat";
+                accessible-label: root.close-label;
                 animate background { duration: ThemeTokens.motion-fast; }
 
                 close-touch := TouchArea {
@@ -172,14 +177,14 @@ export component FloatingToastCard inherits Rectangle {
             }
         }
 
-        // Action row (e.g. "Şimdi Güncelle")
+        // Action row (e.g. "Install and restart")
         if root.has-action : HorizontalLayout {
             alignment: end;
             spacing: 8px;
             padding-top: 2px;
 
             TextButton {
-                text: root.action-label != "" ? root.action-label : "Şimdi Güncelle";
+                text: root.action-label;
                 primary: true;
                 compact: true;
                 enabled: root.action-enabled;

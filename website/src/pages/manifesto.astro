@@ -89,28 +89,24 @@ const baseUrl = import.meta.env.BASE_URL.replace(/\/$/, '');
 
 <style>
   .manifesto-shell {
-    --manifesto-bg: #0f1012;
-    --manifesto-surface: #16171a;
-    --manifesto-text: #f3f4f6;
-    --manifesto-muted: #a3a6b2;
-    --manifesto-accent: #f2861c;
-    background: var(--manifesto-bg);
-    color: var(--manifesto-text);
-    min-height: calc(100vh - 72px);
-    overflow: hidden;
+    background: var(--color-bg);
+    color: var(--color-text);
+    min-height: calc(100vh - var(--header-height));
   }
 
   .manifesto-container {
-    width: min(1160px, 100% - 3rem);
+    width: min(var(--width-max), 100% - clamp(2.5rem, 8vw, 6rem));
     margin: 0 auto;
-    padding: clamp(3.5rem, 6vw, 6.5rem) 0;
+    padding: clamp(2.5rem, 5vw, 5rem) 0 clamp(4rem, 7vw, 6.5rem);
   }
 
   .manifesto-hero {
     display: grid;
-    grid-template-columns: minmax(0, 1.1fr) minmax(280px, 0.9fr);
-    align-items: center;
-    gap: clamp(2.5rem, 6vw, 6rem);
+    grid-template-columns: minmax(0, 1.15fr) minmax(260px, 0.85fr);
+    align-items: end;
+    gap: clamp(2.5rem, 5vw, 5rem);
+    border-top: 1px solid var(--color-rule);
+    padding-top: 1.75rem;
   }
 
   .manifesto-hero-copy {
@@ -119,55 +115,55 @@ const baseUrl = import.meta.env.BASE_URL.replace(/\/$/, '');
 
   .manifesto-kicker,
   .manifesto-index {
-    color: var(--manifesto-accent);
+    color: var(--color-accent-text);
     font-family: var(--font-mono);
-    font-size: 0.75rem;
-    font-weight: 700;
-    letter-spacing: 0.12em;
+    font-size: 0.72rem;
+    font-weight: 600;
+    letter-spacing: 0.08em;
     line-height: 1.4;
     margin-bottom: 1rem;
     text-transform: uppercase;
   }
 
   .manifesto-hero h1 {
-    color: var(--manifesto-text);
-    font-size: clamp(2.4rem, 5vw, 4.2rem);
-    font-weight: 800;
-    letter-spacing: -0.04em;
-    line-height: 1.05;
-    margin-bottom: 1.75rem;
+    color: var(--color-text);
+    font-size: clamp(2.35rem, 4.8vw, 4rem);
+    font-weight: 450;
+    letter-spacing: -0.035em;
+    line-height: 1.02;
+    margin-bottom: 1.5rem;
   }
 
   .manifesto-lead {
-    color: var(--manifesto-muted);
-    font-size: clamp(1.05rem, 1.5vw, 1.25rem);
-    line-height: 1.6;
+    color: var(--color-text-muted);
+    font-size: var(--text-lead);
+    line-height: 1.65;
     margin-bottom: 2rem;
   }
 
   .manifesto-link {
     align-items: center;
-    border-bottom: 1px solid var(--manifesto-accent);
-    color: var(--manifesto-text);
+    border-bottom: 1px solid var(--color-accent-mark);
+    color: var(--color-text);
     display: inline-flex;
-    font-size: 0.95rem;
-    font-weight: 600;
-    gap: 0.5rem;
-    padding-bottom: 0.35rem;
+    font-size: 0.925rem;
+    font-weight: 550;
+    gap: 0.4rem;
+    padding-bottom: 0.3rem;
   }
 
   .manifesto-link:hover {
-    color: var(--manifesto-accent);
+    color: var(--color-accent-text);
     text-decoration: none;
   }
 
   .manifesto-art {
     margin: 0;
-    max-width: 420px;
+    max-width: 390px;
     justify-self: end;
-    border-radius: var(--radius-lg);
+    border: 1px solid var(--color-rule);
+    border-radius: var(--radius-sm);
     overflow: hidden;
-    border: 1px solid #2e3037;
   }
 
   .manifesto-art img {
@@ -178,61 +174,62 @@ const baseUrl = import.meta.env.BASE_URL.replace(/\/$/, '');
   }
 
   .manifesto-rule {
-    background: var(--manifesto-accent);
-    height: 1px;
-    margin: clamp(4rem, 8vw, 6rem) 0 clamp(2.5rem, 5vw, 4.5rem);
-    opacity: 0.4;
+    background: var(--color-rule-strong);
+    height: 2px;
+    margin: clamp(3.5rem, 6vw, 5rem) 0 clamp(2.5rem, 4vw, 3.5rem);
     width: 100%;
   }
 
   .manifesto-grid {
     display: grid;
-    gap: clamp(2.5rem, 6vw, 6rem);
+    gap: clamp(2.5rem, 5vw, 5rem);
     grid-template-columns: minmax(0, 1.35fr) minmax(240px, 0.65fr);
   }
 
   .manifesto-prose {
-    max-width: 680px;
+    max-width: 65ch;
   }
 
   .manifesto-prose .manifesto-index:not(:first-child) {
-    margin-top: 3.5rem;
+    margin-top: 3rem;
+    padding-top: 2rem;
+    border-top: 1px solid var(--color-rule);
   }
 
   .manifesto-prose h2 {
-    color: var(--manifesto-text);
-    font-size: clamp(1.6rem, 2.5vw, 2.2rem);
-    letter-spacing: -0.03em;
+    color: var(--color-text);
+    font-size: clamp(1.55rem, 2.5vw, 2.15rem);
+    font-weight: 450;
+    letter-spacing: -0.025em;
     line-height: 1.15;
     margin: 0 0 1rem;
   }
 
   .manifesto-prose p:not(.manifesto-index) {
-    color: var(--manifesto-muted);
-    font-size: 1.05rem;
+    color: var(--color-text-muted);
+    font-size: 1.02rem;
     line-height: 1.75;
     margin: 0;
   }
 
   .manifesto-aside {
     align-self: start;
-    background: var(--manifesto-surface);
-    border: 1px solid #2e3037;
-    border-left: 3px solid var(--manifesto-accent);
-    border-radius: var(--radius-lg);
-    padding: 2rem;
+    background: var(--color-surface);
+    border: 1px solid var(--color-rule);
+    border-left: 3px solid var(--color-accent-mark);
+    padding: 1.75rem;
     position: sticky;
-    top: 7rem;
+    top: 5.5rem;
   }
 
   .manifesto-stamp {
-    color: var(--manifesto-accent);
+    color: var(--color-accent-text);
     font-family: var(--font-mono);
     font-size: 0.72rem;
-    font-weight: 700;
+    font-weight: 600;
     letter-spacing: 0.08em;
-    line-height: 1.4;
-    margin-bottom: 2rem;
+    line-height: 1.5;
+    margin-bottom: 1.75rem;
   }
 
   .manifesto-stamp span {
@@ -240,18 +237,18 @@ const baseUrl = import.meta.env.BASE_URL.replace(/\/$/, '');
   }
 
   .manifesto-aside blockquote {
-    color: var(--manifesto-text);
-    font-size: clamp(1.25rem, 2vw, 1.75rem);
-    font-weight: 700;
-    letter-spacing: -0.03em;
-    line-height: 1.25;
+    color: var(--color-text);
+    font-size: clamp(1.2rem, 1.9vw, 1.6rem);
+    font-weight: 450;
+    letter-spacing: -0.025em;
+    line-height: 1.3;
     margin: 0 0 1.5rem;
   }
 
   .manifesto-signature {
-    color: var(--manifesto-muted);
+    color: var(--color-text-dim);
     font-family: var(--font-mono);
-    font-size: 0.85rem;
+    font-size: 0.8125rem;
     margin: 0;
   }
 
@@ -263,7 +260,7 @@ const baseUrl = import.meta.env.BASE_URL.replace(/\/$/, '');
 
     .manifesto-art {
       justify-self: start;
-      max-width: 360px;
+      max-width: 340px;
     }
 
     .manifesto-aside {

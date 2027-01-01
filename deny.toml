@@ -4,6 +4,8 @@ yanked = "deny"
 ignore = [
     # Linux/Unix-only via i-slint-backend-winit -> accesskit_unix -> atspi; absent from x86_64-pc-windows-msvc.
     { id = "RUSTSEC-2026-0724", reason = "zbus 5.18.0 is Linux/Unix-only via i-slint-backend-winit -> accesskit_unix -> atspi and is not linked on Windows targets" },
+    { id = "RUSTSEC-2026-0740", reason = "zbus 5.18.0 is Linux/Unix-only via i-slint-backend-winit -> accesskit_unix -> atspi and is not linked on Windows targets" },
+    { id = "RUSTSEC-2026-0741", reason = "zvariant 5.13.1 is Linux/Unix-only via i-slint-backend-winit -> accesskit_unix -> atspi and is not linked on Windows targets" },
 ]
 
 [licenses]

@@ -43,20 +43,40 @@ fn fixed_file_version(ms: u32, ls: u32) -> [u16; 4] {
     ]
 }
 
+fn safe_file_label(path: &Path) -> &str {
+    path.file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("installer")
+}
+
 fn lock_executable_for_launch(path: &Path) -> Result<File, PlatformError> {
     let file = OpenOptions::new()
         .read(true)
         .share_mode(FILE_SHARE_READ)
         .open(path)
-        .map_err(|source| PlatformError::Io {
-            operation: "Could not lock installer for launch",
-            source,
+        .map_err(|source| {
+            tracing::warn!(
+                event = "installer_launch_lock_failed",
+                file = safe_file_label(path),
+                os_error = ?source.raw_os_error(),
+                kind = ?source.kind(),
+                "Could not lock installer for launch"
+            );
+            PlatformError::Io {
+                operation: "Could not lock installer for launch",
+                source,
+            }
         })?;
     let metadata = file.metadata().map_err(|source| PlatformError::Io {
         operation: "Could not inspect locked installer",
         source,
     })?;
     if !metadata.is_file() || (metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0 {
+        tracing::warn!(
+            event = "installer_launch_lock_rejected",
+            file = safe_file_label(path),
+            "Installer is not a regular non-reparse file"
+        );
         return Err(PlatformError::InvalidData {
             operation: "Could not validate locked installer",
             reason: "Installer must be a regular non-reparse file",
@@ -71,14 +91,37 @@ fn lock_executable_for_launch(path: &Path) -> Result<File, PlatformError> {
 ///
 /// Returns an error when Windows cannot start the installer.
 pub fn launch_installer(path: &Path) -> Result<(), PlatformError> {
+    let file = safe_file_label(path);
     let _locked_file = lock_executable_for_launch(path)?;
-    Command::new(path)
-        .spawn()
-        .map(|_| ())
-        .map_err(|source| PlatformError::Io {
-            operation: "Could not start installer",
-            source,
-        })
+    tracing::info!(
+        event = "installer_spawn_started",
+        file,
+        "Spawning verified installer process"
+    );
+    match Command::new(path).spawn() {
+        Ok(child) => {
+            tracing::info!(
+                event = "installer_spawn_succeeded",
+                file,
+                pid = child.id(),
+                "Verified installer process started"
+            );
+            Ok(())
+        }
+        Err(source) => {
+            tracing::warn!(
+                event = "installer_spawn_failed",
+                file,
+                os_error = ?source.raw_os_error(),
+                kind = ?source.kind(),
+                "Could not start verified installer process"
+            );
+            Err(PlatformError::Io {
+                operation: "Could not start installer",
+                source,
+            })
+        }
+    }
 }
 
 #[cfg(test)]
@@ -129,6 +172,24 @@ mod tests {
         );
         drop(writer);
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn simultaneous_read_share_launch_locks_do_not_conflict() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("setup.exe");
+        fs::write(&path, b"MZ-verified-payload").expect("write installer stub");
+
+        let first = lock_executable_for_launch(&path).expect("first FILE_SHARE_READ lock");
+        let second = lock_executable_for_launch(&path).expect("second FILE_SHARE_READ lock");
+        drop((first, second));
+    }
+
+    #[test]
+    fn launch_installer_returns_error_for_missing_file() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let missing = dir.path().join("missing-setup.exe");
+        assert!(super::launch_installer(&missing).is_err());
     }
 
     #[test]

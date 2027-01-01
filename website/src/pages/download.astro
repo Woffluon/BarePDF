@@ -20,26 +20,69 @@ const hasReleaseMetadata = release.state === 'published';
   description="Download the official Windows setup installer, portable ZIP archive, and SHA-256 checksums for BarePDF."
   currentPath={`${baseUrl}/download`}
 >
-  <section class="download-page-header">
-    <div class="container header-container">
-      <span class="badge badge-accent">
-        <span data-i18n data-en={hasReleaseMetadata ? `Release ${release.tag}` : `Build ${release.tag}`} data-tr={hasReleaseMetadata ? `Sürüm ${release.tag}` : `Derleme ${release.tag}`}>
-          {hasReleaseMetadata ? `Release ${release.tag}` : `Build ${release.tag}`}
+  <section class="download-page-header" data-section="download-hero">
+    <div class="container">
+      <div class="header-meta-bar rule-hairline" data-reveal>
+        <span class="meta-release tabular">
+          <span class="meta-dot" aria-hidden="true"></span>
+          <span
+            data-i18n
+            data-en={hasReleaseMetadata ? `Release ${release.tag}` : `Build ${release.tag}`}
+            data-tr={hasReleaseMetadata ? `Sürüm ${release.tag}` : `Derleme ${release.tag}`}
+          >
+            {hasReleaseMetadata ? `Release ${release.tag}` : `Build ${release.tag}`}
+          </span>
         </span>
-      </span>
-      <h1 class="page-title" data-i18n data-en="Download BarePDF" data-tr="BarePDF’i İndirin">Download BarePDF</h1>
+        <span class="meta-arch tabular">Windows 10/11 · x86_64 · Offline by Default</span>
+      </div>
+
+      <h1 class="page-title" data-i18n data-en="Download BarePDF" data-tr="BarePDF’i İndirin" data-reveal>Download BarePDF</h1>
       <p class="page-subtitle" data-i18n
-        data-en="Official 64-bit release packages for Windows 10/11. Offline by default, with SHA-256 checksums."
-        data-tr="Windows 10/11 için resmi 64-bit sürüm paketleri. Varsayılan olarak çevrimdışı ve SHA-256 doğrulamalı.">
-        Official 64-bit release packages for Windows 10/11. Offline by default, with SHA-256 checksums.
+        data-en="Official 64-bit release packages for Windows 10/11. Verified with SHA-256 checksums and Ed25519 update manifests."
+        data-tr="Windows 10/11 için resmi 64-bit sürüm paketleri. SHA-256 sağlama değerleri ve Ed25519 güncelleme imzalarıyla doğrulanır."
+        data-reveal
+      >
+        Official 64-bit release packages for Windows 10/11. Verified with SHA-256 checksums and Ed25519 update manifests.
       </p>
     </div>
   </section>
 
-  <section class="download-options-section">
+  <section class="download-options-section" data-section="download-packages">
     <div class="container">
+      <aside class="recovery-callout" aria-labelledby="recovery-heading" data-reveal>
+        <div class="recovery-header">
+          <span class="recovery-label tabular" data-i18n data-en="Manual Update Recovery" data-tr="Manuel Güncelleme Kurtarma">
+            Manual Update Recovery
+          </span>
+          <h2 id="recovery-heading" class="recovery-title" data-i18n
+            data-en="Upgrading from an older version whose updater failed?"
+            data-tr="Güncelleyicisi hata veren eski bir sürümden mi geçiyorsunuz?">
+            Upgrading from an older version whose updater failed?
+          </h2>
+          <p class="recovery-desc" data-i18n
+            data-en="Some earlier releases shipped with a faulty in-app update check. Run this one-time winget upgrade command or install the latest setup package below to restore verified updates. Your PDF files and settings stay untouched."
+            data-tr="Önceki bazı sürümlerde uygulama içi güncelleme kontrolü hatalı çalışıyordu. Doğrulanmış güncellemeleri geri getirmek için tek seferlik şu winget komutunu çalıştırın veya aşağıdaki son kurulum paketini kurun. PDF dosyalarınız ve ayarlarınız korunur.">
+            Some earlier releases shipped with a faulty in-app update check. Run this one-time winget upgrade command or install the latest setup package below to restore verified updates. Your PDF files and settings stay untouched.
+          </p>
+        </div>
+
+        <div class="cmd-row">
+          <code class="cmd-text tabular" id="winget-upgrade-cmd">winget upgrade Woffluon.BarePDF</code>
+          <button
+            type="button"
+            class="btn btn-secondary btn-copy"
+            data-copy-target="winget-upgrade-cmd"
+            data-i18n
+            data-en="Copy command"
+            data-tr="Komutu kopyala"
+          >
+            Copy command
+          </button>
+        </div>
+      </aside>
+
       {hasReleaseMetadata ? (
-        <>
+        <div class="packages-block rule-strong" data-reveal>
           <div class="platform-heading">
             <h2 class="section-heading" data-i18n data-en="Windows Packages" data-tr="Windows Paketleri">Windows Packages</h2>
             <p class="section-sub" data-i18n data-en="64-bit packages for Windows 10 and Windows 11." data-tr="Windows 10 ve Windows 11 için 64-bit paketler.">64-bit packages for Windows 10 and Windows 11.</p>
@@ -75,16 +118,16 @@ const hasReleaseMetadata = release.state === 'published';
               />
             )}
           </div>
-        </>
+        </div>
       ) : (
-        <div class="release-metadata-notice">
+        <div class="release-metadata-notice rule-strong" data-reveal>
           <h3 class="guide-title" data-i18n data-en="Release Metadata Unavailable" data-tr="Sürüm Bilgisi Kullanılamıyor">Release Metadata Unavailable</h3>
           <p class="guide-desc" data-i18n
             data-en="This site build could not verify current release assets via GitHub API. Use GitHub Releases to view published downloads directly."
             data-tr="Bu site derlemesi güncel sürüm dosyalarını GitHub API üzerinden doğrulayamadı. Yayımlanan indirmeleri doğrudan GitHub Releases sayfasından inceleyin.">
             This site build could not verify current release assets via GitHub API. Use GitHub Releases to view published downloads directly.
           </p>
-          <a href={release.url} target="_blank" rel="noopener noreferrer" class="btn btn-primary">
+          <a href={release.url} target="_blank" rel="noopener noreferrer" class="btn btn-primary btn-sm-flat">
             View Releases on GitHub
           </a>
         </div>
@@ -92,33 +135,57 @@ const hasReleaseMetadata = release.state === 'published';
 
       <DownloadMetricCard metrics={downloadMetrics} />
 
-      {checksumAsset && (
-        <div class="verification-guide-box">
-          <h3 class="guide-title" data-i18n data-en="How to Verify Download Hashes" data-tr="İndirme Sağlama Değerlerini Doğrulama">How to Verify Download Hashes</h3>
-          <p class="guide-desc" data-i18n
-            data-en="You can verify the cryptographic SHA-256 hash of your downloaded file using Windows PowerShell before execution:"
-            data-tr="İndirdiğiniz dosyanın kriptografik SHA-256 sağlama değerini çalıştırmadan önce Windows PowerShell ile doğrulayabilirsiniz:">
-            You can verify the cryptographic SHA-256 hash of your downloaded file using Windows PowerShell before execution:
-          </p>
-          <pre><code>Get-FileHash -Algorithm SHA256 .\{installerAsset?.name ?? 'BarePDF-Setup-x64-vX.Y.Z.exe'}</code></pre>
-          <p class="guide-note" data-i18n
-            data-en="Compare the computed hash against the SHA256SUMS manifest file published with the release."
-            data-tr="Hesaplanan sağlama değerini sürümle birlikte yayımlanan SHA256SUMS bildirim dosyasındaki değerle karşılaştırın.">
-            Compare the computed hash against the SHA256SUMS manifest file published with the release.
-          </p>
-        </div>
-      )}
+      <div class="verification-grid rule-strong" data-section="download-verify" data-reveal>
+        {checksumAsset && (
+          <div class="verify-col">
+            <span class="index-label tabular" data-i18n data-en="SHA-256 Verification" data-tr="SHA-256 Doğrulama">SHA-256 Verification</span>
+            <h3 class="guide-title" data-i18n data-en="Verify Download Hash in PowerShell" data-tr="PowerShell ile Dosya Özetini Doğrulayın">Verify Download Hash in PowerShell</h3>
+            <p class="guide-desc" data-i18n
+              data-en="Run this command in the folder containing your downloaded file and compare the output with SHA256SUMS.txt:"
+              data-tr="İndirdiğiniz dosyanın bulunduğu klasörde şu komutu çalıştırıp çıktıyı SHA256SUMS.txt ile karşılaştırın:">
+              Run this command in the folder containing your downloaded file and compare the output with SHA256SUMS.txt:
+            </p>
+            <div class="cmd-row cmd-dark">
+              <code class="cmd-text tabular" id="sha256-verify-cmd">Get-FileHash -Algorithm SHA256 .\{installerAsset?.name ?? 'BarePDF-Setup-x64-vX.Y.Z.exe'}</code>
+              <button
+                type="button"
+                class="btn btn-secondary btn-copy"
+                data-copy-target="sha256-verify-cmd"
+                data-i18n
+                data-en="Copy"
+                data-tr="Kopyala"
+              >
+                Copy
+              </button>
+            </div>
+          </div>
+        )}
 
-      <div class="signing-policy-box">
-        <h3 class="guide-title" data-i18n data-en="Update Authenticity & Verification Policy" data-tr="Güncelleme Doğrulama Politikası">Update Authenticity & Verification Policy</h3>
-        <p class="guide-desc" data-i18n
-          data-en="When update checks are enabled by the user, BarePDF cryptographically verifies the release manifest Ed25519 signature, approved repository URL, file size, SHA-256 hash, and version ordering before presenting an update. Windows SmartScreen may still display an unknown publisher notification."
-          data-tr="Güncelleme kontrolleri kullanıcı tarafından etkinleştirildiğinde BarePDF, bir güncellemeyi sunmadan önce bildirim dosyasının Ed25519 imzasını, onaylı depo adresini, dosya boyutunu, SHA-256 sağlama değerini ve sürüm sırasını doğrular. Windows SmartScreen yine de bilinmeyen yayımcı uyarısı gösterebilir.">
-          When update checks are enabled by the user, BarePDF cryptographically verifies the release manifest Ed25519 signature, approved repository URL, file size, SHA-256 hash, and version ordering before presenting an update. Windows SmartScreen may still display an unknown publisher notification.
-        </p>
-        <a href={`${repository.url}#update-authenticity-policy`} target="_blank" rel="noopener noreferrer" class="btn btn-secondary btn-sm">
-          Read Authenticity Policy
-        </a>
+        <div class="verify-col">
+          <span class="index-label tabular" data-i18n data-en="Authenticity Policy" data-tr="Doğrulama Politikası">Authenticity Policy</span>
+          <h3 class="guide-title" data-i18n data-en="Ed25519 Signed Update Manifests" data-tr="Ed25519 İmzalı Güncelleme Bildirimleri">Ed25519 Signed Update Manifests</h3>
+          <p class="guide-desc" data-i18n
+            data-en="When update checks are enabled by the user, BarePDF verifies the release manifest Ed25519 signature, approved repository URL, file size, SHA-256 hash, and version ordering before presenting an update."
+            data-tr="Güncelleme kontrolleri kullanıcı tarafından açıldığında BarePDF, bir güncellemeyi sunmadan önce Ed25519 imzasını, onaylı depo adresini, dosya boyutunu, SHA-256 özetini ve sürüm sırasını doğrular.">
+            When update checks are enabled by the user, BarePDF verifies the release manifest Ed25519 signature, approved repository URL, file size, SHA-256 hash, and version ordering before presenting an update.
+          </p>
+
+          <details class="smartscreen-details">
+            <summary data-i18n data-en="Why does Windows SmartScreen show an unknown publisher notice?" data-tr="Windows SmartScreen neden bilinmeyen yayımcı uyarısı veriyor?">
+              Why does Windows SmartScreen show an unknown publisher notice?
+            </summary>
+            <p data-i18n
+              data-en="BarePDF is distributed without a commercial EV code-signing certificate. SmartScreen warns on unsigned open-source binaries until enough reputation accumulates. Verify the SHA-256 hash against SHA256SUMS.txt before selecting More info → Run anyway."
+              data-tr="BarePDF ticari bir EV kod imzalama sertifikası olmadan dağıtılır. SmartScreen yeterli itibar oluşana kadar açık kaynaklı bu tür dosyalarda uyarı gösterebilir. Ek bilgi → Yine de çalıştır seçeneğine geçmeden önce SHA-256 özetini SHA256SUMS.txt ile karşılaştırın.">
+              BarePDF is distributed without a commercial EV code-signing certificate. SmartScreen warns on unsigned open-source binaries until enough reputation accumulates. Verify the SHA-256 hash against SHA256SUMS.txt before selecting More info → Run anyway.
+            </p>
+          </details>
+
+          <a href={`${repository.url}#update-authenticity-policy`} target="_blank" rel="noopener noreferrer" class="policy-link">
+            <span data-i18n data-en="Read Authenticity Policy" data-tr="Doğrulama Politikasını Oku">Read Authenticity Policy</span>
+            <span aria-hidden="true"> ↗</span>
+          </a>
+        </div>
       </div>
 
       <div class="slint-attribution">
@@ -127,7 +194,7 @@ const hasReleaseMetadata = release.state === 'published';
         </a>
       </div>
 
-      <div class="all-releases-banner">
+      <div class="all-releases-banner rule-hairline">
         <div>
           <h4 class="banner-heading" data-i18n data-en="Need Older Releases or Source Trees?" data-tr="Eski Sürümler veya Kaynak Kod mu Gerekli?">Need Older Releases or Source Trees?</h4>
           <p class="banner-sub" data-i18n
@@ -136,81 +203,255 @@ const hasReleaseMetadata = release.state === 'published';
             View the complete immutable tag history, git commits, and source archives directly on GitHub.
           </p>
         </div>
-        <a href={`${repository.url}/releases`} target="_blank" rel="noopener noreferrer" class="btn btn-secondary">
+        <a href={`${repository.url}/releases`} target="_blank" rel="noopener noreferrer" class="btn btn-secondary btn-sm-flat">
           View All GitHub Releases
         </a>
       </div>
     </div>
   </section>
+
+  <script is:inline>
+    (function () {
+      const buttons = document.querySelectorAll('[data-copy-target]');
+      buttons.forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const targetId = btn.getAttribute('data-copy-target');
+          const el = targetId ? document.getElementById(targetId) : null;
+          if (!el || !navigator.clipboard) return;
+          const original = btn.textContent;
+          const isTr = document.documentElement.lang === 'tr';
+          navigator.clipboard.writeText(el.textContent.trim()).then(() => {
+            btn.textContent = isTr ? 'Kopyalandı' : 'Copied';
+            window.setTimeout(() => {
+              btn.textContent = original;
+            }, 1800);
+          });
+        });
+      });
+    })();
+  </script>
 </BaseLayout>
 
 <style>
   .download-page-header {
-    padding: 3.5rem 0 2rem;
-    text-align: center;
-    background-color: var(--color-surface);
-    border-bottom: 1px solid var(--color-border);
+    padding: 2.25rem 0 2rem;
   }
 
-  .header-container {
-    max-width: 680px;
+  .header-meta-bar {
     display: flex;
-    flex-direction: column;
     align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 0.75rem;
+    padding-top: 0.85rem;
+    padding-bottom: 1.75rem;
+  }
+
+  .meta-release {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.5rem;
+    font-size: 0.78rem;
+    font-weight: 500;
+    color: var(--color-text);
+  }
+
+  .meta-dot {
+    width: 7px;
+    height: 7px;
+    border-radius: var(--radius-full);
+    background-color: var(--color-accent-mark);
+  }
+
+  .meta-arch {
+    font-size: 0.76rem;
+    color: var(--color-text-dim);
   }
 
   .page-title {
-    font-size: clamp(2.2rem, 5vw, 3rem);
-    font-weight: 800;
-    margin-top: 0.75rem;
-    margin-bottom: 0.75rem;
-    letter-spacing: -0.03em;
+    font-size: clamp(2.4rem, 5vw, 3.6rem);
+    font-weight: 450;
+    margin: 0 0 0.75rem;
+    letter-spacing: -0.035em;
   }
 
   .page-subtitle {
-    font-size: 1.1rem;
+    font-size: var(--text-lead);
     color: var(--color-text-muted);
     margin: 0;
+    max-width: 60ch;
     line-height: 1.55;
   }
 
   .download-options-section {
-    padding: 3rem 0 5rem;
+    padding: 0 0 5rem;
+  }
+
+  /* One-time Manual Recovery Callout */
+  .recovery-callout {
+    border: 1px solid var(--color-accent-border);
+    border-left: 3px solid var(--color-accent-mark);
+    background-color: var(--color-accent-subtle);
+    padding: 1.5rem 1.75rem;
+    margin-bottom: 2.5rem;
+    display: flex;
+    flex-direction: column;
+    gap: 1.15rem;
+  }
+
+  .recovery-label {
+    display: inline-block;
+    font-size: 0.72rem;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.08em;
+    color: var(--color-accent-text);
+    margin-bottom: 0.4rem;
+  }
+
+  .recovery-title {
+    font-size: 1.2rem;
+    font-weight: 600;
+    margin: 0 0 0.45rem;
+    color: var(--color-text);
+  }
+
+  .recovery-desc {
+    font-size: 0.925rem;
+    color: var(--color-text-muted);
+    margin: 0;
+    max-width: 74ch;
+    line-height: 1.55;
+  }
+
+  .cmd-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 1rem;
+    padding: 0.65rem 0.85rem;
+    background-color: var(--color-surface);
+    border: 1px solid var(--color-rule);
+    border-radius: var(--radius-sm);
+    overflow-x: auto;
+  }
+
+  .cmd-dark {
+    background-color: var(--color-code-bg);
+    color: var(--color-code-text);
+    border-color: var(--color-rule);
+  }
+
+  .cmd-dark .cmd-text {
+    color: var(--color-code-text);
+  }
+
+  .cmd-text {
+    font-size: 0.8125rem;
+    background: transparent;
+    border: none;
+    padding: 0;
+    color: var(--color-text);
+    white-space: nowrap;
+  }
+
+  .btn-copy {
+    flex-shrink: 0;
+    padding: 0.35rem 0.75rem;
+    font-size: 0.78rem;
+    border-radius: var(--radius-sm);
+  }
+
+  .packages-block,
+  .release-metadata-notice {
+    padding-top: 2rem;
+    margin-bottom: 2.5rem;
   }
 
   .platform-heading {
-    margin-bottom: 1.25rem;
+    margin-bottom: 1.5rem;
   }
 
   .section-heading {
     font-size: 1.5rem;
-    font-weight: 700;
+    font-weight: 500;
     margin: 0 0 0.25rem;
-    letter-spacing: -0.02em;
+    letter-spacing: -0.025em;
   }
 
   .section-sub {
-    font-size: 0.95rem;
+    font-size: 0.925rem;
     color: var(--color-text-muted);
     margin: 0;
   }
 
   .cards-grid {
     display: grid;
-    grid-template-columns: repeat(3, 1fr);
-    gap: 1.5rem;
-    margin-bottom: 3rem;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 1.25rem;
   }
 
-  .verification-guide-box,
-  .signing-policy-box,
-  .release-metadata-notice {
-    background-color: var(--color-surface);
-    border: 1px solid var(--color-border);
-    border-radius: var(--radius-lg);
-    padding: 2rem;
-    margin-bottom: 2rem;
-    box-shadow: var(--shadow-sm);
+  .verification-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 2.5rem;
+    padding-top: 2rem;
+    margin-bottom: 2.5rem;
+  }
+
+  .verify-col {
+    display: flex;
+    flex-direction: column;
+    gap: 0.75rem;
+  }
+
+  .index-label {
+    font-size: 0.72rem;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.08em;
+    color: var(--color-accent-text);
+  }
+
+  .guide-title {
+    font-size: 1.2rem;
+    font-weight: 550;
+    margin: 0;
+    color: var(--color-text);
+  }
+
+  .guide-desc {
+    font-size: 0.925rem;
+    color: var(--color-text-muted);
+    margin: 0;
+    line-height: 1.6;
+  }
+
+  .smartscreen-details {
+    border-top: 1px solid var(--color-rule);
+    border-bottom: 1px solid var(--color-rule);
+    padding: 0.75rem 0;
+  }
+
+  .smartscreen-details summary {
+    cursor: pointer;
+    font-size: 0.875rem;
+    font-weight: 550;
+    color: var(--color-text);
+  }
+
+  .smartscreen-details p {
+    margin: 0.65rem 0 0;
+    font-size: 0.875rem;
+    line-height: 1.55;
+    color: var(--color-text-muted);
+  }
+
+  .policy-link {
+    font-size: 0.875rem;
+    font-weight: 550;
+    color: var(--color-accent-text);
+    align-self: flex-start;
   }
 
   .slint-attribution {
@@ -229,46 +470,18 @@ const hasReleaseMetadata = release.state === 'published';
     opacity: 1;
   }
 
-  .guide-title {
-    font-size: 1.25rem;
-    font-weight: 700;
-    margin-top: 0;
-    margin-bottom: 0.5rem;
-  }
-
-  .guide-desc {
-    font-size: 0.95rem;
-    color: var(--color-text-muted);
-    margin-bottom: 1rem;
-    line-height: 1.55;
-  }
-
-  .guide-note {
-    font-size: 0.84rem;
-    color: var(--color-text-dim);
-    margin: 0;
-  }
-
-  .btn-sm {
-    padding: 0.45rem 0.95rem;
-    font-size: 0.85rem;
-  }
-
   .all-releases-banner {
     display: flex;
     align-items: center;
     justify-content: space-between;
-    padding: 1.75rem 2rem;
-    background-color: var(--color-surface-subtle);
-    border: 1px solid var(--color-border);
-    border-radius: var(--radius-lg);
+    padding: 1.5rem 0 0;
     gap: 1.5rem;
   }
 
   .banner-heading {
-    font-size: 1.15rem;
-    font-weight: 700;
-    margin-bottom: 0.25rem;
+    font-size: 1.1rem;
+    font-weight: 600;
+    margin: 0 0 0.25rem;
   }
 
   .banner-sub {
@@ -277,17 +490,28 @@ const hasReleaseMetadata = release.state === 'published';
     margin: 0;
   }
 
+  .btn-sm-flat {
+    border-radius: var(--radius-sm);
+    padding: 0.55rem 1rem;
+    font-size: 0.85rem;
+    flex-shrink: 0;
+  }
+
   @media (max-width: 1024px) {
-    .cards-grid {
+    .cards-grid,
+    .verification-grid {
       grid-template-columns: 1fr;
     }
   }
 
   @media (max-width: 640px) {
+    .cmd-row,
     .all-releases-banner {
       flex-direction: column;
       align-items: flex-start;
     }
+
+    .btn-copy,
     .all-releases-banner .btn {
       width: 100%;
     }

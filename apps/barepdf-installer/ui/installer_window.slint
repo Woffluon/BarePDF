@@ -1,0 +1,853 @@
+import { Palette } from "std-widgets.slint";
+
+component PrimaryButton inherits Rectangle {
+    in property <string> label;
+    in property <bool> enabled: true;
+    in property <bool> reduce-motion: false;
+    in property <color> bg: #f69423;
+    in property <color> bg-hover: #faad52;
+    in property <color> bg-pressed: #df7d13;
+    in property <color> fg: #181105;
+    in property <color> focus-ring: #f69423;
+    callback clicked();
+
+    height: 36px;
+    horizontal-stretch: 0;
+    border-radius: 6px;
+    background: !enabled ? bg.with-alpha(0.45)
+        : (touch.pressed ? bg-pressed : (touch.has-hover ? bg-hover : bg));
+    border-width: focus-scope.has-focus ? 2px : 0px;
+    border-color: focus-ring;
+
+    animate background { duration: reduce-motion ? 0ms : 120ms; easing: ease-out; }
+
+    Text {
+        text: label;
+        color: !enabled ? fg.with-alpha(0.6) : fg;
+        font-size: 13px;
+        font-weight: 600;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        x: 18px;
+        width: parent.width - 36px;
+    }
+
+    min-width: label-measure.preferred-width + 36px;
+    label-measure := Text {
+        text: label;
+        font-size: 13px;
+        font-weight: 600;
+        visible: false;
+    }
+
+    focus-scope := FocusScope {
+        enabled: root.enabled;
+        key-pressed(event) => {
+            if (event.text == Key.Return || event.text == " ") {
+                root.clicked();
+                return accept;
+            }
+            return reject;
+        }
+    }
+
+    touch := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+component SecondaryButton inherits Rectangle {
+    in property <string> label;
+    in property <bool> enabled: true;
+    in property <bool> reduce-motion: false;
+    in property <color> bg: transparent;
+    in property <color> bg-hover: #00000010;
+    in property <color> border: #34373e;
+    in property <color> fg: #f4f4f5;
+    in property <color> focus-ring: #f69423;
+    callback clicked();
+
+    height: 36px;
+    horizontal-stretch: 0;
+    border-radius: 6px;
+    background: touch.has-hover && enabled ? bg-hover : bg;
+    border-width: focus-scope.has-focus ? 2px : 1px;
+    border-color: focus-scope.has-focus ? focus-ring : border;
+
+    animate background { duration: reduce-motion ? 0ms : 120ms; easing: ease-out; }
+
+    min-width: label-measure.preferred-width + 32px;
+    label-measure := Text {
+        text: label;
+        font-size: 13px;
+        font-weight: 500;
+        visible: false;
+    }
+
+    Text {
+        text: label;
+        color: !enabled ? fg.with-alpha(0.5) : fg;
+        font-size: 13px;
+        font-weight: 500;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+
+    focus-scope := FocusScope {
+        enabled: root.enabled;
+        key-pressed(event) => {
+            if (event.text == Key.Return || event.text == " ") {
+                root.clicked();
+                return accept;
+            }
+            return reject;
+        }
+    }
+
+    touch := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+component OptionRow inherits Rectangle {
+    in-out property <bool> checked: false;
+    in property <string> title;
+    in property <string> hint;
+    in property <bool> dark: true;
+    in property <bool> reduce-motion: false;
+    in property <color> surface: #23262c;
+    in property <color> surface-hover: #2a2e35;
+    in property <color> stroke: #34373e;
+    in property <color> ink: #f4f4f5;
+    in property <color> ink-muted: #b8b8be;
+    in property <color> accent: #f69423;
+    in property <color> accent-ink: #181105;
+
+    min-height: 62px;
+    border-radius: 8px;
+    background: touch.has-hover ? surface-hover : surface;
+    border-width: focus-scope.has-focus ? 2px : 1px;
+    border-color: focus-scope.has-focus ? accent : (checked ? accent.with-alpha(0.55) : stroke);
+
+    animate background { duration: reduce-motion ? 0ms : 120ms; easing: ease-out; }
+    animate border-color { duration: reduce-motion ? 0ms : 120ms; easing: ease-out; }
+
+    HorizontalLayout {
+        padding: 14px;
+        spacing: 12px;
+        alignment: start;
+
+        VerticalLayout {
+            alignment: start;
+            padding-top: 1px;
+
+            Rectangle {
+                width: 18px;
+                height: 18px;
+                border-radius: 4px;
+                background: checked ? accent : transparent;
+                border-width: checked ? 0px : 1.5px;
+                border-color: dark ? #6b7280 : #52525b;
+
+                if checked: Path {
+                    width: 12px;
+                    height: 12px;
+                    x: 3px;
+                    y: 3px;
+                    commands: "M2 6.2 L4.8 9 L10 3.2";
+                    stroke: accent-ink;
+                    stroke-width: 2px;
+                    fill: transparent;
+                }
+            }
+        }
+
+        VerticalLayout {
+            spacing: 3px;
+            horizontal-stretch: 1;
+
+            Text {
+                text: title;
+                color: ink;
+                font-size: 13px;
+                font-weight: 600;
+                wrap: word-wrap;
+            }
+
+            if hint != "": Text {
+                text: hint;
+                color: ink-muted;
+                font-size: 12px;
+                wrap: word-wrap;
+            }
+        }
+    }
+
+    focus-scope := FocusScope {
+        key-pressed(event) => {
+            if (event.text == Key.Return || event.text == " ") {
+                root.checked = !root.checked;
+                return accept;
+            }
+            return reject;
+        }
+    }
+
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.checked = !root.checked; }
+    }
+}
+
+export component InstallerWindow inherits Window {
+    title: window-title;
+    preferred-width: 640px;
+    preferred-height: 440px;
+    min-width: 640px;
+    min-height: 440px;
+    max-width: 640px;
+    max-height: 440px;
+    background: bg-window;
+    icon: @image-url("../../../assets/icon-dark.png");
+
+    // Theme tokens (follows system Light/Dark, aligned with BarePDF ThemeTokens)
+    in property <bool> dark: Palette.color-scheme != ColorScheme.light;
+    in property <bool> reduce-motion: false;
+    property <color> bg-window: dark ? #141517 : #f1f2f4;
+    property <color> bg-rail: dark ? #1d1f23 : #e6e8ec;
+    property <color> bg-surface: dark ? #1d1f23 : #ffffff;
+    property <color> bg-surface-hover: dark ? #262930 : #f6f7f9;
+    property <color> stroke: dark ? #32363e : #cfd3da;
+    property <color> ink: dark ? #f4f4f5 : #18191b;
+    property <color> ink-muted: dark ? #b8b8be : #4a4e57;
+    property <color> accent-fill: #f69423;
+    property <color> accent-fill-hover: #faad52;
+    property <color> accent-fill-pressed: #df7d13;
+    property <color> accent-on-fill: #181105;
+    property <color> accent-text: dark ? #f69423 : #9a4100;
+    property <color> danger: dark ? #ff8e99 : #b3261e;
+    property <color> danger-soft: dark ? #ff8e991f : #b3261e14;
+    property <color> success: dark ? #54d182 : #107c41;
+    property <color> success-soft: dark ? #54d18224 : #107c411a;
+
+    // Navigation & state
+    // Scene 0: Welcome / Upgrade, 1: Preferences, 2: Installing / Error, 3: Complete
+    in-out property <int> scene: 0;
+    in property <bool> is-upgrade: false;
+    in property <bool> has-error: false;
+    in property <float> progress: 0.0;
+    in-out property <bool> opt-desktop-icon: false;
+    in-out property <bool> opt-default-reader: false;
+    in-out property <bool> opt-launch-after: true;
+
+    // Bound strings
+    in property <string> app-version: "1.33.34";
+    in property <string> lang-code: "EN";
+    in property <string> window-title: "BarePDF Setup";
+    in property <string> step-welcome: "Welcome";
+    in property <string> step-preferences: "Preferences";
+    in property <string> step-install: "Installing";
+    in property <string> step-done: "Done";
+    in property <string> upgrade-badge: "Existing install found";
+    in property <string> welcome-title: "A quiet, fast desk for PDFs.";
+    in property <string> welcome-body: "";
+    in property <string> welcome-meta: "";
+    in property <string> upgrade-title: "Ready to update BarePDF.";
+    in property <string> upgrade-body: "";
+    in property <string> upgrade-cta: "Update now";
+    in property <string> btn-start: "Get started";
+    in property <string> btn-back: "Back";
+    in property <string> btn-install: "Install";
+    in property <string> btn-retry: "Retry";
+    in property <string> btn-close: "Close";
+    in property <string> btn-finish: "Finish";
+    in property <string> prefs-title: "Install preferences";
+    in property <string> prefs-subtitle: "";
+    in property <string> prefs-dir-label: "Install folder";
+    in property <string> install-dir: "";
+    in property <string> prefs-desktop-icon: "";
+    in property <string> prefs-desktop-hint: "";
+    in property <string> prefs-default-reader: "";
+    in property <string> prefs-default-hint: "";
+    in property <string> install-title: "Installing BarePDF";
+    in property <string> install-status: "";
+    in property <string> story-title: "";
+    in property <string> story-body: "";
+    in property <string> error-title: "Setup could not finish";
+    in property <string> error-message: "";
+    in property <string> done-title: "BarePDF is ready";
+    in property <string> done-body: "";
+    in property <string> done-launch-label: "Launch BarePDF now";
+    in property <string> done-default-note: "";
+
+    callback start-install();
+    callback retry-install();
+    callback finish-clicked();
+    callback close-clicked();
+    callback toggle-language();
+
+    HorizontalLayout {
+        width: 100%;
+        height: 100%;
+
+        // Left identity & sequence rail
+        Rectangle {
+            width: 196px;
+            background: bg-rail;
+
+            VerticalLayout {
+                padding: 24px;
+                spacing: 0px;
+
+                HorizontalLayout {
+                    spacing: 10px;
+                    alignment: start;
+
+                    Image {
+                        width: 28px;
+                        height: 28px;
+                        source: dark
+                            ? @image-url("../assets/mark-dark.svg")
+                            : @image-url("../assets/mark-light.svg");
+                    }
+
+                    VerticalLayout {
+                        alignment: center;
+                        spacing: 1px;
+
+                        Text {
+                            text: "BarePDF";
+                            color: ink;
+                            font-size: 15px;
+                            font-weight: 700;
+                        }
+
+                        Text {
+                            text: "v" + app-version;
+                            color: ink-muted;
+                            font-size: 11px;
+                        }
+                    }
+                }
+
+                Rectangle { height: 28px; }
+
+                // Step sequence (meaningful ordered flow)
+                if !is-upgrade: VerticalLayout {
+                    spacing: 12px;
+
+                    for step[idx] in [step-welcome, step-preferences, step-install, step-done]: HorizontalLayout {
+                        spacing: 10px;
+                        alignment: start;
+
+                        Rectangle {
+                            width: 8px;
+                            height: 8px;
+                            y: 4px;
+                            border-radius: 4px;
+                            background: idx == scene ? accent-fill
+                                : (idx < scene ? success : stroke);
+
+                            animate background { duration: reduce-motion ? 0ms : 160ms; easing: ease-out; }
+                        }
+
+                        Text {
+                            text: step;
+                            font-size: 12px;
+                            font-weight: idx == scene ? 600 : 400;
+                            color: idx == scene ? ink : ink-muted;
+                        }
+                    }
+                }
+
+                if is-upgrade: VerticalLayout {
+                    spacing: 8px;
+
+                    Rectangle {
+                        height: 26px;
+                        border-radius: 5px;
+                        background: accent-fill.with-alpha(dark ? 0.16 : 0.14);
+                        border-width: 1px;
+                        border-color: accent-text.with-alpha(0.45);
+
+                        Text {
+                            text: upgrade-badge;
+                            color: accent-text;
+                            font-size: 11px;
+                            font-weight: 600;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+                    }
+
+                    Text {
+                        text: install-dir;
+                        color: ink-muted;
+                        font-size: 10px;
+                        wrap: word-wrap;
+                    }
+                }
+
+                Rectangle { vertical-stretch: 1; }
+
+                // Quiet language toggle
+                Rectangle {
+                    width: 48px;
+                    height: 28px;
+                    border-radius: 5px;
+                    background: lang-touch.has-hover ? bg-surface-hover : transparent;
+                    border-width: 1px;
+                    border-color: stroke;
+
+                    Text {
+                        text: lang-code;
+                        color: ink-muted;
+                        font-size: 11px;
+                        font-weight: 600;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+
+                    lang-touch := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.toggle-language(); }
+                    }
+                }
+            }
+
+            // Hairline divider on right edge of rail
+            Rectangle {
+                x: parent.width - 1px;
+                y: 0px;
+                width: 1px;
+                height: parent.height;
+                background: stroke;
+            }
+        }
+
+        // Right editorial content area
+        Rectangle {
+            horizontal-stretch: 1;
+            background: bg-window;
+
+            // Scene 0: Welcome & Manifesto (or Upgrade Mode)
+            Rectangle {
+                width: parent.width;
+                height: parent.height;
+                opacity: scene == 0 ? 1.0 : 0.0;
+                visible: self.opacity > 0.01;
+                animate opacity { duration: reduce-motion ? 0ms : 180ms; easing: ease-out; }
+
+                VerticalLayout {
+                    padding: 32px;
+                    spacing: 14px;
+
+                    Rectangle { vertical-stretch: 1; }
+
+                    Text {
+                        text: is-upgrade ? upgrade-title : welcome-title;
+                        color: ink;
+                        font-size: 24px;
+                        font-weight: 700;
+                        wrap: word-wrap;
+                    }
+
+                    Text {
+                        text: is-upgrade ? upgrade-body : welcome-body;
+                        color: ink-muted;
+                        font-size: 13px;
+                        wrap: word-wrap;
+                    }
+
+                    if !is-upgrade: Text {
+                        text: welcome-meta;
+                        color: accent-text;
+                        font-size: 12px;
+                        font-weight: 500;
+                        wrap: word-wrap;
+                    }
+
+                    Rectangle { vertical-stretch: 2; }
+
+                    HorizontalLayout {
+                        alignment: end;
+                        spacing: 10px;
+
+                        if !is-upgrade: PrimaryButton {
+                            label: btn-start;
+                            reduce-motion: root.reduce-motion;
+                            bg: accent-fill;
+                            bg-hover: accent-fill-hover;
+                            bg-pressed: accent-fill-pressed;
+                            fg: accent-on-fill;
+                            focus-ring: accent-text;
+                            clicked => { root.scene = 1; }
+                        }
+
+                        if is-upgrade: SecondaryButton {
+                            label: step-preferences;
+                            reduce-motion: root.reduce-motion;
+                            border: stroke;
+                            fg: ink;
+                            bg-hover: bg-surface-hover;
+                            focus-ring: accent-text;
+                            clicked => { root.scene = 1; }
+                        }
+
+                        if is-upgrade: PrimaryButton {
+                            label: upgrade-cta;
+                            reduce-motion: root.reduce-motion;
+                            bg: accent-fill;
+                            bg-hover: accent-fill-hover;
+                            bg-pressed: accent-fill-pressed;
+                            fg: accent-on-fill;
+                            focus-ring: accent-text;
+                            clicked => { root.start-install(); }
+                        }
+                    }
+                }
+            }
+
+            // Scene 1: Preferences
+            Rectangle {
+                width: parent.width;
+                height: parent.height;
+                opacity: scene == 1 ? 1.0 : 0.0;
+                visible: self.opacity > 0.01;
+                animate opacity { duration: reduce-motion ? 0ms : 180ms; easing: ease-out; }
+
+                VerticalLayout {
+                    padding: 32px;
+                    spacing: 14px;
+
+                    VerticalLayout {
+                        spacing: 4px;
+
+                        Text {
+                            text: prefs-title;
+                            color: ink;
+                            font-size: 20px;
+                            font-weight: 700;
+                        }
+
+                        Text {
+                            text: prefs-subtitle;
+                            color: ink-muted;
+                            font-size: 13px;
+                            wrap: word-wrap;
+                        }
+                    }
+
+                    Rectangle {
+                        border-radius: 8px;
+                        background: bg-surface;
+                        border-width: 1px;
+                        border-color: stroke;
+
+                        VerticalLayout {
+                            padding: 12px;
+                            spacing: 3px;
+
+                            Text {
+                                text: prefs-dir-label;
+                                color: ink-muted;
+                                font-size: 11px;
+                                font-weight: 600;
+                            }
+
+                            Text {
+                                text: install-dir;
+                                color: ink;
+                                font-size: 12px;
+                                overflow: elide;
+                            }
+                        }
+                    }
+
+                    OptionRow {
+                        title: prefs-desktop-icon;
+                        hint: prefs-desktop-hint;
+                        checked <=> root.opt-desktop-icon;
+                        dark: root.dark;
+                        reduce-motion: root.reduce-motion;
+                        surface: bg-surface;
+                        surface-hover: bg-surface-hover;
+                        stroke: stroke;
+                        ink: ink;
+                        ink-muted: ink-muted;
+                        accent: accent-fill;
+                        accent-ink: accent-on-fill;
+                    }
+
+                    OptionRow {
+                        title: prefs-default-reader;
+                        hint: prefs-default-hint;
+                        checked <=> root.opt-default-reader;
+                        dark: root.dark;
+                        reduce-motion: root.reduce-motion;
+                        surface: bg-surface;
+                        surface-hover: bg-surface-hover;
+                        stroke: stroke;
+                        ink: ink;
+                        ink-muted: ink-muted;
+                        accent: accent-fill;
+                        accent-ink: accent-on-fill;
+                    }
+
+                    Rectangle { vertical-stretch: 1; }
+
+                    HorizontalLayout {
+                        alignment: end;
+                        spacing: 10px;
+
+                        SecondaryButton {
+                            label: btn-back;
+                            reduce-motion: root.reduce-motion;
+                            border: stroke;
+                            fg: ink;
+                            bg-hover: bg-surface-hover;
+                            focus-ring: accent-text;
+                            clicked => { root.scene = 0; }
+                        }
+
+                        PrimaryButton {
+                            label: is-upgrade ? upgrade-cta : btn-install;
+                            reduce-motion: root.reduce-motion;
+                            bg: accent-fill;
+                            bg-hover: accent-fill-hover;
+                            bg-pressed: accent-fill-pressed;
+                            fg: accent-on-fill;
+                            focus-ring: accent-text;
+                            clicked => { root.start-install(); }
+                        }
+                    }
+                }
+            }
+
+            // Scene 2: Installing + Parallel Story Stream (or Error state)
+            Rectangle {
+                width: parent.width;
+                height: parent.height;
+                opacity: scene == 2 ? 1.0 : 0.0;
+                visible: self.opacity > 0.01;
+                animate opacity { duration: reduce-motion ? 0ms : 180ms; easing: ease-out; }
+
+                VerticalLayout {
+                    padding: 32px;
+                    spacing: 16px;
+
+                    Text {
+                        text: has-error ? error-title : install-title;
+                        color: has-error ? danger : ink;
+                        font-size: 20px;
+                        font-weight: 700;
+                    }
+
+                    if !has-error: VerticalLayout {
+                        spacing: 8px;
+
+                        Rectangle {
+                            height: 6px;
+                            border-radius: 3px;
+                            background: stroke;
+                            clip: true;
+
+                            Rectangle {
+                                x: 0px;
+                                y: 0px;
+                                height: parent.height;
+                                width: parent.width * max(0.04, min(1.0, progress));
+                                border-radius: 3px;
+                                background: accent-fill;
+
+                                animate width { duration: reduce-motion ? 0ms : 180ms; easing: ease-out; }
+                            }
+                        }
+
+                        HorizontalLayout {
+                            Text {
+                                text: install-status;
+                                color: ink-muted;
+                                font-size: 12px;
+                                horizontal-stretch: 1;
+                            }
+
+                            Text {
+                                text: round(progress * 100) + "%";
+                                color: ink-muted;
+                                font-size: 12px;
+                                font-weight: 600;
+                            }
+                        }
+                    }
+
+                    if !has-error: Rectangle {
+                        border-radius: 8px;
+                        background: bg-surface;
+                        border-width: 1px;
+                        border-color: stroke;
+
+                        VerticalLayout {
+                            padding: 18px;
+                            spacing: 6px;
+
+                            Text {
+                                text: story-title;
+                                color: ink;
+                                font-size: 14px;
+                                font-weight: 600;
+                            }
+
+                            Text {
+                                text: story-body;
+                                color: ink-muted;
+                                font-size: 13px;
+                                wrap: word-wrap;
+                            }
+                        }
+                    }
+
+                    if has-error: Rectangle {
+                        border-radius: 8px;
+                        background: danger-soft;
+                        border-width: 1px;
+                        border-color: danger.with-alpha(0.45);
+
+                        VerticalLayout {
+                            padding: 16px;
+                            spacing: 6px;
+
+                            Text {
+                                text: error-message;
+                                color: ink;
+                                font-size: 13px;
+                                wrap: word-wrap;
+                            }
+                        }
+                    }
+
+                    Rectangle { vertical-stretch: 1; }
+
+                    if has-error: HorizontalLayout {
+                        alignment: end;
+                        spacing: 10px;
+
+                        SecondaryButton {
+                            label: btn-close;
+                            reduce-motion: root.reduce-motion;
+                            border: stroke;
+                            fg: ink;
+                            bg-hover: bg-surface-hover;
+                            focus-ring: accent-text;
+                            clicked => { root.close-clicked(); }
+                        }
+
+                        PrimaryButton {
+                            label: btn-retry;
+                            reduce-motion: root.reduce-motion;
+                            bg: accent-fill;
+                            bg-hover: accent-fill-hover;
+                            bg-pressed: accent-fill-pressed;
+                            fg: accent-on-fill;
+                            focus-ring: accent-text;
+                            clicked => { root.retry-install(); }
+                        }
+                    }
+                }
+            }
+
+            // Scene 3: Complete & Launch
+            Rectangle {
+                width: parent.width;
+                height: parent.height;
+                opacity: scene == 3 ? 1.0 : 0.0;
+                visible: self.opacity > 0.01;
+                animate opacity { duration: reduce-motion ? 0ms : 180ms; easing: ease-out; }
+
+                VerticalLayout {
+                    padding: 32px;
+                    spacing: 14px;
+
+                    Rectangle { vertical-stretch: 1; }
+
+                    Rectangle {
+                        width: 40px;
+                        height: 40px;
+                        border-radius: 20px;
+                        background: success-soft;
+                        border-width: 1.5px;
+                        border-color: success;
+
+                        Path {
+                            width: 18px;
+                            height: 18px;
+                            x: 11px;
+                            y: 11px;
+                            commands: "M3 9.5 L7.2 13.5 L15 4.8";
+                            stroke: success;
+                            stroke-width: 2.2px;
+                            fill: transparent;
+                        }
+                    }
+
+                    Text {
+                        text: done-title;
+                        color: ink;
+                        font-size: 22px;
+                        font-weight: 700;
+                    }
+
+                    Text {
+                        text: done-body;
+                        color: ink-muted;
+                        font-size: 13px;
+                        wrap: word-wrap;
+                    }
+
+                    OptionRow {
+                        title: done-launch-label;
+                        hint: "";
+                        checked <=> root.opt-launch-after;
+                        dark: root.dark;
+                        reduce-motion: root.reduce-motion;
+                        surface: bg-surface;
+                        surface-hover: bg-surface-hover;
+                        stroke: stroke;
+                        ink: ink;
+                        ink-muted: ink-muted;
+                        accent: accent-fill;
+                        accent-ink: accent-on-fill;
+                    }
+
+                    if opt-default-reader: Text {
+                        text: done-default-note;
+                        color: accent-text;
+                        font-size: 12px;
+                        wrap: word-wrap;
+                    }
+
+                    Rectangle { vertical-stretch: 2; }
+
+                    HorizontalLayout {
+                        alignment: end;
+
+                        PrimaryButton {
+                            label: btn-finish;
+                            reduce-motion: root.reduce-motion;
+                            bg: accent-fill;
+                            bg-hover: accent-fill-hover;
+                            bg-pressed: accent-fill-pressed;
+                            fg: accent-on-fill;
+                            focus-ring: accent-text;
+                            clicked => { root.finish-clicked(); }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

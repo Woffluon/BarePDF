@@ -8,6 +8,9 @@
 #ifndef MyAppId
   #define MyAppId "{{B3A82379-88F4-4D4D-A815-998A4476B66C}}"
 #endif
+#ifndef MyAppMutex
+  #define MyAppMutex "BarePDFSingleInstanceMutex"
+#endif
 #define MyAppPublisher "BarePDF Contributors"
 #define MyAppURL "https://github.com/woffluon/barepdf"
 #define MyAppExeName "BarePDF.exe"
@@ -16,6 +19,9 @@
 
 [Setup]
 AppId={#MyAppId}
+AppMutex={#MyAppMutex}
+CloseApplications=yes
+RestartApplications=no
 AppName={#MyAppName}
 AppVersion={#MyAppVersion}
 VersionInfoVersion={#MyAppVersion}
@@ -137,10 +143,97 @@ begin
   RadioNo.Checked := True;
 end;
 
+function ExtractExecutableName(const CommandLine: String): String;
+var
+  Trimmed: String;
+  EndQuote: Integer;
+  FirstSpace: Integer;
+begin
+  Trimmed := Trim(CommandLine);
+  if Trimmed = '' then
+  begin
+    Result := '';
+    exit;
+  end;
+
+  if Trimmed[1] = '"' then
+  begin
+    Delete(Trimmed, 1, 1);
+    EndQuote := Pos('"', Trimmed);
+    if EndQuote > 0 then
+      Trimmed := Copy(Trimmed, 1, EndQuote - 1);
+  end
+  else
+  begin
+    FirstSpace := Pos(' ', Trimmed);
+    if FirstSpace > 0 then
+      Trimmed := Copy(Trimmed, 1, FirstSpace - 1);
+  end;
+
+  Result := LowerCase(ExtractFileName(Trimmed));
+end;
+
+procedure CleanupStaleUninstallers();
+var
+  UninstallKey: String;
+  UninstallCmd: String;
+  ActiveExe: String;
+  ActiveDat: String;
+  AppDir: String;
+  FindRec: TFindRec;
+  Candidate: String;
+begin
+  { Ensure duplicate unins000/unins001 leftovers are removed without touching
+    the active uninstaller registered under the current AppId. }
+  UninstallKey := 'Software\Microsoft\Windows\CurrentVersion\Uninstall\{#MyAppId}_is1';
+  if not RegQueryStringValue(HKCU, UninstallKey, 'UninstallString', UninstallCmd) then
+    exit;
+
+  ActiveExe := ExtractExecutableName(UninstallCmd);
+  if (Copy(ActiveExe, 1, 5) <> 'unins') or (ExtractFileExt(ActiveExe) <> '.exe') then
+    exit;
+
+  ActiveDat := ChangeFileExt(ActiveExe, '.dat');
+  AppDir := AddBackslash(ExpandConstant('{app}'));
+
+  if FindFirst(AppDir + 'unins*.exe', FindRec) then
+  begin
+    try
+      repeat
+        if (FindRec.Attributes and FILE_ATTRIBUTE_DIRECTORY) = 0 then
+        begin
+          Candidate := LowerCase(FindRec.Name);
+          if Candidate <> ActiveExe then
+            DeleteFile(AppDir + FindRec.Name);
+        end;
+      until not FindNext(FindRec);
+    finally
+      FindClose(FindRec);
+    end;
+  end;
+
+  if FindFirst(AppDir + 'unins*.dat', FindRec) then
+  begin
+    try
+      repeat
+        if (FindRec.Attributes and FILE_ATTRIBUTE_DIRECTORY) = 0 then
+        begin
+          Candidate := LowerCase(FindRec.Name);
+          if Candidate <> ActiveDat then
+            DeleteFile(AppDir + FindRec.Name);
+        end;
+      until not FindNext(FindRec);
+    finally
+      FindClose(FindRec);
+    end;
+  end;
+end;
+
 procedure CurStepChanged(CurStep: TSetupStep);
 begin
   if CurStep = ssPostInstall then
   begin
+    CleanupStaleUninstallers();
     SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, 0, 0);
   end;
 end;

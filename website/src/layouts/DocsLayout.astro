@@ -71,15 +71,16 @@ const tocHeadings = headings.filter((h) => h.depth === 2 || h.depth === 3);
 
   .docs-header {
     margin-bottom: 1.5rem;
-    padding-bottom: 1rem;
-    border-bottom: 1px solid var(--color-border);
+    padding-bottom: 0.875rem;
+    border-bottom: 2px solid var(--color-rule-strong);
   }
 
   .breadcrumbs {
     display: flex;
     align-items: center;
     gap: 0.5rem;
-    font-size: 0.84rem;
+    font-family: var(--font-mono);
+    font-size: 0.78rem;
     color: var(--color-text-dim);
   }
 
@@ -87,28 +88,33 @@ const tocHeadings = headings.filter((h) => h.depth === 2 || h.depth === 3);
     color: var(--color-text-muted);
   }
 
+  .breadcrumbs a:hover {
+    color: var(--color-accent-text);
+  }
+
   .breadcrumbs .sep {
-    color: var(--color-border-subtle);
+    color: var(--color-rule);
   }
 
   .docs-toc {
     width: 220px;
     flex-shrink: 0;
     position: sticky;
-    top: 90px;
+    top: calc(var(--header-height) + 28px);
     align-self: flex-start;
     padding-left: 1.5rem;
-    border-left: 1px solid var(--color-border);
-    max-height: calc(100vh - 120px);
+    border-left: 1px solid var(--color-rule);
+    max-height: calc(100vh - 110px);
     overflow-y: auto;
   }
 
   .toc-title {
-    font-size: 0.75rem;
-    font-weight: 700;
+    font-family: var(--font-mono);
+    font-size: 0.7rem;
+    font-weight: 600;
     text-transform: uppercase;
-    letter-spacing: 0.05em;
-    color: var(--color-text);
+    letter-spacing: 0.06em;
+    color: var(--color-text-dim);
     margin-bottom: 0.75rem;
   }
 
@@ -119,7 +125,7 @@ const tocHeadings = headings.filter((h) => h.depth === 2 || h.depth === 3);
   }
 
   .toc-list li {
-    margin-bottom: 0.4rem;
+    margin-bottom: 0.45rem;
   }
 
   .toc-list li.depth-3 {
@@ -133,7 +139,7 @@ const tocHeadings = headings.filter((h) => h.depth === 2 || h.depth === 3);
   }
 
   .toc-list a:hover {
-    color: var(--color-accent);
+    color: var(--color-accent-text);
   }
 
   @media (max-width: 1024px) {

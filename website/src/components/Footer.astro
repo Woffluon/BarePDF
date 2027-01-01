@@ -11,8 +11,8 @@ const baseUrl = import.meta.env.BASE_URL.replace(/\/$/, '');
         <svg
           xmlns="http://www.w3.org/2000/svg"
           viewBox="0 0 256 256"
-          width="24"
-          height="24"
+          width="20"
+          height="20"
           class="brand-logo"
           aria-hidden="true"
           focusable="false"
@@ -35,12 +35,12 @@ const baseUrl = import.meta.env.BASE_URL.replace(/\/$/, '');
         </span>
       </p>
       <p
-        class="privacy-note"
+        class="privacy-note tabular"
         data-i18n
-        data-en="0 Telemetry • 0 Analytics • 0 Accounts • Offline by Default"
-        data-tr="0 Telemetri • 0 Analitik • 0 Hesap • Varsayılan Çevrimdışı"
+        data-en="0 Telemetry · 0 Analytics · 0 Accounts · Offline by Default"
+        data-tr="0 Telemetri · 0 Analitik · 0 Hesap · Varsayılan Çevrimdışı"
       >
-        0 Telemetry • 0 Analytics • 0 Accounts • Offline by Default
+        0 Telemetry · 0 Analytics · 0 Accounts · Offline by Default
       </p>
     </div>
 
@@ -68,6 +68,7 @@ const baseUrl = import.meta.env.BASE_URL.replace(/\/$/, '');
       <h4 class="col-title" data-i18n data-en="Project" data-tr="Proje">Project</h4>
       <ul class="footer-links">
         <li><a href={`${baseUrl}/download`} data-i18n data-en="Download Release" data-tr="Sürümü indir">Download Release</a></li>
+        <li><a href={`${baseUrl}/manifesto`} data-i18n data-en="Manifesto" data-tr="Bildiri">Manifesto</a></li>
         <li><a href={`${baseUrl}/changelog`} data-i18n data-en="Changelog" data-tr="Değişiklik günlüğü">Changelog</a></li>
         <li><a href={repository.url} target="_blank" rel="noopener noreferrer">GitHub Repository ↗</a></li>
         <li><a href={`${repository.url}/blob/main/LICENSE`} target="_blank" rel="noopener noreferrer">MIT License ↗</a></li>
@@ -77,13 +78,14 @@ const baseUrl = import.meta.env.BASE_URL.replace(/\/$/, '');
 
   <div class="container footer-bottom">
     <p>&copy; {new Date().getFullYear()} BarePDF Contributors. <span data-i18n data-en="Released under the MIT License." data-tr="MIT Lisansı ile yayımlanır.">Released under the MIT License.</span></p>
+    <p class="footer-meta tabular" data-i18n data-en="Windows 10/11 (x86_64) · Ed25519 Verified Releases" data-tr="Windows 10/11 (x86_64) · Ed25519 Doğrulamalı Sürümler">Windows 10/11 (x86_64) · Ed25519 Verified Releases</p>
   </div>
 </footer>
 
 <style>
   .footer {
-    background-color: var(--color-surface);
-    border-top: 1px solid var(--color-border);
+    background-color: var(--footer-bg);
+    border-top: 2px solid var(--footer-border-top);
     padding-top: 3.5rem;
     padding-bottom: 2rem;
     margin-top: auto;
@@ -91,9 +93,9 @@ const baseUrl = import.meta.env.BASE_URL.replace(/\/$/, '');
 
   .footer-grid {
     display: grid;
-    grid-template-columns: 2fr 1fr 1fr 1fr;
+    grid-template-columns: 2.2fr 1fr 1fr 1fr;
     gap: 2.5rem;
-    margin-bottom: 2.5rem;
+    margin-bottom: 3rem;
   }
 
   .brand-heading {
@@ -101,12 +103,12 @@ const baseUrl = import.meta.env.BASE_URL.replace(/\/$/, '');
     align-items: center;
     gap: 0.5rem;
     font-family: var(--font-sans);
-    font-weight: 800;
-    font-size: 1.1rem;
-    letter-spacing: -0.03em;
+    font-weight: 650;
+    font-size: 1rem;
+    letter-spacing: -0.025em;
     line-height: 1;
     color: var(--color-text);
-    margin-bottom: 0.75rem;
+    margin-bottom: 0.85rem;
   }
 
   .brand-logo {
@@ -115,24 +117,27 @@ const baseUrl = import.meta.env.BASE_URL.replace(/\/$/, '');
   }
 
   .brand-desc {
-    font-size: 0.875rem;
+    font-size: var(--text-sm);
     color: var(--color-text-muted);
-    line-height: 1.5;
-    margin-bottom: 0.75rem;
+    line-height: 1.55;
+    max-width: 38ch;
+    margin-bottom: 0.85rem;
   }
 
   .privacy-note {
     font-size: 0.75rem;
-    font-weight: 600;
-    color: var(--color-accent);
+    font-weight: 500;
+    color: var(--color-accent-text);
+    margin-bottom: 0;
   }
 
   .col-title {
-    font-size: 0.875rem;
-    font-weight: 700;
+    font-family: var(--font-mono);
+    font-size: 0.7rem;
+    font-weight: 600;
     text-transform: uppercase;
-    letter-spacing: 0.05em;
-    color: var(--color-text);
+    letter-spacing: 0.08em;
+    color: var(--color-text-dim);
     margin-bottom: 1rem;
   }
 
@@ -147,35 +152,55 @@ const baseUrl = import.meta.env.BASE_URL.replace(/\/$/, '');
   }
 
   .footer-links a {
-    font-size: 0.875rem;
+    font-size: var(--text-sm);
     color: var(--color-text-muted);
     text-decoration: none;
   }
 
   .footer-links a:hover {
-    color: var(--color-accent);
+    color: var(--color-accent-text);
+    text-decoration: underline;
   }
 
   .footer-bottom {
-    border-top: 1px solid var(--color-border);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 1rem;
+    border-top: 1px solid var(--color-rule);
     padding-top: 1.5rem;
     font-size: 0.8125rem;
     color: var(--color-text-dim);
-    text-align: center;
   }
 
-  @media (max-width: 768px) {
+  .footer-bottom p {
+    margin-bottom: 0;
+    max-width: none;
+  }
+
+  .footer-meta {
+    font-size: 0.75rem;
+    color: var(--color-text-dim);
+  }
+
+  @media (max-width: 820px) {
     .footer-grid {
       grid-template-columns: 1fr 1fr;
     }
     .brand-col {
       grid-column: span 2;
     }
+    .footer-bottom {
+      flex-direction: column;
+      align-items: flex-start;
+      gap: 0.5rem;
+    }
   }
 
   @media (max-width: 480px) {
     .footer-grid {
       grid-template-columns: 1fr;
+      gap: 2rem;
     }
     .brand-col {
       grid-column: span 1;
