@@ -10,6 +10,7 @@ publish = false
 description = "BarePDF hybrid storytelling installer shell wrapping the verified Inno Setup engine"
 
 [dependencies]
+sha2.workspace = true
 slint.workspace = true
 
 [target.'cfg(windows)'.dependencies]
@@ -21,6 +22,7 @@ windows-sys = { workspace = true, features = [
 ] }
 
 [build-dependencies]
+sha2.workspace = true
 slint-build.workspace = true
 
 [target.'cfg(windows)'.build-dependencies]

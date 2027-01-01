@@ -1,8 +1,10 @@
 param(
-    [switch]$WithStorytellingShell
+    [switch]$LegacyInnoOnly
 )
 
-# PowerShell Inno Setup Installer Compiler Script for BarePDF
+# PowerShell Installer Compiler Script for BarePDF
+# By default builds the single-file self-contained storytelling installer
+# (BarePDF-Setup-x64-v<version>.exe) with the verified Inno Setup payload embedded.
 Set-StrictMode -Version 3.0
 $ErrorActionPreference = "Stop"
 
@@ -35,8 +37,9 @@ if (-not $IsccPath) {
 $IssPath = Join-Path $RepoRoot "packaging\windows\installer\BarePDF.iss"
 $InstallerDir = Join-Path $RepoRoot "target\release\installer"
 $IsccArgs = @("/DMyAppVersion=$Version")
+$UseStorytellingShell = -not $LegacyInnoOnly
 
-if ($WithStorytellingShell) {
+if ($UseStorytellingShell) {
     $OutputBaseName = "BarePDF-Payload-x64-v$Version"
     $IsccArgs += "/F$OutputBaseName"
 } else {
@@ -67,11 +70,17 @@ if ($ActualFileVersion -ne $ExpectedFileVersion) {
     throw "Installer file version mismatch: expected $ExpectedFileVersion, got $ActualFileVersion"
 }
 
-if ($WithStorytellingShell) {
-    Write-Host "Building storytelling installer shell (barepdf-installer)..." -ForegroundColor Cyan
-    & cargo build --release -p barepdf-installer --locked
-    if ($LASTEXITCODE -ne 0) {
-        throw "barepdf-installer build failed with exit code $LASTEXITCODE"
+if ($UseStorytellingShell) {
+    Write-Host "Building self-contained storytelling installer (barepdf-installer)..." -ForegroundColor Cyan
+    $PreviousEmbed = $env:BAREPDF_EMBED_PAYLOAD
+    try {
+        $env:BAREPDF_EMBED_PAYLOAD = $InstallerPath
+        & cargo build --release -p barepdf-installer --locked
+        if ($LASTEXITCODE -ne 0) {
+            throw "barepdf-installer build failed with exit code $LASTEXITCODE"
+        }
+    } finally {
+        $env:BAREPDF_EMBED_PAYLOAD = $PreviousEmbed
     }
 
     $ShellBuilt = Join-Path $RepoRoot "target\release\barepdf-installer.exe"
@@ -93,8 +102,10 @@ if ($WithStorytellingShell) {
         throw "Storytelling shell file version mismatch: expected $ExpectedFileVersion, got $ActualShellVersion"
     }
 
-    Write-Host "Storytelling shell created at $ShellStaged" -ForegroundColor Green
-    Write-Host "Inno Setup payload created at $InstallerPath" -ForegroundColor Green
+    # Remove sidecar payload so only the single self-contained installer is distributed.
+    Remove-Item -LiteralPath $InstallerPath -Force
+
+    Write-Host "Self-contained storytelling installer created at $ShellStaged" -ForegroundColor Green
 } else {
-    Write-Host "Installer created successfully at $InstallerPath" -ForegroundColor Green
+    Write-Host "Legacy Inno installer created successfully at $InstallerPath" -ForegroundColor Green
 }

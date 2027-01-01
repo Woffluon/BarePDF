@@ -6,7 +6,8 @@ mod installer_runner;
 use i18n::{copy_for, InstallerLanguage};
 use installer_runner::{
     default_install_dir, detect_existing_installation, launch_installed_app,
-    open_default_apps_settings, spawn_install_worker, InstallRequest, RunnerEvent,
+    open_default_apps_settings, run_silent_passthrough, spawn_install_worker, InstallRequest,
+    RunnerEvent,
 };
 use slint::{ComponentHandle, SharedString};
 use std::cell::Cell;
@@ -179,7 +180,20 @@ fn start_install_flow(
     });
 }
 
+fn is_silent_inno_invocation(args: &[String]) -> bool {
+    args.iter().any(|arg| {
+        let lower = arg.to_ascii_lowercase();
+        lower == "/verysilent" || lower == "/silent"
+    })
+}
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let raw_args: Vec<String> = std::env::args().skip(1).collect();
+    if is_silent_inno_invocation(&raw_args) {
+        let code = run_silent_passthrough(&raw_args, APP_VERSION);
+        std::process::exit(code);
+    }
+
     let options = parse_cli_args();
     let install_dir = options.install_dir.unwrap_or_else(default_install_dir);
     let existing = detect_existing_installation(&install_dir);

@@ -1,8 +1,96 @@
+use sha2::{Digest, Sha256};
+use std::fmt::Write as _;
+use std::fs::{self, File};
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::mpsc;
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+mod embedded {
+    include!(concat!(env!("OUT_DIR"), "/embedded_payload.rs"));
+}
+
+pub struct TempPayloadGuard {
+    dir: PathBuf,
+}
+
+impl Drop for TempPayloadGuard {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.dir);
+    }
+}
+
+pub struct ResolvedPayload {
+    pub path: PathBuf,
+    _guard: Option<TempPayloadGuard>,
+}
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    let digest = Sha256::digest(bytes);
+    let mut hex = String::with_capacity(digest.len() * 2);
+    for byte in digest {
+        let _ = write!(&mut hex, "{byte:02x}");
+    }
+    hex
+}
+
+fn extract_embedded_payload(version: &str) -> Result<Option<ResolvedPayload>, String> {
+    let Some(bytes) = embedded::EMBEDDED_PAYLOAD else {
+        return Ok(None);
+    };
+    if bytes.len() != embedded::EMBEDDED_PAYLOAD_LEN {
+        return Err("Embedded installer payload size mismatch".to_string());
+    }
+    if sha256_hex(bytes) != embedded::EMBEDDED_PAYLOAD_SHA256 {
+        return Err("Embedded installer payload SHA-256 verification failed".to_string());
+    }
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    let dir = std::env::temp_dir().join(format!("barepdf-setup-{}-{nanos}", std::process::id()));
+    fs::create_dir_all(&dir).map_err(|e| format!("Failed to create temp directory: {e}"))?;
+    let payload_path = dir.join(format!("BarePDF-Payload-x64-v{version}.exe"));
+    let mut file = File::create(&payload_path)
+        .map_err(|e| format!("Failed to create temp payload file: {e}"))?;
+    file.write_all(bytes)
+        .map_err(|e| format!("Failed to write embedded payload: {e}"))?;
+    file.sync_all()
+        .map_err(|e| format!("Failed to flush embedded payload: {e}"))?;
+    drop(file);
+    Ok(Some(ResolvedPayload {
+        path: payload_path,
+        _guard: Some(TempPayloadGuard { dir }),
+    }))
+}
+
+pub fn resolve_payload(
+    explicit: Option<&Path>,
+    version: &str,
+) -> Result<Option<ResolvedPayload>, String> {
+    if let Some(path) = resolve_payload_path(explicit, version) {
+        return Ok(Some(ResolvedPayload { path, _guard: None }));
+    }
+    extract_embedded_payload(version)
+}
+
+pub fn run_silent_passthrough(args: &[String], version: &str) -> i32 {
+    let payload = match resolve_payload(None, version) {
+        Ok(Some(payload)) => payload,
+        Ok(None) | Err(_) => return 1,
+    };
+    match Command::new(&payload.path)
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::inherit())
+        .stderr(Stdio::inherit())
+        .status()
+    {
+        Ok(status) => status.code().unwrap_or(1),
+        Err(_) => 1,
+    }
+}
 
 #[derive(Debug, Clone)]
 pub struct ExistingInstall {
@@ -128,13 +216,20 @@ pub fn spawn_install_worker(
         });
         on_event(RunnerEvent::StoryStep { index: 0 });
 
-        let Some(payload) = resolve_payload_path(request.payload_path.as_deref(), version) else {
-            on_event(RunnerEvent::PayloadMissing);
-            return;
+        let payload = match resolve_payload(request.payload_path.as_deref(), version) {
+            Ok(Some(payload)) => payload,
+            Ok(None) => {
+                on_event(RunnerEvent::PayloadMissing);
+                return;
+            }
+            Err(message) => {
+                on_event(RunnerEvent::SpawnFailed { message });
+                return;
+            }
         };
 
         let args = build_inno_silent_args(&request.install_dir, request.create_desktop_icon);
-        let mut child = match Command::new(&payload)
+        let mut child = match Command::new(&payload.path)
             .args(&args)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
